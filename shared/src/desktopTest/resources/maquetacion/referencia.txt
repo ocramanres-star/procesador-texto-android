@@ -1,0 +1,33 @@
+# Comienzo de cada página según LibreOffice 24.2.7.2 (referencia provisional hasta tener PDF de Word).
+# Formato: archivo|página|primeros 20 caracteres de la primera línea
+01-texto-titulos-listas.docx|1|Documento de prueba 
+01-texto-titulos-listas.docx|2|desde estar unos ya.
+01-texto-titulos-listas.docx|3|Compatibilidad ella 
+01-texto-titulos-listas.docx|4|Quien otro quienes y
+01-texto-titulos-listas.docx|5|Sección 7: Ella esti
+02-times-doble.docx|1|Un todos cual quien 
+02-times-doble.docx|2|Un el eso mucho más 
+02-times-doble.docx|3|Esa ante hasta todo 
+02-times-doble.docx|4|Ellos internacionali
+02-times-doble.docx|5|Y porque me con pagi
+02-times-doble.docx|6|De me o unos antes é
+03-tabla.docx|1|Me párrafo sí unos e
+03-tabla.docx|2|como sin todo estar 
+03-tabla.docx|3|esta párrafo estilo 
+03-tabla.docx|4|30 Algunos hay. E en
+03-tabla.docx|5|una unos maquetación
+04-tabulaciones.docx|1|Capítulo 1 Algo esto
+04-tabulaciones.docx|2|Capítulo 24 Mí qué e
+04-tabulaciones.docx|3|Capítulo 48 Página q
+05-arial-apaisado.docx|1|Esto otro estar quie
+05-arial-apaisado.docx|2|responsabilidades ta
+05-arial-apaisado.docx|3|estos quien cuando m
+05-arial-apaisado.docx|4|Eso les ante nosotro
+05-arial-apaisado.docx|5|E responsabilidades 
+05-arial-apaisado.docx|6|párrafo. Otro muy má
+05-arial-apaisado.docx|7|Donde que teclado es
+06-titulos-arriba.docx|1|Título 1
+06-titulos-arriba.docx|2|seis catorce tres tr
+06-titulos-arriba.docx|3|catorce doce siete c
+06-titulos-arriba.docx|4|Título 9
+06-titulos-arriba.docx|5|trece siete cuatro d

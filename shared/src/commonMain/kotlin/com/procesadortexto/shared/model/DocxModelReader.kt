@@ -1,0 +1,381 @@
+package com.procesadortexto.shared.model
+
+import com.procesadortexto.shared.docx.DocxDocument
+import com.procesadortexto.shared.docx.opc.OpcRelationship
+import com.procesadortexto.shared.docx.xml.XmlElement
+import com.procesadortexto.shared.fonts.FontGenericFamily
+import com.procesadortexto.shared.model.Ooxml.attr
+import com.procesadortexto.shared.model.Ooxml.child
+import com.procesadortexto.shared.model.Ooxml.children
+import com.procesadortexto.shared.model.Ooxml.textContent
+import com.procesadortexto.shared.model.Ooxml.value
+
+/**
+ * Convierte un .docx abierto en el [DocumentModel] que se dibuja (Fase 2).
+ *
+ * Solo lee: no toca el árbol XML, así que abrir y guardar sigue sin perder nada
+ * (DOCX-001). Lo que todavía no sabe dibujar se cuenta en [DocumentModel.notices].
+ */
+class DocxModelReader private constructor(private val doc: DocxDocument) {
+    private val mainName = doc.mainPart.name
+    private val relationships: Map<String, OpcRelationship> =
+        doc.pkg.relationships(mainName).associateBy { it.id }
+
+    private val styles: StyleSheet
+    private val numbering: Numbering
+    private val fontFamilies: Map<String, FontGenericFamily>
+
+    private val defaultTabStop: Float
+    private val compatibilityMode: Int
+
+    private var footnoteCounter = 0
+    private var endnoteCounter = 0
+    private var anchoredDrawings = 0
+    private var vmlObjects = 0
+    private var equations = 0
+
+    init {
+        val theme = partByRelType("/theme")?.let { readTheme(it) } ?: ThemeFonts()
+        styles = StyleSheet(partByRelType("/styles"), theme)
+        numbering = Numbering(partByRelType("/numbering"))
+        numbering.styleNumIds = { styleId -> styles.style(styleId)?.pPr?.child("numPr")?.child("numId")?.value }
+        fontFamilies = partByRelType("/fontTable")?.children("font")?.associate { f ->
+            (f.attr("name") ?: "").lowercase() to when (f.child("family")?.value) {
+                "roman" -> FontGenericFamily.SERIF
+                "swiss" -> FontGenericFamily.SANS
+                "modern" -> FontGenericFamily.MONO
+                else -> FontGenericFamily.UNKNOWN
+            }
+        }.orEmpty()
+        val settings = partByRelType("/settings")
+        defaultTabStop = Ooxml.twips(settings?.child("defaultTabStop")?.value) ?: 36f
+        compatibilityMode = settings?.child("compat")?.children("compatSetting")
+            ?.firstOrNull { it.attr("name") == "compatibilityMode" }?.value?.toIntOrNull() ?: 12
+    }
+
+    private fun partByRelType(suffix: String): XmlElement? {
+        val rel = relationships.values.firstOrNull { it.type.endsWith(suffix) && !it.isExternal } ?: return null
+        return rel.targetPartName?.let { doc.pkg.part(it)?.xml?.root }
+    }
+
+    private fun readTheme(root: XmlElement): ThemeFonts {
+        val scheme = root.child("themeElements")?.child("fontScheme")
+        val major = scheme?.child("majorFont")?.child("latin")?.attr("typeface")
+        val minor = scheme?.child("minorFont")?.child("latin")?.attr("typeface")
+        return ThemeFonts(major?.takeIf { it.isNotEmpty() } ?: "Calibri Light", minor?.takeIf { it.isNotEmpty() } ?: "Calibri")
+    }
+
+    private fun read(): DocumentModel {
+        val body = doc.mainDocument?.root?.child("body")
+            ?: return DocumentModel(emptyList(), SectionSetup(), listOf("No se ha podido leer el texto del documento."))
+        val blocks = readBlocks(body, TableContext.NONE)
+        val finalSection = body.child("sectPr")?.let { section(it) } ?: SectionSetup()
+        val notices = buildList {
+            if (anchoredDrawings > 0) add("Hay $anchoredDrawings imagen(es) o forma(s) flotante(s) que todavía no se dibujan (Fase 4).")
+            if (vmlObjects > 0) add("Hay $vmlObjects objeto(s) antiguo(s) (VML) que todavía no se dibujan.")
+            if (equations > 0) add("Hay $equations ecuación(es): de momento se muestran como texto plano.")
+            if (relationships.values.any { it.type.endsWith("/header") || it.type.endsWith("/footer") }) {
+                add("Los encabezados y pies de página todavía no se dibujan.")
+            }
+            if (footnoteCounter > 0 || endnoteCounter > 0) add("Las notas al pie se numeran, pero su texto todavía no se dibuja.")
+        }
+        return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode)
+    }
+
+    private enum class TableContext { NONE, IN_TABLE }
+
+    private class TableStyleInfo(val pPr: List<XmlElement>, val rPr: List<XmlElement>)
+
+    private fun readBlocks(container: XmlElement, ctx: TableContext, tableStyle: TableStyleInfo? = null): List<Block> {
+        val out = ArrayList<Block>()
+        fun visit(e: XmlElement) {
+            when (e.localName) {
+                "p" -> out += paragraph(e, tableStyle)
+                "tbl" -> out += table(e)
+                "sdt" -> e.child("sdtContent")?.childElements?.forEach(::visit)
+                "customXml", "ins", "moveTo" -> e.childElements.forEach(::visit)
+                "AlternateContent" -> (e.child("Choice") ?: e.child("Fallback"))?.childElements?.forEach(::visit)
+            }
+        }
+        container.childElements.forEach(::visit)
+        return out
+    }
+
+    // ---------------------------------------------------------------- Párrafos
+
+    private fun paragraph(p: XmlElement, tableStyle: TableStyleInfo?): Paragraph {
+        val pPr = p.child("pPr")
+        val styleId = pPr?.child("pStyle")?.value ?: styles.defaultParagraphStyleId
+        val chain = styles.chain(styleId)
+        val isDefaultStyle = styleId == styles.defaultParagraphStyleId
+
+        // Propiedades de párrafo: por omisión → (tabla) → estilo → numeración → directas.
+        var props = styles.baseParagraphProps()
+        // [SUP-F5] Peculiaridad de Word: el formato de párrafo del estilo de tabla gana
+        // al del estilo Normal, pero no a otros estilos de párrafo.
+        if (!isDefaultStyle) tableStyle?.pPr?.forEach { props = styles.applyParagraphProps(props, it) }
+        for (s in chain) props = styles.applyParagraphProps(props, s.pPr)
+        if (isDefaultStyle) tableStyle?.pPr?.forEach { props = styles.applyParagraphProps(props, it) }
+
+        // Lista: numPr directo o heredado del estilo.
+        var numId: String? = null
+        var ilvl = 0
+        for (s in chain) s.pPr?.child("numPr")?.let { n ->
+            n.child("numId")?.value?.let { numId = it }
+            n.child("ilvl")?.value?.toIntOrNull()?.let { ilvl = it }
+        }
+        pPr?.child("numPr")?.let { n ->
+            n.child("numId")?.value?.let { numId = it }
+            n.child("ilvl")?.value?.toIntOrNull()?.let { ilvl = it }
+        }
+        val level = numId?.let { numbering.level(it, ilvl) }
+        if (level != null) props = styles.applyParagraphProps(props, level.pPr)
+        props = styles.applyParagraphProps(props, pPr).copy(styleId = styleId)
+        // Con sangría francesa, Word también usa la sangría izquierda como tabulación (ver maquetador).
+
+        // Formato de texto heredado del párrafo.
+        var paragraphRun = styles.baseRunProps()
+        tableStyle?.rPr?.forEach { paragraphRun = styles.applyRunProps(paragraphRun, it) }
+        for (s in chain) paragraphRun = styles.applyRunProps(paragraphRun, s.rPr)
+
+        val markProps = styles.applyRunProps(paragraphRun, pPr?.child("rPr"))
+        val label = if (level != null) {
+            numbering.nextLabel(numId!!, ilvl)?.let { text ->
+                // El número usa el formato de la marca de párrafo más el del nivel.
+                ListLabel(text, styles.applyRunProps(markProps.copy(underline = Underline.NONE), level.rPr), level.suffix)
+            }
+        } else {
+            null
+        }
+
+        val inlines = ArrayList<Inline>()
+        val fieldState = FieldState()
+        collectInlines(p, paragraphRun, inlines, fieldState)
+
+        val sectionEnd = pPr?.child("sectPr")?.let { section(it) }
+        return Paragraph(props, inlines, markProps, label, sectionEnd)
+    }
+
+    /** Estado de los campos complejos (w:fldChar): se muestra el resultado, no la instrucción. */
+    private class FieldState {
+        // Pila: true = estamos en la parte de instrucción de ese campo.
+        val stack = ArrayList<Boolean>()
+        val inInstruction: Boolean get() = stack.any { it }
+    }
+
+    private fun collectInlines(container: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState) {
+        for (e in container.childElements) {
+            when (e.localName) {
+                "r" -> run(e, paragraphRun, out, fields)
+                "hyperlink", "smartTag", "customXml", "fldSimple", "ins", "moveTo", "dir", "bdo" ->
+                    collectInlines(e, paragraphRun, out, fields)
+                "sdt" -> e.child("sdtContent")?.let { collectInlines(it, paragraphRun, out, fields) }
+                "AlternateContent" -> (e.child("Choice") ?: e.child("Fallback"))?.let { collectInlines(it, paragraphRun, out, fields) }
+                "oMath", "oMathPara" -> equation(e, paragraphRun, out)
+                // del, moveFrom: texto borrado con control de cambios; se muestra el resultado final (DOCX-010).
+            }
+        }
+    }
+
+    private fun equation(e: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>) {
+        equations++
+        // [SUP-F6] Provisional hasta el editor de ecuaciones (RF-019): texto de la ecuación en cursiva.
+        val text = e.descendantsAndSelf().filter { it.localName == "t" }.joinToString("") { it.textContent }
+        if (text.isNotEmpty()) out += TextRun(text, paragraphRun.copy(fontName = "Cambria", italic = true))
+    }
+
+    private fun run(r: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState) {
+        val rPr = r.child("rPr")
+        var props = paragraphRun
+        rPr?.child("rStyle")?.value?.let { id -> for (s in styles.chain(id)) props = styles.applyRunProps(props, s.rPr) }
+        props = styles.applyRunProps(props, rPr)
+        if (props.hidden) return
+
+        fun text(s: String) {
+            if (fields.inInstruction || s.isEmpty()) return
+            val last = out.lastOrNull()
+            if (last is TextRun && last.props == props) out[out.size - 1] = TextRun(last.text + s, props) else out += TextRun(s, props)
+        }
+
+        for (c in r.childElements) {
+            when (c.localName) {
+                "t" -> text(c.textContent)
+                "tab", "ptab" -> if (!fields.inInstruction) out += TabChar(props)
+                "br" -> if (!fields.inInstruction) out += when (c.attr("type")) {
+                    "page" -> PageBreak(props)
+                    "column" -> ColumnBreak(props)
+                    else -> LineBreak(props)
+                }
+                "cr" -> if (!fields.inInstruction) out += LineBreak(props)
+                "noBreakHyphen" -> text("‑")
+                "sym" -> c.attr("char")?.toIntOrNull(16)?.let { code ->
+                    text(Numbering.bulletText(code.toChar().toString()))
+                }
+                "fldChar" -> when (c.attr("fldCharType")) {
+                    "begin" -> fields.stack += true
+                    "separate" -> if (fields.stack.isNotEmpty()) fields.stack[fields.stack.size - 1] = false
+                    "end" -> fields.stack.removeLastOrNull()
+                }
+                "footnoteReference" -> if (c.attr("customMarkFollows") == null) text((++footnoteCounter).toString())
+                "endnoteReference" -> if (c.attr("customMarkFollows") == null) text(Numbering.format(++endnoteCounter, "lowerRoman"))
+                "drawing" -> drawing(c, props, out)
+                "pict", "object" -> vmlObjects++
+                "AlternateContent" -> {
+                    val choice = c.child("Choice")
+                    val drawing = choice?.child("drawing")
+                    if (drawing != null) drawing(drawing, props, out) else if (c.child("Fallback")?.child("pict") != null) vmlObjects++
+                }
+            }
+        }
+    }
+
+    private fun drawing(d: XmlElement, props: RunProps, out: MutableList<Inline>) {
+        val inline = d.child("inline")
+        if (inline == null) {
+            if (d.child("anchor") != null) anchoredDrawings++
+            return
+        }
+        val extent = inline.child("extent")
+        val width = Ooxml.emu(extent?.attr("cx")) ?: return
+        val height = Ooxml.emu(extent?.attr("cy")) ?: return
+        val description = inline.child("docPr")?.attr("descr") ?: ""
+        val blip = inline.descendantsAndSelf().firstOrNull { it.localName == "blip" }
+        val embed = blip?.attr("embed")
+        val data = embed?.let { relationships[it] }?.takeIf { !it.isExternal }?.targetPartName?.let { name ->
+            doc.pkg.part(name)?.takeIf { it.isReadable }?.let { part ->
+                runCatching { part.originalContent }.getOrNull()
+            }
+        }
+        out += InlineImage(width, height, data, props, description)
+    }
+
+    // ---------------------------------------------------------------- Secciones
+
+    private fun section(sectPr: XmlElement): SectionSetup {
+        var s = SectionSetup()
+        sectPr.child("pgSz")?.let { sz ->
+            Ooxml.twips(sz.attr("w"))?.let { s = s.copy(pageWidth = it) }
+            Ooxml.twips(sz.attr("h"))?.let { s = s.copy(pageHeight = it) }
+        }
+        sectPr.child("pgMar")?.let { m ->
+            Ooxml.twips(m.attr("top"))?.let { s = s.copy(marginTop = kotlin.math.abs(it)) }
+            Ooxml.twips(m.attr("bottom"))?.let { s = s.copy(marginBottom = kotlin.math.abs(it)) }
+            Ooxml.twips(m.attr("left") ?: m.attr("start"))?.let { s = s.copy(marginLeft = it) }
+            Ooxml.twips(m.attr("right") ?: m.attr("end"))?.let { s = s.copy(marginRight = it) }
+            Ooxml.twips(m.attr("header"))?.let { s = s.copy(headerDistance = it) }
+            Ooxml.twips(m.attr("footer"))?.let { s = s.copy(footerDistance = it) }
+            Ooxml.twips(m.attr("gutter"))?.let { s = s.copy(gutter = it) }
+        }
+        s = s.copy(
+            start = when (sectPr.child("type")?.value) {
+                "continuous" -> SectionStart.CONTINUOUS
+                "evenPage" -> SectionStart.EVEN_PAGE
+                "oddPage" -> SectionStart.ODD_PAGE
+                "nextColumn" -> SectionStart.NEXT_COLUMN
+                else -> SectionStart.NEXT_PAGE
+            },
+            columns = sectPr.child("cols")?.attr("num")?.toIntOrNull() ?: 1,
+        )
+        return s
+    }
+
+    // ---------------------------------------------------------------- Tablas
+
+    private fun table(tbl: XmlElement): Table {
+        val tblPr = tbl.child("tblPr")
+        val styleId = tblPr?.child("tblStyle")?.value ?: styles.defaultTableStyleId
+        val chain = styles.chain(styleId)
+        val styleTblPrs = chain.mapNotNull { it.tblPr } + listOfNotNull(tblPr)
+
+        var borders = BorderSet()
+        var indent = 0f
+        var alignment = Alignment.LEFT
+        var marL = 5.4f
+        var marR = 5.4f
+        var marT = 0f
+        var marB = 0f
+        for (t in styleTblPrs) {
+            t.child("tblBorders")?.let { borders = mergeBorders(borders, it) }
+            t.child("tblInd")?.let { ind -> if (ind.attr("type") != "pct") Ooxml.twips(ind.attr("w"))?.let { indent = it } }
+            t.child("jc")?.value?.let {
+                alignment = when (it) {
+                    "center" -> Alignment.CENTER
+                    "right", "end" -> Alignment.RIGHT
+                    else -> Alignment.LEFT
+                }
+            }
+            t.child("tblCellMar")?.let { m ->
+                m.child("left")?.let { Ooxml.twips(it.attr("w"))?.let { v -> marL = v } }
+                m.child("start")?.let { Ooxml.twips(it.attr("w"))?.let { v -> marL = v } }
+                m.child("right")?.let { Ooxml.twips(it.attr("w"))?.let { v -> marR = v } }
+                m.child("end")?.let { Ooxml.twips(it.attr("w"))?.let { v -> marR = v } }
+                m.child("top")?.let { Ooxml.twips(it.attr("w"))?.let { v -> marT = v } }
+                m.child("bottom")?.let { Ooxml.twips(it.attr("w"))?.let { v -> marB = v } }
+            }
+        }
+        val styleInfo = TableStyleInfo(chain.mapNotNull { it.pPr }, chain.mapNotNull { it.rPr })
+
+        val grid = tbl.child("tblGrid")?.children("gridCol")?.map { Ooxml.twips(it.attr("w")) ?: 0f }.orEmpty()
+        val rows = ArrayList<TableRow>()
+        fun visitRow(tr: XmlElement) {
+            val trPr = tr.child("trPr")
+            val h = trPr?.child("trHeight")
+            val cells = ArrayList<TableCell>()
+            fun visitCell(tc: XmlElement) {
+                val tcPr = tc.child("tcPr")
+                cells += TableCell(
+                    blocks = readBlocks(tc, TableContext.IN_TABLE, styleInfo),
+                    gridSpan = tcPr?.child("gridSpan")?.value?.toIntOrNull() ?: 1,
+                    verticalMerge = tcPr?.child("vMerge")?.let { if (it.value == "restart") VerticalMerge.RESTART else VerticalMerge.CONTINUE }
+                        ?: VerticalMerge.NONE,
+                    borders = tcPr?.child("tcBorders")?.let { mergeBorders(BorderSet(), it) } ?: BorderSet(),
+                    fill = Ooxml.color(tcPr?.child("shd")?.attr("fill")),
+                    verticalAlign = when (tcPr?.child("vAlign")?.value) {
+                        "center" -> VerticalAlign.CENTER
+                        "bottom" -> VerticalAlign.BOTTOM
+                        else -> VerticalAlign.TOP
+                    },
+                )
+            }
+            for (c in tr.childElements) {
+                when (c.localName) {
+                    "tc" -> visitCell(c)
+                    "sdt" -> c.child("sdtContent")?.children("tc")?.forEach(::visitCell)
+                    "customXml" -> c.children("tc").forEach(::visitCell)
+                }
+            }
+            rows += TableRow(cells, Ooxml.twips(h?.value) ?: 0f, h?.attr("hRule") == "exact")
+        }
+        for (c in tbl.childElements) {
+            when (c.localName) {
+                "tr" -> visitRow(c)
+                "sdt" -> c.child("sdtContent")?.children("tr")?.forEach(::visitRow)
+                "customXml" -> c.children("tr").forEach(::visitRow)
+            }
+        }
+        return Table(rows, grid, TableProps(indent, alignment, borders, marL, marR, marT, marB))
+    }
+
+    private fun mergeBorders(base: BorderSet, e: XmlElement): BorderSet {
+        fun b(name: String, alt: String? = null, current: Border?): Border? {
+            val x = e.child(name) ?: alt?.let { e.child(it) } ?: return current
+            val v = x.value
+            if (v == null || v == "nil" || v == "none") return null
+            val width = (x.attr("sz")?.toFloatOrNull() ?: 4f) / 8f
+            return Border(width.coerceAtLeast(0.25f), Ooxml.color(x.attr("color")) ?: 0xFF000000, v == "double")
+        }
+        return BorderSet(
+            top = b("top", null, base.top),
+            bottom = b("bottom", null, base.bottom),
+            left = b("left", "start", base.left),
+            right = b("right", "end", base.right),
+            insideH = b("insideH", null, base.insideH),
+            insideV = b("insideV", null, base.insideV),
+        )
+    }
+
+    companion object {
+        /** Lee el contenido de un documento para dibujarlo. */
+        fun read(doc: DocxDocument): DocumentModel = DocxModelReader(doc).read()
+    }
+}
