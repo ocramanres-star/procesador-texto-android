@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.11 · 2026-12-08 · Ocram
+Versión 0.12 · 2026-12-08 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.11): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.12): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -46,7 +46,7 @@ Una app de Android para crear, abrir, editar y guardar documentos de Word (.docx
 
 ## Requisitos funcionales
 
-Hay 50 requisitos funcionales: 49 confirmados por Ocram y 1 descartado por ahora (RF-028).
+Hay 51 requisitos funcionales: 50 confirmados por Ocram y 1 descartado por ahora (RF-028).
 
 | ID | Requisito | Prioridad | Estado | Criterio de aceptación |
 | --- | --- | --- | --- | --- |
@@ -100,6 +100,7 @@ Hay 50 requisitos funcionales: 49 confirmados por Ocram y 1 descartado por ahora
 | RF-048 | Modo táctil: un interruptor (barra rápida y pestaña Vista, con atajo configurable) cambia entre el modo ratón y teclado, que es el predeterminado, y el modo táctil. En modo táctil se selecciona texto con pulsación larga y tiradores, como en un móvil, se escribe con el teclado en pantalla de Android y los botones de la cinta se agrandan para el dedo. El modo ratón y teclado tiene prioridad: toda función se diseña primero para él y el modo táctil no puede quitar ni cambiar su comportamiento. El modo elegido se guarda en interfaz.json | Debe | Confirmado | Con el modo táctil activo y sin teclado físico se puede abrir un documento, seleccionar una palabra con pulsación larga, escribir con el teclado en pantalla y guardar; al desactivarlo, la cinta vuelve a su tamaño y todo funciona igual que antes con ratón y teclado |
 | RF-049 | Dos formas de crear un PDF: (1) Imprimir a PDF, que pide elegir la carpeta y el nombre del PDF; (2) Exportar, que crea sin preguntar el PDF con el mismo nombre que el .docx y en la misma carpeta. Si ya existe un PDF con ese nombre, pregunta si reemplazarlo. La primera vez que se exporta en una carpeta, Android puede pedir permiso para escribir en ella; la app lo recuerda. Si la ubicación del .docx no admite crear archivos (algunos proveedores en la nube), la app lo avisa y ofrece elegir carpeta | Debe | Confirmado | Exportar informe.docx crea informe.pdf en la misma carpeta; Imprimir a PDF guarda el PDF en la carpeta elegida; en ambos casos el PDF coincide con la vista en pantalla (RF-026) |
 | RF-050 | Orientación horizontal preferida: la app se puede usar con la tablet en horizontal y en vertical, pero el modo horizontal es el predeterminado y el preferido. Toda decisión de diseño (cinta, paneles laterales, barra inferior, cuadros de diálogo, zoom inicial) se toma primero para horizontal; la disposición vertical se adapta a partir de ella y no puede quitar funciones ni cambiar el comportamiento del modo horizontal. Si hay conflicto entre ambas, gana la horizontal | Debe | Confirmado | En horizontal, la pestaña Inicio de la cinta muestra todos sus grupos sin plegarlos y la página cabe entera a lo ancho con el zoom "ancho de página"; al girar a vertical todas las funciones siguen accesibles (los grupos pueden plegarse); al volver a horizontal la disposición es la misma que antes de girar, y girar nunca cambia la paginación (RF-026) |
+| RF-051 | Varias instancias de la app: se pueden tener abiertas a la vez varias ventanas (instancias) de la app, tanto en Android (pantalla dividida, ventanas flotantes o de escritorio) como en Windows. Cada instancia tiene sus propios documentos y pestañas (RF-044) y se edita, guarda y cierra de forma independiente. Una instancia nueva se abre con el comando Nueva ventana (pestaña Vista, grupo Ventana) o, en Windows, al volver a lanzar la app. Cada documento solo puede estar abierto en una instancia: si se intenta abrir un documento que ya está abierto (desde Abrir, Recientes, el gestor de archivos u otra app), no se abre una segunda copia, sino que se trae al frente la instancia que lo tiene, con ese documento activo. Los cambios hechos en Opciones desde una instancia se aplican al momento en todas las instancias abiertas | Debe | Confirmado | Con informe.docx abierto en la instancia A, abrir una instancia B y abrir desde ella informe.docx trae al frente la instancia A con informe.docx activo, y en ningún momento hay dos copias abiertas; abrir otro.docx en B funciona, A y B se ven a la vez en pantalla dividida (Android) o en dos ventanas (Windows), y editar y guardar en una no cambia nada en la otra; cambiar el tamaño de los botones en Opciones desde A cambia al momento la cinta de B |
 
 Pendiente de Ocram: las nuevas funciones que vaya dictando.
 
@@ -155,7 +156,7 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 | --- | --- |
 | Mostrar | Panel de navegación (RF-017), panel de símbolos (RF-021), mostrar todo (RF-031) |
 | Zoom | Zoom, 100 %, ancho de página, página completa (RF-036) |
-| Ventana | Documentos abiertos (RF-044) |
+| Ventana | Documentos abiertos (RF-044), nueva ventana (RF-051) |
 | Apariencia | Modo claro u oscuro (RF-045), modo táctil o ratón y teclado (RF-048) |
 
 **Pestaña Tabla (RF-011):** aparece al situar el cursor en una tabla, como en Word.
@@ -351,6 +352,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-08 | 0.12 | Añadido RF-051 (varias instancias de la app en Android y Windows; cada documento abierto en una sola instancia) |
 | 2026-12-08 | 0.11 | Añadido RF-050 (orientación horizontal predeterminada y preferida en el diseño; vertical admitida) |
 | 2026-12-08 | 0.10 | RF-034 ampliado: ortografía en rojo y gramática, puntuación y espaciado en azul |
 | 2026-12-08 | 0.9 | Añadido RF-049 (Imprimir a PDF eligiendo carpeta y Exportar a PDF junto al .docx) |
