@@ -3,10 +3,17 @@ package com.procesadortexto.shared.config
 /** Un grupo de botones de la cinta ("Portapapeles", "Fuente"…). */
 class RibbonGroup(val name: String, val commands: List<String>)
 
-class RibbonTab(val name: String, val groups: List<RibbonGroup>)
+/** [context]: si no es null, la pestaña solo se ve en ese contexto ("tabla": cursor en una tabla), como en Word. */
+class RibbonTab(val name: String, val groups: List<RibbonGroup>, val context: String? = null)
 
 /** cinta.json: pestañas, grupos y botones; los botones solo nombran comandos (RF-015, RNF-012). */
 class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>) {
+    /** Añade las pestañas de contexto de [defaults] que este archivo no define (un cinta.json antiguo). */
+    fun withMissingContextTabs(defaults: RibbonConfig): RibbonConfig {
+        val missing = defaults.tabs.filter { d -> d.context != null && tabs.none { it.context == d.context } }
+        return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing)
+    }
+
     fun allCommands(): Set<String> = (quickAccess + tabs.flatMap { t -> t.groups.flatMap { it.commands } }).toSet()
 
     companion object {
@@ -16,6 +23,8 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>) {
             val tabs = root["pestanas"].asList("\"pestanas\"").map { t ->
                 val tab = t.asObject("Cada pestaña")
                 val name = tab["nombre"].asText("El nombre de la pestaña")
+                val context = tab["contexto"]?.asText("\"contexto\" de \"$name\"")
+                if (context != null && context !in CONTEXTS) throw ConfigException("\"contexto\" de \"$name\" debe ser uno de: ${CONTEXTS.joinToString(", ")}")
                 RibbonTab(
                     name,
                     tab["grupos"].asList("Los grupos de \"$name\"").map { g ->
@@ -23,11 +32,15 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>) {
                         val gName = group["nombre"].asText("El nombre del grupo")
                         RibbonGroup(gName, group["botones"].asList("Los botones de \"$gName\"").map { it.asText("Cada botón de \"$gName\"") })
                     },
+                    context,
                 )
             }
-            if (tabs.isEmpty()) throw ConfigException("debe haber al menos una pestaña")
+            if (tabs.none { it.context == null }) throw ConfigException("debe haber al menos una pestaña")
             return RibbonConfig(quick, tabs)
         }
+
+        /** Contextos de las pestañas que solo aparecen a veces. */
+        val CONTEXTS = listOf("tabla")
     }
 }
 

@@ -105,6 +105,42 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         return id
     }
 
+    /**
+     * Estilo de tabla "Tabla con cuadrícula" (Table Grid), el que usa Word al insertar una tabla
+     * (RF-011): bordes sencillos de 0,5 pt y párrafos sin espacio después. Devuelve su styleId.
+     */
+    fun ensureTableGrid(): String? {
+        val root = stylesRoot(create = false)
+        root?.childElements?.firstOrNull { s ->
+            s.localName == "style" && attr(s, "type") == "table" &&
+                s.childElements.firstOrNull { it.localName == "name" }?.let { attr(it, "val") }.equals("Table Grid", ignoreCase = true)
+        }?.let { return attr(it, "styleId") }
+        val r = stylesRoot(create = true) ?: return null
+        val w = prefix(r)
+        val normalTable = r.childElements.firstOrNull { s ->
+            s.localName == "style" && attr(s, "type") == "table" &&
+                s.childElements.firstOrNull { it.localName == "name" }?.let { attr(it, "val") }.equals("Normal Table", ignoreCase = true)
+        }?.let { attr(it, "styleId") }
+        val used = r.childElements.mapNotNull { attr(it, "styleId") }.toSet()
+        var id = "Tablaconcuadrcula"
+        var k = 1
+        while (id in used) id = "Tablaconcuadrcula${k++}"
+        val st = XmlElement("${w}style")
+        st.setAttribute("${w}type", "table")
+        st.setAttribute("${w}styleId", id)
+        st.addChild(el("${w}name", "${w}val" to "Table Grid"))
+        normalTable?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) }
+        st.addChild(el("${w}uiPriority", "${w}val" to "39"))
+        st.addChild(XmlElement("${w}pPr").apply { addChild(el("${w}spacing", "${w}after" to "0", "${w}line" to "240", "${w}lineRule" to "auto")) })
+        val borders = XmlElement("${w}tblBorders")
+        for (side in listOf("top", "left", "bottom", "right", "insideH", "insideV")) {
+            borders.addChild(el("$w$side", "${w}val" to "single", "${w}sz" to "4", "${w}space" to "0", "${w}color" to "auto"))
+        }
+        st.addChild(XmlElement("${w}tblPr").apply { addChild(borders) })
+        r.addChild(st)
+        return id
+    }
+
     // ------------------------------------------------------------ numbering.xml
 
     private fun numberingRoot(create: Boolean): XmlElement? {

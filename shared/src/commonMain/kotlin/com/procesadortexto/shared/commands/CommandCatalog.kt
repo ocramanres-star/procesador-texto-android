@@ -114,6 +114,26 @@ object CommandCatalog {
         CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
+        // Pestaña Tabla (RF-011): aparece con el cursor en una tabla.
+        CommandInfo("insertarFilaArriba", "Insertar arriba", null, "RF-011"),
+        CommandInfo("insertarFilaAbajo", "Insertar abajo", null, "RF-011"),
+        CommandInfo("insertarColumnaIzquierda", "Insertar a la izquierda", null, "RF-011"),
+        CommandInfo("insertarColumnaDerecha", "Insertar a la derecha", null, "RF-011"),
+        CommandInfo("eliminarFila", "Eliminar fila", null, "RF-011"),
+        CommandInfo("eliminarColumna", "Eliminar columna", null, "RF-011"),
+        CommandInfo("eliminarTabla", "Eliminar tabla", null, "RF-011"),
+        CommandInfo("combinarCeldas", "Combinar celdas", null, "RF-011"),
+        CommandInfo("dividirCeldas", "Dividir celdas", null, "RF-011"),
+        CommandInfo("alineacionCelda", "Alineación", null, "RF-011"),
+        CommandInfo("sombreadoCelda", "Sombreado", null, "RF-011"),
+        CommandInfo("bordesTabla", "Bordes", null, "RF-011"),
+        CommandInfo("anchoColumna", "Ancho de columna", null, "RF-011"),
+        CommandInfo("altoFila", "Alto de fila", null, "RF-011"),
+        CommandInfo("distribuirColumnas", "Distribuir columnas", null, "RF-011"),
+        CommandInfo("ajustarContenido", "Ajustar al contenido", null, "RF-011"),
+        CommandInfo("alineacionTabla", "Alineación de la tabla", null, "RF-011"),
+        CommandInfo("sangriaTabla", "Sangría de la tabla", null, "RF-011"),
+        CommandInfo("filaEncabezado", "Repetir fila de encabezado", null, "RF-011"),
     )
 
     private val byId = all.associateBy { it.id }

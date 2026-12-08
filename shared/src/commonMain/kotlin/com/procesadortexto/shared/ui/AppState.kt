@@ -93,6 +93,8 @@ class AppState(
     var viewportHeight = 0f
     var fitWidthPending by mutableStateOf(false)
     var optionsOpen by mutableStateOf(false)
+    /** Cuadro "Insertar tabla" (RF-011) abierto. */
+    var insertTableOpen by mutableStateOf(false)
 
     /** Mostrar todo (RF-031): marcas de formato en pantalla; no se imprimen. */
     var showMarks by mutableStateOf(false)
@@ -311,6 +313,12 @@ class AppState(
     /** Lo que hace cada comando; los que no están aquí llegarán en fases posteriores. */
     val handlers: Map<String, CommandHandler> by lazy { buildHandlers() }
 
+    /** Inserta una tabla desde el cuadro "Insertar tabla" (RF-011). */
+    fun insertTable(rows: Int, cols: Int) {
+        editing { insertTable(rows, cols) }
+        focusRequests++
+    }
+
     private fun editing(block: DocxEditor.() -> Boolean): Boolean {
         val e = editor ?: return false
         if (e.readOnly) return false
@@ -411,6 +419,18 @@ class AppState(
                 }
             },
         )
+        // Tablas (RF-011): insertar con filas y columnas, y la pestaña Tabla.
+        m["tabla"] = CommandHandler(enabled = ::canEdit) { insertTableOpen = true }
+        fun table(id: String, op: DocxEditor.() -> Boolean) {
+            m[id] = CommandHandler(enabled = { canEdit() && version.let { editor?.inTable() == true } }) { editing(op) }
+        }
+        table("insertarFilaArriba") { insertRow(below = false) }
+        table("insertarFilaAbajo") { insertRow(below = true) }
+        table("insertarColumnaIzquierda") { insertColumn(right = false) }
+        table("insertarColumnaDerecha") { insertColumn(right = true) }
+        table("eliminarFila") { deleteRows() }
+        table("eliminarColumna") { deleteColumn() }
+        table("eliminarTabla") { deleteTable() }
         // Estilos y listas (RF-009, RF-010).
         m["estilos"] = CommandHandler(
             enabled = ::canEdit,

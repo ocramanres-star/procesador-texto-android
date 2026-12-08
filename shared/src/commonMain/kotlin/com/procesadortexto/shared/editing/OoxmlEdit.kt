@@ -28,6 +28,12 @@ internal object OoxmlEdit {
         "sectPr", "pPrChange",
     )
 
+    /** Orden de los hijos de w:tcPr (CT_TcPr, §17.4.70). */
+    val TCPR_ORDER = listOf(
+        "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection",
+        "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange",
+    )
+
     /** Contenedores de runs que se pueden partir en dos copiando sus atributos (al pulsar Intro). */
     val SPLITTABLE = setOf("hyperlink", "smartTag", "customXml", "dir", "bdo", "ins", "moveTo")
 
