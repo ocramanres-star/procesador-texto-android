@@ -116,6 +116,8 @@ class Overlay(
     val tableHandle: Int? = null,
     /** Puntero del ratón: flecha sobre los selectores de fila y columna, mano sobre el icono. */
     val pointerIcon: PointerIcon = PointerIcon.Text,
+    /** Coincidencias de la búsqueda (RF-013), resaltadas en amarillo como en Word. */
+    val highlights: List<Selection> = emptyList(),
 )
 
 /**
@@ -302,11 +304,15 @@ private fun DrawScope.drawMark(mark: FormattingMark, layout: TextLayoutResult, s
 }
 
 private val SELECTION_COLOR = Color(0x553399FF)
+private val FIND_COLOR = Color(0x66FFE600)
 
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
 private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
     overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
     val map = overlay.caretMap ?: return
+    for (h in overlay.highlights) {
+        for (r in map.selectionRects(page, h)) drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
+    }
     val sel = overlay.selection ?: return
     val cells = overlay.cellSelection
     if (cells != null) {

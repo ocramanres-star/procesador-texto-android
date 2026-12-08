@@ -60,6 +60,8 @@ import com.procesadortexto.shared.resources.Res
 import com.procesadortexto.shared.resources.allFontResources
 import com.procesadortexto.shared.ui.AppState
 import com.procesadortexto.shared.ui.TableZone
+import com.procesadortexto.shared.ui.ParagraphDialog
+import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.RULER_HEIGHT_DP
 import com.procesadortexto.shared.ui.RulerBar
 import com.procesadortexto.shared.ui.DocumentView
@@ -130,12 +132,14 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                     onCommand = state::run,
                     contexts = if (state.version.let { state.editor?.inTable() == true }) setOf("tabla") else emptySet(),
                 )
+                if (state.findOpen) FindBar(state)
                 Banners(state)
                 DocumentArea(state, Modifier.weight(1f).fillMaxWidth())
                 StatusBar(state)
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
+            state.paragraphDialog?.let { ParagraphDialog(it, onAccept = state::applyParagraphFormat) { state.paragraphDialog = null } }
             state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
             state.confirmDiscard?.let { next ->
                 AlertDialog(
@@ -296,6 +300,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     marks = if (state.showMarks) { page -> FormattingMarks.forPage(e, page) } else null,
                     cellSelection = e.selectedCellParagraphs(),
                     tableHandle = state.handleTable(),
+                    highlights = state.findMatches(),
                     pointerIcon = when (state.hoverZone) {
                         is TableZone.Handle -> PointerIcon.Hand
                         is TableZone.Row, is TableZone.Column -> PointerIcon.Default
