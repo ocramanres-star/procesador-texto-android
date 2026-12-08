@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.7 · 2026-12-08 · Ocram
+Versión 0.8 · 2026-12-08 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.7): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.8): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -46,7 +46,7 @@ Una app de Android para crear, abrir, editar y guardar documentos de Word (.docx
 
 ## Requisitos funcionales
 
-Hay 47 requisitos funcionales: 46 confirmados por Ocram y 1 descartado por ahora (RF-028).
+Hay 48 requisitos funcionales: 47 confirmados por Ocram y 1 descartado por ahora (RF-028).
 
 | ID | Requisito | Prioridad | Estado | Criterio de aceptación |
 | --- | --- | --- | --- | --- |
@@ -97,6 +97,7 @@ Hay 47 requisitos funcionales: 46 confirmados por Ocram y 1 descartado por ahora
 | RF-045 | Modo oscuro de la interfaz; el documento se sigue viendo en blanco (WYSIWYG) | Debe | Confirmado | La página mantiene sus colores reales en modo oscuro |
 | RF-046 | Cambiar la fuente y el tamaño de los botones y textos de la cinta y de la interfaz desde el archivo interfaz.json y desde un menú de Opciones | Debe | Confirmado | Cambiar el tamaño de botón en el archivo o en Opciones se aplica a toda la cinta sin descolocar los grupos |
 | RF-047 | Fuentes externas: el usuario copia archivos .ttf u .otf (p. ej. Arial, Calibri, Cambria Math) en la carpeta fuentes/ de la app y aparecen en la lista de fuentes. Si la fuente original está instalada se usa esa; si no, su equivalente libre. La app no incluye ni distribuye fuentes con licencia | Debe | Confirmado | Tras copiar Calibri en fuentes/ y reiniciar, un documento en Calibri se muestra con Calibri y sus saltos de página no cambian respecto a Carlito |
+| RF-048 | Modo táctil: un interruptor (barra rápida y pestaña Vista, con atajo configurable) cambia entre el modo ratón y teclado, que es el predeterminado, y el modo táctil. En modo táctil se selecciona texto con pulsación larga y tiradores, como en un móvil, se escribe con el teclado en pantalla de Android y los botones de la cinta se agrandan para el dedo. El modo ratón y teclado tiene prioridad: toda función se diseña primero para él y el modo táctil no puede quitar ni cambiar su comportamiento. El modo elegido se guarda en interfaz.json | Debe | Confirmado | Con el modo táctil activo y sin teclado físico se puede abrir un documento, seleccionar una palabra con pulsación larga, escribir con el teclado en pantalla y guardar; al desactivarlo, la cinta vuelve a su tamaño y todo funciona igual que antes con ratón y teclado |
 
 Pendiente de Ocram: las nuevas funciones que vaya dictando.
 
@@ -153,7 +154,7 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 | Mostrar | Panel de navegación (RF-017), panel de símbolos (RF-021), mostrar todo (RF-031) |
 | Zoom | Zoom, 100 %, ancho de página, página completa (RF-036) |
 | Ventana | Documentos abiertos (RF-044) |
-| Apariencia | Modo claro u oscuro (RF-045) |
+| Apariencia | Modo claro u oscuro (RF-045), modo táctil o ratón y teclado (RF-048) |
 
 **Pestaña Tabla (RF-011):** aparece al situar el cursor en una tabla, como en Word.
 
@@ -186,7 +187,7 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 - Ctrl + flechas mueve por palabras y párrafos; Inicio y Fin van al principio y final de línea; Ctrl+A selecciona todo.
 - Clic en el margen izquierdo selecciona la línea; arrastrar con el ratón selecciona texto.
 - Rueda del ratón para desplazarse; botón derecho abre un menú contextual; el puntero cambia a cursor de texto sobre el documento.
-- Ningún gesto táctil es necesario cuando se usa ratón y teclado.
+- Ningún gesto táctil es necesario cuando se usa ratón y teclado. Para usar la tablet sin ellos existe el modo táctil (RF-048), que se activa a mano.
 
 ## Atajos de teclado
 
@@ -348,6 +349,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-08 | 0.8 | Añadido RF-048 (modo táctil conmutable, con prioridad del modo ratón y teclado) |
 | 2026-12-08 | 0.7 | DT-002 a DT-005 decididas (uso privado); añadido RF-047 (fuentes externas del usuario) |
 | 2026-12-08 | 0.6 | Comentarios fuera de esta versión: DOCX-009 pasa a Conservar |
 | 2026-12-08 | 0.5 | Añadidos RF-033 a RF-045 y RF-046 (fuente y tamaño de la interfaz); pestañas Insertar, Referencias, Vista y Archivo; nuevos atajos; archivo interfaz.json; DOCX-011 pasa a Editar |
