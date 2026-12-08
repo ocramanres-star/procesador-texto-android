@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.8 · 2026-12-08 · Ocram
+Versión 0.9 · 2026-12-08 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.8): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.9): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -46,7 +46,7 @@ Una app de Android para crear, abrir, editar y guardar documentos de Word (.docx
 
 ## Requisitos funcionales
 
-Hay 48 requisitos funcionales: 47 confirmados por Ocram y 1 descartado por ahora (RF-028).
+Hay 49 requisitos funcionales: 48 confirmados por Ocram y 1 descartado por ahora (RF-028).
 
 | ID | Requisito | Prioridad | Estado | Criterio de aceptación |
 | --- | --- | --- | --- | --- |
@@ -98,6 +98,7 @@ Hay 48 requisitos funcionales: 47 confirmados por Ocram y 1 descartado por ahora
 | RF-046 | Cambiar la fuente y el tamaño de los botones y textos de la cinta y de la interfaz desde el archivo interfaz.json y desde un menú de Opciones | Debe | Confirmado | Cambiar el tamaño de botón en el archivo o en Opciones se aplica a toda la cinta sin descolocar los grupos |
 | RF-047 | Fuentes externas: el usuario copia archivos .ttf u .otf (p. ej. Arial, Calibri, Cambria Math) en la carpeta fuentes/ de la app y aparecen en la lista de fuentes. Si la fuente original está instalada se usa esa; si no, su equivalente libre. La app no incluye ni distribuye fuentes con licencia | Debe | Confirmado | Tras copiar Calibri en fuentes/ y reiniciar, un documento en Calibri se muestra con Calibri y sus saltos de página no cambian respecto a Carlito |
 | RF-048 | Modo táctil: un interruptor (barra rápida y pestaña Vista, con atajo configurable) cambia entre el modo ratón y teclado, que es el predeterminado, y el modo táctil. En modo táctil se selecciona texto con pulsación larga y tiradores, como en un móvil, se escribe con el teclado en pantalla de Android y los botones de la cinta se agrandan para el dedo. El modo ratón y teclado tiene prioridad: toda función se diseña primero para él y el modo táctil no puede quitar ni cambiar su comportamiento. El modo elegido se guarda en interfaz.json | Debe | Confirmado | Con el modo táctil activo y sin teclado físico se puede abrir un documento, seleccionar una palabra con pulsación larga, escribir con el teclado en pantalla y guardar; al desactivarlo, la cinta vuelve a su tamaño y todo funciona igual que antes con ratón y teclado |
+| RF-049 | Dos formas de crear un PDF: (1) Imprimir a PDF, que pide elegir la carpeta y el nombre del PDF; (2) Exportar, que crea sin preguntar el PDF con el mismo nombre que el .docx y en la misma carpeta. Si ya existe un PDF con ese nombre, pregunta si reemplazarlo. La primera vez que se exporta en una carpeta, Android puede pedir permiso para escribir en ella; la app lo recuerda. Si la ubicación del .docx no admite crear archivos (algunos proveedores en la nube), la app lo avisa y ofrece elegir carpeta | Debe | Confirmado | Exportar informe.docx crea informe.pdf en la misma carpeta; Imprimir a PDF guarda el PDF en la carpeta elegida; en ambos casos el PDF coincide con la vista en pantalla (RF-026) |
 
 Pendiente de Ocram: las nuevas funciones que vaya dictando.
 
@@ -107,7 +108,7 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 
 **Cinta de pestañas (RF-015).** Las pestañas, grupos y botones se definen en el archivo cinta.json; cada herramienta es un comando independiente, de modo que añadir o mover un botón solo requiere editar ese archivo y, si la función es nueva, añadir un módulo sin tocar el núcleo.
 
-**Pestaña Archivo:** nuevo (en blanco o desde plantilla), abrir, recientes, guardar, guardar como, guardar como plantilla, exportar a PDF, imprimir, historial de versiones y Opciones (apariencia de la interfaz, RF-046).
+**Pestaña Archivo:** nuevo (en blanco o desde plantilla), abrir, recientes, guardar, guardar como, guardar como plantilla, imprimir a PDF eligiendo carpeta, exportar a PDF junto al .docx (RF-049), imprimir, historial de versiones y Opciones (apariencia de la interfaz, RF-046).
 
 **Pestaña Inicio (RF-016):**
 
@@ -349,6 +350,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-08 | 0.9 | Añadido RF-049 (Imprimir a PDF eligiendo carpeta y Exportar a PDF junto al .docx) |
 | 2026-12-08 | 0.8 | Añadido RF-048 (modo táctil conmutable, con prioridad del modo ratón y teclado) |
 | 2026-12-08 | 0.7 | DT-002 a DT-005 decididas (uso privado); añadido RF-047 (fuentes externas del usuario) |
 | 2026-12-08 | 0.6 | Comentarios fuera de esta versión: DOCX-009 pasa a Conservar |
