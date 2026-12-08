@@ -143,6 +143,19 @@ internal object Defaults {
         { "nombre": "Ventana", "botones": ["documentosAbiertos"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
       ]
+    },
+    {
+      // Pestaña de contexto (RF-011): solo aparece con el cursor dentro de una tabla, como en Word.
+      "nombre": "Tabla",
+      "contexto": "tabla",
+      "grupos": [
+        { "nombre": "Crear", "botones": ["tabla"] },
+        { "nombre": "Filas y columnas", "botones": ["insertarFilaArriba", "insertarFilaAbajo", "insertarColumnaIzquierda", "insertarColumnaDerecha", "eliminarFila", "eliminarColumna", "eliminarTabla"] },
+        { "nombre": "Celdas", "botones": ["combinarCeldas", "dividirCeldas", "alineacionCelda", "sombreadoCelda"] },
+        { "nombre": "Bordes", "botones": ["bordesTabla"] },
+        { "nombre": "Tamaño", "botones": ["anchoColumna", "altoFila", "distribuirColumnas", "ajustarContenido"] },
+        { "nombre": "Tabla", "botones": ["alineacionTabla", "sangriaTabla", "filaEncabezado"] }
+      ]
     }
   ]
 }

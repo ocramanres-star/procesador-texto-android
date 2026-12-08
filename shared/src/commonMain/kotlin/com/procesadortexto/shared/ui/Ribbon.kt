@@ -68,9 +68,16 @@ fun Ribbon(
     title: String,
     onCommand: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Contextos activos ("tabla"): sus pestañas se muestran, como la pestaña Tabla de Word (RF-011). */
+    contexts: Set<String> = emptySet(),
 ) {
-    var selected by remember { mutableIntStateOf(1.coerceAtMost(ribbon.tabs.size - 1)) }
-    if (selected >= ribbon.tabs.size) selected = 0
+    val tabs = ribbon.tabs.filter { it.context == null || it.context in contexts }
+    var selectedName by remember { mutableStateOf(tabs.getOrNull(1)?.name ?: tabs.first().name) }
+    var selected = tabs.indexOfFirst { it.name == selectedName }
+    if (selected < 0) {
+        // La pestaña elegida era de contexto y ya no se ve (el cursor salió de la tabla): Inicio.
+        selected = 1.coerceAtMost(tabs.size - 1)
+    }
     val textStyle = TextStyle(fontFamily = font, fontSize = ui.textSize.sp)
     val buttonHeight = if (ui.touchMode) maxOf(ui.buttonSize, 48f) else ui.buttonSize
     val colors = MaterialTheme.colorScheme
@@ -88,7 +95,7 @@ fun Ribbon(
                     RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, compact = true)
                 }
                 Box(Modifier.width(8.dp))
-                ribbon.tabs.forEachIndexed { i, tab ->
+                tabs.forEachIndexed { i, tab ->
                     val active = i == selected
                     Text(
                         tab.name,
@@ -98,7 +105,7 @@ fun Ribbon(
                         softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .clickable { selected = i }
+                            .clickable { selectedName = tab.name }
                             .background(if (active) colors.surface else colors.surfaceVariant)
                             .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp),
                     )
@@ -115,7 +122,7 @@ fun Ribbon(
             )
         }
         // Grupos de la pestaña elegida.
-        val tab = ribbon.tabs[selected]
+        val tab = tabs[selected]
         Row(
             Modifier.fillMaxWidth().background(colors.surface).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.Top,

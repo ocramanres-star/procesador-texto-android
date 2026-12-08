@@ -261,6 +261,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun edit(paras: List<XmlElement>, typing: Boolean = false, block: () -> Selection?): Boolean {
         if (readOnly || paras.isEmpty()) return false
         val (container, i0, i1) = scope(paras)
+        return editIn(container, i0, i1, typing, block)
+    }
+
+    /** Como [edit], pero sobre los hijos [i0]..[i1] de [container] (p. ej. una tabla entera). */
+    private fun editIn(container: XmlElement, i0: Int, i1: Int, typing: Boolean = false, block: () -> Selection?): Boolean {
+        if (readOnly) return false
         val path = pathOf(container)
         val last = undoStack.lastOrNull()
         val coalesce = typing && lastTyping && last != null && last.typing && last.containerPath == path &&
@@ -1116,15 +1122,334 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     /**
      * Tecla Tab: al principio de un elemento de lista (o con varios párrafos de lista
-     * seleccionados) cambia de nivel, como Word; si no, escribe una tabulación.
+     * seleccionados) cambia de nivel, como Word; en una tabla pasa a la celda siguiente; si
+     * no, escribe una tabulación.
      */
     fun tab(shift: Boolean): Boolean {
         val s = selection
         val inList = selectedParagraphs().let { it.isNotEmpty() && it.all { p -> p.props.listNumId != null } }
+        // En una tabla, Tab pasa de celda (RF-011), como Word, aunque el párrafo sea de una lista.
+        if (inTable()) return tableTab(shift)
         if (inList && ((s.isCollapsed && s.focus.offset == 0) || s.start.paragraph != s.end.paragraph)) {
             return changeListLevel(if (shift) -1 else 1)
         }
         return if (shift) false else type("\t")
+    }
+
+    // ------------------------------------------------------------ Tablas (RF-011, DOCX-005)
+
+    private fun ancestor(e: XmlElement, localName: String): XmlElement? {
+        var x = e.parent
+        while (x != null && x.localName != localName) x = x.parent
+        return x
+    }
+
+    private fun isInside(e: XmlElement, container: XmlElement): Boolean {
+        var x: XmlElement? = e
+        while (x != null) {
+            if (x === container) return true
+            x = x.parent
+        }
+        return false
+    }
+
+    /** Índices de los párrafos que hay dentro de [container] (una celda, una fila, una tabla). */
+    private fun paragraphsIn(container: XmlElement): List<Int> = paragraphs.indices.filter { isInside(element(it), container) }
+
+    /** El cursor está en una tabla (para mostrar la pestaña Tabla, como en Word). */
+    fun inTable(): Boolean = paragraphs.getOrNull(selection.focus.paragraph)?.let { ancestor(it.source!!.element, "tc") } != null
+
+    private fun focusCell(): XmlElement? = paragraphs.getOrNull(selection.focus.paragraph)?.let { ancestor(it.source!!.element, "tc") }
+
+    /** Pone el cursor al principio de [p] (un w:p), o selecciona [p]..[last] enteros. */
+    private fun focusOn(p: XmlElement, last: XmlElement? = null) {
+        val i = paragraphs.indexOfFirst { it.source!!.element === p }
+        if (i < 0) return
+        selection = if (last == null) {
+            Selection(DocPos(i, 0))
+        } else {
+            val j = paragraphs.indexOfFirst { it.source!!.element === last }.coerceAtLeast(i)
+            Selection(DocPos(i, 0), DocPos(j, paragraphLength(j)))
+        }
+    }
+
+    private fun attr(e: XmlElement?, local: String): String? = e?.attributes?.firstOrNull { it.localName == local }?.value
+
+    /** Ancho disponible en twips: el de la celda que contiene [p] o el del texto de la página. */
+    private fun availableWidth(p: XmlElement): Int {
+        ancestor(p, "tc")?.let { tc ->
+            val w = attr(child(child(tc, "tcPr") ?: tc, "tcW"), "w")?.toIntOrNull()
+            if (w != null && w > 300) return w - 216
+        }
+        val body = root?.childElements?.firstOrNull { it.localName == "body" }
+        val sect = body?.childElements?.lastOrNull { it.localName == "sectPr" }
+        val page = attr(sect?.let { child(it, "pgSz") }, "w")?.toIntOrNull() ?: 11906
+        val mar = sect?.let { child(it, "pgMar") }
+        val left = attr(mar, "left")?.toIntOrNull() ?: 1701
+        val right = attr(mar, "right")?.toIntOrNull() ?: 1701
+        return (page - left - right).coerceAtLeast(720)
+    }
+
+    private fun emptyParagraphLike(w: String, model: XmlElement?): XmlElement {
+        val p = XmlElement("${w}p")
+        model?.let { child(it, "pPr") }?.let { pPr ->
+            val c = pPr.deepCopy()
+            child(c, "sectPr")?.let { c.removeChild(it) }
+            child(c, "numPr")?.let { c.removeChild(it) }
+            if (c.childElements.isNotEmpty()) p.addChild(c)
+        }
+        return p
+    }
+
+    private fun newCell(w: String, width: Int, model: XmlElement? = null): XmlElement {
+        val tc = XmlElement("${w}tc")
+        val tcPr = model?.let { child(it, "tcPr") }?.deepCopy() ?: XmlElement("${w}tcPr")
+        for (name in listOf("gridSpan", "vMerge", "hMerge")) child(tcPr, name)?.let { tcPr.removeChild(it) }
+        val tcW = child(tcPr, "tcW") ?: XmlElement("${w}tcW").also { tcPr.addChild(it, 0) }
+        tcW.setAttribute("${w}w", width.toString())
+        tcW.setAttribute("${w}type", "dxa")
+        tc.addChild(tcPr)
+        tc.addChild(emptyParagraphLike(w, model?.childElements?.firstOrNull { it.localName == "p" }))
+        return tc
+    }
+
+    /**
+     * Insertar tabla (RF-011) con [rows] filas y [cols] columnas, como Word: estilo "Tabla con
+     * cuadrícula", columnas iguales que ocupan el ancho del texto y el cursor en la primera celda.
+     * En medio de un párrafo, lo parte; detrás de la tabla siempre queda un párrafo.
+     */
+    fun insertTable(rows: Int, cols: Int): Boolean {
+        if (readOnly || paragraphs.isEmpty() || rows !in 1..63 || cols !in 1..63) return false
+        val styleId = withDefinitions { it.ensureTableGrid() }
+        val s = selection
+        if (!s.isCollapsed) deleteSelection()
+        val pos = selection.focus
+        val p = element(pos.paragraph)
+        val w = ns(p)
+        val container = p.parent ?: return false
+        val index = container.indexOf(p)
+        val colWidth = availableWidth(p) / cols
+        var firstCell: XmlElement? = null
+        val ok = editIn(container, index, index) {
+            val tbl = XmlElement("${w}tbl")
+            val tblPr = XmlElement("${w}tblPr")
+            styleId?.let { tblPr.addChild(OoxmlEdit.element("${w}tblStyle", "${w}val" to it)) }
+            tblPr.addChild(OoxmlEdit.element("${w}tblW", "${w}w" to "0", "${w}type" to "auto"))
+            tblPr.addChild(
+                OoxmlEdit.element(
+                    "${w}tblLook", "${w}val" to "04A0", "${w}firstRow" to "1", "${w}lastRow" to "0",
+                    "${w}firstColumn" to "1", "${w}lastColumn" to "0", "${w}noHBand" to "0", "${w}noVBand" to "1",
+                ),
+            )
+            tbl.addChild(tblPr)
+            tbl.addChild(XmlElement("${w}tblGrid").apply { repeat(cols) { addChild(OoxmlEdit.element("${w}gridCol", "${w}w" to colWidth.toString())) } })
+            repeat(rows) {
+                val tr = XmlElement("${w}tr")
+                repeat(cols) { tr.addChild(newCell(w, colWidth)) }
+                tbl.addChild(tr)
+            }
+            firstCell = tbl.childElements.first { it.localName == "tr" }.childElements.first { it.localName == "tc" }
+            val length = view.scan(p).length
+            when {
+                pos.offset == 0 -> OoxmlEdit.insertBefore(p, tbl)
+                pos.offset >= length -> {
+                    OoxmlEdit.insertAfter(p, tbl)
+                    val next = container.childElements.getOrNull(container.childElements.indexOf(tbl) + 1)
+                    if (next == null || next.localName != "p") OoxmlEdit.insertAfter(tbl, emptyParagraphLike(w, p))
+                }
+                else -> {
+                    splitRaw(RawPos(p, pos.offset, pos.paragraph))
+                    OoxmlEdit.insertBefore(p, tbl)
+                }
+            }
+            s
+        }
+        if (ok) firstCell?.childElements?.firstOrNull { it.localName == "p" }?.let { focusOn(it) }
+        return ok
+    }
+
+    /** Fila del cursor y, para editarla, la tabla y su posición dentro de su contenedor. */
+    private fun focusRowAndTable(): Triple<XmlElement, XmlElement, XmlElement>? {
+        val tc = focusCell() ?: return null
+        val tr = tc.parent?.takeIf { it.localName == "tr" } ?: return null
+        val tbl = ancestor(tr, "tbl") ?: return null
+        return Triple(tc, tr, tbl)
+    }
+
+    private fun editTable(tbl: XmlElement, block: () -> Unit): Boolean {
+        val c = tbl.parent ?: return false
+        val i = c.indexOf(tbl)
+        val s = selection
+        return editIn(c, i, i) { block(); s }
+    }
+
+    /** Columna de la rejilla en que empieza [tc] (sumando los w:gridSpan de las anteriores). */
+    private fun gridColumn(tc: XmlElement): Int {
+        val tr = tc.parent ?: return 0
+        var col = attr(child(child(tr, "trPr") ?: tr, "gridBefore"), "val")?.toIntOrNull() ?: 0
+        for (c in tr.childElements) {
+            if (c === tc) return col
+            if (c.localName == "tc") col += span(c)
+        }
+        return col
+    }
+
+    private fun span(tc: XmlElement): Int = attr(child(child(tc, "tcPr") ?: tc, "gridSpan"), "val")?.toIntOrNull() ?: 1
+
+    /** Celda de la fila [tr] que cubre la columna [col] de la rejilla, o null. */
+    private fun cellAt(tr: XmlElement, col: Int): XmlElement? {
+        var c0 = attr(child(child(tr, "trPr") ?: tr, "gridBefore"), "val")?.toIntOrNull() ?: 0
+        for (tc in tr.childElements.filter { it.localName == "tc" }) {
+            val n = span(tc)
+            if (col in c0 until c0 + n) return tc
+            c0 += n
+        }
+        return null
+    }
+
+    /** Insertar fila encima o debajo de la del cursor, con las mismas celdas vacías, como Word. */
+    fun insertRow(below: Boolean): Boolean {
+        val (tc, tr, tbl) = focusRowAndTable() ?: return false
+        val col = gridColumn(tc)
+        val w = ns(tr)
+        val copy = XmlElement(tr.name, tr.attributes.filter { it.localName !in setOf("paraId", "textId", "rsidR", "rsidTr") })
+        child(tr, "tblPrEx")?.let { copy.addChild(it.deepCopy()) }
+        child(tr, "trPr")?.let { copy.addChild(it.deepCopy()) }
+        for (cell in tr.childElements.filter { it.localName == "tc" }) {
+            val width = attr(child(child(cell, "tcPr") ?: cell, "tcW"), "w")?.toIntOrNull() ?: 0
+            val n = newCell(w, width, cell)
+            if (span(cell) > 1) child(n, "tcPr")?.let { OoxmlEdit.setOrdered(it, OoxmlEdit.element("${w}gridSpan", "${w}val" to span(cell).toString()), OoxmlEdit.TCPR_ORDER) }
+            copy.addChild(n)
+        }
+        val ok = editTable(tbl) { if (below) OoxmlEdit.insertAfter(tr, copy) else OoxmlEdit.insertBefore(tr, copy) }
+        if (ok) cellAt(copy, col)?.childElements?.firstOrNull { it.localName == "p" }?.let { focusOn(it) }
+        return ok
+    }
+
+    /** Insertar columna a la izquierda o a la derecha de la del cursor, del mismo ancho, en todas las filas. */
+    fun insertColumn(right: Boolean): Boolean {
+        val (tc, tr, tbl) = focusRowAndTable() ?: return false
+        val w = ns(tbl)
+        val col = gridColumn(tc) + if (right) span(tc) - 1 else 0
+        val grid = child(tbl, "tblGrid") ?: return false
+        val gridCols = grid.childElements.filter { it.localName == "gridCol" }
+        val width = attr(gridCols.getOrNull(col), "w")?.toIntOrNull()
+            ?: attr(child(child(tc, "tcPr") ?: tc, "tcW"), "w")?.toIntOrNull() ?: 1000
+        var target: XmlElement? = null
+        val ok = editTable(tbl) {
+            val gc = OoxmlEdit.element("${w}gridCol", "${w}w" to width.toString())
+            gridCols.getOrNull(col)?.let { if (right) OoxmlEdit.insertAfter(it, gc) else OoxmlEdit.insertBefore(it, gc) } ?: grid.addChild(gc)
+            for (row in tbl.childElements.filter { it.localName == "tr" }) {
+                val ref = cellAt(row, col)
+                val n = newCell(w, width, ref)
+                when {
+                    ref == null -> row.addChild(n)
+                    right -> OoxmlEdit.insertAfter(ref, n)
+                    else -> OoxmlEdit.insertBefore(ref, n)
+                }
+                if (row === tr) target = n
+            }
+        }
+        if (ok) target?.childElements?.firstOrNull { it.localName == "p" }?.let { focusOn(it) }
+        return ok
+    }
+
+    /** Eliminar las filas seleccionadas; si no queda ninguna, se elimina la tabla. */
+    fun deleteRows(): Boolean {
+        val (_, tr, tbl) = focusRowAndTable() ?: return false
+        val s = selection
+        val rows = (s.start.paragraph..s.end.paragraph).mapNotNull { i ->
+            ancestor(element(i), "tr")?.takeIf { ancestor(it, "tbl") === tbl }
+        }.distinct().ifEmpty { listOf(tr) }
+        val all = tbl.childElements.filter { it.localName == "tr" }
+        if (rows.size >= all.size) return deleteTable()
+        val after = all.firstOrNull { it !in rows && all.indexOf(it) > all.indexOf(rows.last()) } ?: all.last { it !in rows }
+        val col = focusCell()?.let { gridColumn(it) } ?: 0
+        val ok = editTable(tbl) { rows.forEach { tbl.removeChild(it) } }
+        if (ok) (cellAt(after, col) ?: after.childElements.firstOrNull { it.localName == "tc" })?.childElements?.firstOrNull { it.localName == "p" }?.let { focusOn(it) }
+        return ok
+    }
+
+    /** Eliminar la columna del cursor; una celda combinada que la cruza solo pierde esa columna. */
+    fun deleteColumn(): Boolean {
+        val (tc, tr, tbl) = focusRowAndTable() ?: return false
+        val col = gridColumn(tc)
+        val grid = child(tbl, "tblGrid")
+        val gridCols = grid?.childElements?.filter { it.localName == "gridCol" }.orEmpty()
+        if (gridCols.size <= 1) return deleteTable()
+        val w = ns(tbl)
+        val ok = editTable(tbl) {
+            gridCols.getOrNull(col)?.let { grid?.removeChild(it) }
+            for (row in tbl.childElements.filter { it.localName == "tr" }) {
+                val cell = cellAt(row, col) ?: continue
+                val n = span(cell)
+                if (n > 1) {
+                    val tcPr = child(cell, "tcPr")!!
+                    if (n == 2) OoxmlEdit.removeChild(tcPr, "gridSpan") else child(tcPr, "gridSpan")!!.setAttribute("${w}val", (n - 1).toString())
+                    gridCols.getOrNull(col)?.let { gc ->
+                        val tcW = child(tcPr, "tcW")
+                        val cw = attr(tcW, "w")?.toIntOrNull()
+                        val gw = attr(gc, "w")?.toIntOrNull()
+                        if (cw != null && gw != null && attr(tcW, "type") == "dxa") tcW!!.setAttribute("${w}w", (cw - gw).coerceAtLeast(0).toString())
+                    }
+                } else {
+                    row.removeChild(cell)
+                }
+            }
+            // Una fila sin celdas no es válida: se quita.
+            for (row in tbl.childElements.filter { it.localName == "tr" }) if (row.childElements.none { it.localName == "tc" }) tbl.removeChild(row)
+        }
+        if (ok) {
+            val target = (cellAt(tr, col) ?: cellAt(tr, col - 1)) ?: tbl.childElements.firstOrNull { it.localName == "tr" }?.childElements?.firstOrNull { it.localName == "tc" }
+            target?.childElements?.firstOrNull { it.localName == "p" }?.let { focusOn(it) }
+        }
+        return ok
+    }
+
+    /** Eliminar la tabla del cursor; el cursor pasa al párrafo que la sigue. */
+    fun deleteTable(): Boolean {
+        val (_, _, tbl) = focusRowAndTable() ?: return false
+        val c = tbl.parent ?: return false
+        val i = c.indexOf(tbl)
+        val w = ns(tbl)
+        var next: XmlElement? = null
+        val ok = editIn(c, i, i) {
+            val siblings = c.childElements
+            next = siblings.getOrNull(siblings.indexOf(tbl) + 1)?.takeIf { it.localName == "p" }
+            c.removeChild(tbl)
+            // Una celda tiene que terminar en un párrafo.
+            if (c.localName == "tc" && c.childElements.lastOrNull()?.localName != "p") {
+                next = XmlElement("${w}p").also { c.addChild(it) }
+            }
+            selection
+        }
+        if (ok) next?.let { focusOn(it) }
+        return ok
+    }
+
+    /**
+     * Tab dentro de una tabla, como Word: selecciona la celda siguiente (Mayús+Tab, la anterior);
+     * en la última celda añade una fila debajo.
+     */
+    private fun tableTab(shift: Boolean): Boolean {
+        val (tc, tr, tbl) = focusRowAndTable() ?: return false
+        val cells = tbl.childElements.filter { it.localName == "tr" }.flatMap { r -> r.childElements.filter { it.localName == "tc" } }
+        val k = cells.indexOf(tc)
+        val target = cells.getOrNull(if (shift) k - 1 else k + 1)
+        if (target == null) {
+            if (shift) return true
+            lastTyping = false
+            if (!insertRow(below = true)) return false
+            // Como Word: el cursor va a la primera celda de la fila nueva.
+            tbl.childElements.getOrNull(tbl.childElements.indexOf(tr) + 1)?.childElements
+                ?.firstOrNull { it.localName == "tc" }?.childElements?.firstOrNull { it.localName == "p" }?.let { focusOn(it) }
+            return true
+        }
+        val ps = target.childElements.filter { it.localName == "p" }
+        if (ps.isNotEmpty()) focusOn(ps.first(), ps.last())
+        lastTyping = false
+        revision++
+        return true
     }
 
     // ------------------------------------------------------------ Movimiento por texto

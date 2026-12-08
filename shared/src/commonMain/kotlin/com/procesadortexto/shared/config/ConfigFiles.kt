@@ -79,7 +79,7 @@ class AppConfig(
                 }
             }
             val shortcuts = file(ATAJOS, Defaults.ATAJOS, ShortcutConfig::parse)
-            val ribbon = file(CINTA, Defaults.CINTA, RibbonConfig::parse)
+            val ribbon = file(CINTA, Defaults.CINTA, RibbonConfig::parse).withMissingContextTabs(RibbonConfig.parse(Json.parse(Defaults.CINTA)))
             val ui = file(INTERFAZ, Defaults.INTERFAZ, UiConfig::parse)
             val keyboard = file(TECLADO, Defaults.TECLADO, KeyboardConfig::parse)
             val styles = file(ESTILOS, Defaults.ESTILOS, StylesConfig::parse)

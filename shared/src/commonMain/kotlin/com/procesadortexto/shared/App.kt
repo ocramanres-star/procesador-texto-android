@@ -61,6 +61,7 @@ import com.procesadortexto.shared.ui.AppState
 import com.procesadortexto.shared.ui.DocumentView
 import com.procesadortexto.shared.ui.MAX_ZOOM
 import com.procesadortexto.shared.ui.MIN_ZOOM
+import com.procesadortexto.shared.ui.InsertTableDialog
 import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
 import com.procesadortexto.shared.ui.PT_TO_DP
@@ -122,12 +123,14 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                     version = state.version,
                     title = title,
                     onCommand = state::run,
+                    contexts = if (state.version.let { state.editor?.inTable() == true }) setOf("tabla") else emptySet(),
                 )
                 Banners(state)
                 DocumentArea(state, Modifier.weight(1f).fillMaxWidth())
                 StatusBar(state)
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
+            if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
             state.confirmDiscard?.let { next ->
                 AlertDialog(
                     onDismissRequest = { state.confirmDiscard = null },
