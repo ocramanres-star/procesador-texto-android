@@ -5,7 +5,7 @@ Procesador de texto para tablet Android, compatible con documentos de Word (.doc
 - Especificación: [docs/requisitos.md](docs/requisitos.md)
 - Instrucciones para Claude: [CLAUDE.md](CLAUDE.md)
 
-Estado: especificación cerrada (versión 0.10). Fase 0 (esqueleto) terminada; Fase 1 (abrir y guardar .docx sin pérdidas) en curso.
+Estado: especificación cerrada (versión 0.10). Fases 0 (esqueleto) y 1 (abrir y guardar .docx sin pérdidas) terminadas; Fase 2 (ver el documento paginado como en Word) en curso.
 
 Uso personal. Todos los derechos reservados.
 

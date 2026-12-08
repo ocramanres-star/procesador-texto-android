@@ -1,0 +1,256 @@
+package com.procesadortexto.shared.fonts
+
+/** El archivo de fuente no se puede leer. */
+class FontFormatException(message: String) : Exception(message)
+
+/**
+ * Lector propio de las medidas de una fuente TrueType/OpenType (DT-003, DT-004).
+ *
+ * El motor de maquetación no usa las medidas de texto de Android ni de Skia, sino las
+ * que vienen dentro del archivo de la fuente. Así el resultado es idéntico en Android,
+ * en Windows y en el PDF (RF-014, RF-026), y se puede calcular igual que Word:
+ *
+ * - Anchos de cada carácter: tablas cmap + hmtx, sin interletraje (Word no lo aplica
+ *   si el documento no lo pide).
+ * - Alto de línea sencillo: el mismo que usa Word en Windows (métricas GDI):
+ *   usWinAscent + usWinDescent de la tabla OS/2, más el "external leading" que GDI
+ *   calcula a partir de la tabla hhea. Con esto, Calibri/Carlito 11 pt da 13,43 pt y
+ *   Times New Roman/Liberation Serif 12 pt da 13,8 pt, como en Word.
+ */
+class TrueTypeFont private constructor(
+    /** Nombre de la familia (tabla name), p. ej. "Carlito". */
+    val familyName: String,
+    val unitsPerEm: Int,
+    val winAscent: Int,
+    val winDescent: Int,
+    /** Espacio adicional entre líneas según GDI (tmExternalLeading), en unidades de la fuente. */
+    val externalLeading: Int,
+    /** Posición del subrayado (negativa = por debajo de la línea base) y grosor, tabla post. */
+    val underlinePosition: Int,
+    val underlineThickness: Int,
+    /** Posición y grosor del tachado, tabla OS/2. */
+    val strikeoutPosition: Int,
+    val strikeoutSize: Int,
+    val isBold: Boolean,
+    val isItalic: Boolean,
+    private val advances: IntArray,
+    private val cmap: CharacterMap,
+) {
+    /** Número de glifo del carácter, o 0 si la fuente no lo tiene. */
+    fun glyphId(codePoint: Int): Int = cmap.glyphId(codePoint)
+
+    fun hasGlyph(codePoint: Int): Boolean = glyphId(codePoint) != 0
+
+    /** Avance horizontal del carácter, en unidades de la fuente. */
+    fun advance(codePoint: Int): Int {
+        val glyph = glyphId(codePoint)
+        if (advances.isEmpty()) return 0
+        return advances[if (glyph < advances.size) glyph else advances.size - 1]
+    }
+
+    /** Avance del carácter en puntos para un tamaño dado. */
+    fun advancePt(codePoint: Int, sizePt: Float): Float = advance(codePoint) * sizePt / unitsPerEm
+
+    /** Parte de la línea por encima de la línea base, en puntos. */
+    fun ascentPt(sizePt: Float): Float = winAscent * sizePt / unitsPerEm
+
+    /** Parte de la línea por debajo de la línea base, en puntos (incluye el external leading de GDI). */
+    fun descentPt(sizePt: Float): Float = (winDescent + externalLeading) * sizePt / unitsPerEm
+
+    /** Alto de línea sencillo (interlineado 1,0) en puntos, como Word. */
+    fun lineHeightPt(sizePt: Float): Float = ascentPt(sizePt) + descentPt(sizePt)
+
+    companion object {
+        fun parse(bytes: ByteArray): TrueTypeFont {
+            val r = Reader(bytes)
+            val version = r.u32(0)
+            if (version != 0x00010000L && version != 0x4F54544FL /* OTTO */ && version != 0x74727565L /* true */) {
+                throw FontFormatException("No es una fuente TrueType u OpenType")
+            }
+            val numTables = r.u16(4)
+            val tables = HashMap<String, Int>()
+            for (i in 0 until numTables) {
+                val rec = 12 + i * 16
+                val tag = buildString { for (k in 0 until 4) append((bytes[rec + k].toInt() and 0xFF).toChar()) }
+                tables[tag] = r.u32(rec + 8).toInt()
+            }
+            fun table(tag: String) = tables[tag] ?: throw FontFormatException("Falta la tabla $tag")
+
+            val head = table("head")
+            val unitsPerEm = r.u16(head + 18)
+            val macStyle = r.u16(head + 44)
+
+            val hhea = table("hhea")
+            val hheaAscender = r.s16(hhea + 4)
+            val hheaDescender = r.s16(hhea + 6)
+            val hheaLineGap = r.s16(hhea + 8)
+            val numberOfHMetrics = r.u16(hhea + 34)
+
+            val maxp = table("maxp")
+            val numGlyphs = r.u16(maxp + 4)
+
+            val hmtx = table("hmtx")
+            val advances = IntArray(maxOf(numGlyphs, numberOfHMetrics))
+            var last = 0
+            for (g in advances.indices) {
+                if (g < numberOfHMetrics) last = r.u16(hmtx + g * 4)
+                advances[g] = last
+            }
+
+            var winAscent = hheaAscender
+            var winDescent = -hheaDescender
+            var strikeoutSize = unitsPerEm / 20
+            var strikeoutPosition = unitsPerEm * 22 / 100
+            var fsSelection = 0
+            tables["OS/2"]?.let { os2 ->
+                strikeoutSize = r.s16(os2 + 26)
+                strikeoutPosition = r.s16(os2 + 28)
+                fsSelection = r.u16(os2 + 62)
+                winAscent = r.u16(os2 + 74)
+                winDescent = r.u16(os2 + 76)
+            }
+            // tmExternalLeading de GDI: el hueco de hhea que no cubren ya las métricas Win.
+            val externalLeading = maxOf(0, hheaLineGap - ((winAscent + winDescent) - (hheaAscender - hheaDescender)))
+
+            var underlinePosition = -unitsPerEm / 10
+            var underlineThickness = unitsPerEm / 20
+            tables["post"]?.let { post ->
+                underlinePosition = r.s16(post + 8)
+                underlineThickness = r.s16(post + 10)
+            }
+
+            val cmap = CharacterMap.parse(r, table("cmap"))
+            val family = tables["name"]?.let { readFamilyName(r, it) } ?: ""
+
+            return TrueTypeFont(
+                familyName = family,
+                unitsPerEm = unitsPerEm,
+                winAscent = winAscent,
+                winDescent = winDescent,
+                externalLeading = externalLeading,
+                underlinePosition = underlinePosition,
+                underlineThickness = underlineThickness,
+                strikeoutPosition = strikeoutPosition,
+                strikeoutSize = strikeoutSize,
+                isBold = (fsSelection and 0x20) != 0 || (macStyle and 1) != 0,
+                isItalic = (fsSelection and 0x01) != 0 || (macStyle and 2) != 0,
+                advances = advances,
+                cmap = cmap,
+            )
+        }
+
+        /** Nombre de familia (ID 1), preferiblemente en Unicode de Windows. */
+        private fun readFamilyName(r: Reader, name: Int): String? {
+            val count = r.u16(name + 2)
+            val storage = name + r.u16(name + 4)
+            var fallback: String? = null
+            for (i in 0 until count) {
+                val rec = name + 6 + i * 12
+                val platform = r.u16(rec)
+                val nameId = r.u16(rec + 6)
+                if (nameId != 1) continue
+                val length = r.u16(rec + 8)
+                val offset = storage + r.u16(rec + 10)
+                if (platform == 3 || platform == 0) {
+                    val chars = CharArray(length / 2) { k -> r.u16(offset + k * 2).toChar() }
+                    return chars.concatToString()
+                } else if (platform == 1 && fallback == null) {
+                    fallback = buildString { for (k in 0 until length) append((r.u8(offset + k)).toChar()) }
+                }
+            }
+            return fallback
+        }
+    }
+}
+
+/** Tabla cmap: de carácter Unicode a número de glifo (formatos 4 y 12). */
+internal class CharacterMap private constructor(
+    private val starts: IntArray,
+    private val ends: IntArray,
+    private val lookup: (index: Int, codePoint: Int) -> Int,
+) {
+    fun glyphId(codePoint: Int): Int {
+        var lo = 0
+        var hi = starts.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            when {
+                codePoint < starts[mid] -> hi = mid - 1
+                codePoint > ends[mid] -> lo = mid + 1
+                else -> return lookup(mid, codePoint)
+            }
+        }
+        return 0
+    }
+
+    companion object {
+        fun parse(r: Reader, cmap: Int): CharacterMap {
+            val count = r.u16(cmap + 2)
+            var best: Int? = null
+            var bestScore = -1
+            for (i in 0 until count) {
+                val rec = cmap + 4 + i * 8
+                val platform = r.u16(rec)
+                val encoding = r.u16(rec + 2)
+                val sub = cmap + r.u32(rec + 4).toInt()
+                val format = r.u16(sub)
+                val score = when {
+                    platform == 3 && encoding == 10 && format == 12 -> 4
+                    platform == 0 && format == 12 -> 3
+                    platform == 3 && encoding == 1 && format == 4 -> 2
+                    platform == 0 && format == 4 -> 1
+                    // Fuentes de símbolos (Symbol, Wingdings): caracteres en U+F0xx.
+                    platform == 3 && encoding == 0 && format == 4 -> 0
+                    else -> -1
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    best = sub
+                }
+            }
+            val sub = best ?: return CharacterMap(IntArray(0), IntArray(0)) { _, _ -> 0 }
+            return if (r.u16(sub) == 12) parseFormat12(r, sub) else parseFormat4(r, sub)
+        }
+
+        private fun parseFormat4(r: Reader, sub: Int): CharacterMap {
+            val segCount = r.u16(sub + 6) / 2
+            val endsAt = sub + 14
+            val startsAt = endsAt + segCount * 2 + 2
+            val deltasAt = startsAt + segCount * 2
+            val rangesAt = deltasAt + segCount * 2
+            val starts = IntArray(segCount) { r.u16(startsAt + it * 2) }
+            val ends = IntArray(segCount) { r.u16(endsAt + it * 2) }
+            val deltas = IntArray(segCount) { r.s16(deltasAt + it * 2) }
+            val ranges = IntArray(segCount) { r.u16(rangesAt + it * 2) }
+            return CharacterMap(starts, ends) { i, cp ->
+                if (ranges[i] == 0) {
+                    (cp + deltas[i]) and 0xFFFF
+                } else {
+                    val address = rangesAt + i * 2 + ranges[i] + (cp - starts[i]) * 2
+                    val glyph = r.u16(address)
+                    if (glyph == 0) 0 else (glyph + deltas[i]) and 0xFFFF
+                }
+            }
+        }
+
+        private fun parseFormat12(r: Reader, sub: Int): CharacterMap {
+            val groups = r.u32(sub + 12).toInt()
+            val starts = IntArray(groups) { r.u32(sub + 16 + it * 12).toInt() }
+            val ends = IntArray(groups) { r.u32(sub + 20 + it * 12).toInt() }
+            val firstGlyphs = IntArray(groups) { r.u32(sub + 24 + it * 12).toInt() }
+            return CharacterMap(starts, ends) { i, cp -> firstGlyphs[i] + (cp - starts[i]) }
+        }
+    }
+}
+
+/** Lectura de enteros big-endian del archivo de fuente. */
+internal class Reader(private val b: ByteArray) {
+    fun u8(at: Int): Int {
+        if (at < 0 || at >= b.size) throw FontFormatException("Fuente truncada")
+        return b[at].toInt() and 0xFF
+    }
+
+    fun u16(at: Int): Int = (u8(at) shl 8) or u8(at + 1)
+    fun s16(at: Int): Int = u16(at).toShort().toInt()
+    fun u32(at: Int): Long = (u16(at).toLong() shl 16) or u16(at + 2).toLong()
+}

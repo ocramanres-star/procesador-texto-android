@@ -34,6 +34,8 @@ kotlin {
             api(libs.compose.foundation)
             api(libs.compose.ui)
             api(libs.compose.material3)
+            // Fuentes incluidas en la app (DT-004) y lectura de imágenes del .docx (Apache 2.0).
+            implementation(libs.compose.components.resources)
             // Para abrir y guardar sin bloquear la interfaz (Apache 2.0).
             api(libs.kotlinx.coroutines.core)
         }
@@ -41,4 +43,11 @@ kotlin {
             implementation(libs.kotlin.test)
         }
     }
+}
+
+// Recursos comunes: las fuentes libres de composeResources/font (DT-004).
+compose.resources {
+    packageOfResClass = "com.procesadortexto.shared.resources"
+    publicResClass = false
+    generateResClass = always
 }
