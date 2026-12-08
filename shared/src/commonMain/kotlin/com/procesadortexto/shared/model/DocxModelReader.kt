@@ -181,7 +181,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         equations++
         // [SUP-F6] Provisional hasta el editor de ecuaciones (RF-019): texto de la ecuación en cursiva.
         val text = e.descendantsAndSelf().filter { it.localName == "t" }.joinToString("") { it.textContent }
-        if (text.isNotEmpty()) out += TextRun(text, paragraphRun.copy(fontName = "Cambria Math", italic = true))
+        if (text.isNotEmpty()) out += TextRun(text, paragraphRun.copy(fontName = "Cambria", italic = true))
     }
 
     private fun run(r: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState) {

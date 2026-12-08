@@ -142,6 +142,7 @@ class FontCatalog(faces: Collection<FontFace>) {
          */
         val VERTICAL_METRICS: Map<String, VerticalMetrics> = mapOf(
             "cambria" to VerticalMetrics(1946f / 2048f, 455f / 2048f),
+        "cambria math" to VerticalMetrics(1946f / 2048f, 455f / 2048f),
         )
 
         private val FALLBACK_ORDER = listOf("liberation sans", "liberation serif", "carlito", "caladea", "liberation mono")
