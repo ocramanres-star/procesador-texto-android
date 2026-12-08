@@ -140,7 +140,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
         }
 
         private fun closePage() {
-            pages += PageLayout(setup.pageWidth, setup.pageHeight, items)
+            pages += PageLayout(setup.pageWidth, setup.pageHeight, items, left, setup.pageWidth - setup.marginRight)
             items = ArrayList()
         }
 
@@ -171,7 +171,10 @@ class LayoutEngine(private val fonts: FontCatalog) {
             return lines.mapIndexed { i, l ->
                 val extraTop = if (i == 0) top else 0f
                 val extraBottom = if (i == lines.size - 1) bottomExtra else 0f
-                if (extraTop == 0f && extraBottom == 0f) l else LineBox(l.items, l.height + extraTop + extraBottom, l.baseline + extraTop, l.end)
+                if (extraTop == 0f && extraBottom == 0f) l else LineBox(
+                    l.items, l.height + extraTop + extraBottom, l.baseline + extraTop, l.end,
+                    l.paragraph, l.srcFrom, l.srcTo, l.ascent, l.descent, l.emptyX,
+                )
             }
         }
 
@@ -590,7 +593,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 if (bg != null) backgrounds += RectItem(x, baseline - s.face.ascentPt(s.size) - s.raise, pl.width, s.face.lineHeightPt(s.size), bg)
             }
             when (t.kind) {
-                TokenKind.TEXT -> texts += TextItem(x, baseline - s.raise, t.text, s.face, s.size, s.color, pl.width, s.props.charSpacing)
+                TokenKind.TEXT -> if (t.text.isNotEmpty()) texts += TextItem(x, baseline - s.raise, t.text, s.face, s.size, s.color, pl.width, s.props.charSpacing)
                 TokenKind.TAB -> if (pl.leader != TabLeader.NONE) leader(pl, s, x, baseline, texts)
                 TokenKind.IMAGE -> t.image?.let { img ->
                     texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description)
@@ -636,6 +639,60 @@ class LayoutEngine(private val fonts: FontCatalog) {
         out += backgrounds
         out += texts
         out += decorations
+        if (line.paragraph >= 0) out += caretLine(line, originX, top)
+    }
+
+    /** Dónde va el cursor en cada posición de la línea (Fase 3: RF-005). */
+    private fun caretLine(line: LineBox, originX: Float, top: Float): CaretLine {
+        val offsets = ArrayList<Int>()
+        val xs = ArrayList<Float>()
+        for (pl in line.items) {
+            val t = pl.token
+            if (t.srcStart < 0) continue
+            val x = originX + pl.x
+            when (t.kind) {
+                TokenKind.TEXT, TokenKind.SPACE -> {
+                    val adv = t.adv ?: continue
+                    // Los espacios justificados son más anchos: se reparte en proporción.
+                    val scale = if (t.width > 0f) pl.width / t.width else 1f
+                    for (k in adv.indices) {
+                        offsets += t.srcStart + k
+                        xs += x + adv[k] * scale
+                    }
+                }
+                TokenKind.TAB, TokenKind.IMAGE -> {
+                    offsets += t.srcStart
+                    xs += x
+                    offsets += t.srcStart + 1
+                    xs += x + pl.width
+                }
+                TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK -> {
+                    offsets += t.srcStart
+                    xs += x
+                }
+            }
+        }
+        if (offsets.isEmpty() || offsets.first() > line.srcFrom) {
+            xs.add(0, if (xs.isEmpty()) originX + line.emptyX else xs.first())
+            offsets.add(0, line.srcFrom)
+        }
+        if (line.end == LineEnd.PARAGRAPH_END && offsets.last() < line.srcTo) {
+            offsets += line.srcTo
+            xs += xs.last()
+        }
+        return CaretLine(
+            paragraph = line.paragraph,
+            start = line.srcFrom,
+            end = line.srcTo,
+            lastOfParagraph = line.end == LineEnd.PARAGRAPH_END,
+            top = top,
+            height = line.height,
+            baseline = top + line.baseline,
+            ascent = line.ascent,
+            descent = line.descent,
+            offsets = offsets.toIntArray(),
+            xs = xs.toFloatArray(),
+        )
     }
 
     private fun underline(span: Placed, originX: Float, baseline: Float, s: TextStyle, out: MutableList<PageItem>) {

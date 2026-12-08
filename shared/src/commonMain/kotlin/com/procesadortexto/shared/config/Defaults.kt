@@ -1,0 +1,145 @@
+package com.procesadortexto.shared.config
+
+/** Contenido inicial de los archivos de configuración; se escriben en la carpeta si no existen. */
+internal object Defaults {
+    /** Atajos de la especificación (sección "Atajos de teclado") más los habituales de Word. */
+    val ATAJOS = """
+{
+  // Atajos de teclado (RF-023): "comando": ["Ctrl+N", ...]. Modificadores: Ctrl, Mayús, Alt.
+  // Teclas: letras, números, F1-F12, Intro, Tab, Espacio, Supr, Retroceso, Inicio, Fin, RePág, AvPág, Esc.
+  // Los nombres de los comandos son los mismos que en cinta.json.
+  "atajos": {
+    "guardar": ["Ctrl+S"],
+    "deshacer": ["Ctrl+Z"],
+    "rehacer": ["Ctrl+Y"],
+    "copiar": ["Ctrl+C"],
+    "cortar": ["Ctrl+X"],
+    "pegar": ["Ctrl+V"],
+    "seleccionarTodo": ["Ctrl+A"],
+    "negrita": ["Ctrl+N"],
+    "cursiva": ["Ctrl+I"],
+    "subrayado": ["Ctrl+U"],
+    "buscar": ["Ctrl+F"],
+    "reemplazar": ["Ctrl+H"],
+    "saltoPagina": ["Ctrl+Intro"],
+    "saltoColumna": ["Ctrl+Mayús+Intro"],
+    "mostrarTodo": ["Ctrl+Mayús+8"],
+    "hipervinculo": ["Ctrl+K"],
+    "copiarFormato": ["Ctrl+Mayús+C"],
+    "pegarFormato": ["Ctrl+Mayús+V"],
+    "cambiarDocumento": ["Ctrl+Tab"]
+  }
+}
+""".trimStart()
+
+    val CINTA = """
+{
+  // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
+  "barraRapida": ["guardar", "deshacer", "rehacer"],
+  "pestanas": [
+    {
+      "nombre": "Archivo",
+      "grupos": [
+        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "guardar", "guardarComo", "guardarComoPlantilla"] },
+        { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
+        { "nombre": "Versiones", "botones": ["historialVersiones"] },
+        { "nombre": "Configuración", "botones": ["opciones", "recargarConfiguracion"] }
+      ]
+    },
+    {
+      "nombre": "Inicio",
+      "grupos": [
+        { "nombre": "Portapapeles", "botones": ["pegar", "pegadoEspecial", "cortar", "copiar", "copiarFormato"] },
+        { "nombre": "Fuente", "botones": ["fuente", "tamanoFuente", "aumentarTamano", "reducirTamano", "negrita", "cursiva", "subrayado", "tachado", "subindice", "superindice", "colorFuente", "resaltado", "borrarFormato"] },
+        { "nombre": "Párrafo", "botones": ["vinetas", "listaNumerada", "disminuirSangria", "aumentarSangria", "alinearIzquierda", "centrar", "alinearDerecha", "justificar", "interlineado", "mostrarTodo", "parrafo"] },
+        { "nombre": "Estilos", "botones": ["estilos"] },
+        { "nombre": "Edición", "botones": ["buscar", "reemplazar", "seleccionarTodo"] },
+        { "nombre": "Insertar", "botones": ["imagen", "tabla", "ecuacion", "indice", "saltoPagina"] }
+      ]
+    },
+    {
+      "nombre": "Insertar",
+      "grupos": [
+        { "nombre": "Páginas", "botones": ["saltoPagina"] },
+        { "nombre": "Tablas e ilustraciones", "botones": ["tabla", "imagen"] },
+        { "nombre": "Vínculos", "botones": ["hipervinculo"] },
+        { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
+        { "nombre": "Símbolos", "botones": ["ecuacion", "simbolo"] }
+      ]
+    },
+    {
+      "nombre": "Disposición",
+      "grupos": [
+        { "nombre": "Saltos", "botones": ["saltoPagina", "saltoColumna", "saltoSeccionPagina", "saltoSeccionContinuo"] },
+        { "nombre": "Columnas", "botones": ["unaColumna", "dosColumnas", "tresColumnas"] },
+        { "nombre": "Página", "botones": ["margenes", "orientacion", "tamanoPapel"] }
+      ]
+    },
+    {
+      "nombre": "Referencias",
+      "grupos": [
+        { "nombre": "Índice", "botones": ["indice", "actualizarIndice"] },
+        { "nombre": "Notas al pie", "botones": ["notaPie"] },
+        { "nombre": "Títulos", "botones": ["insertarTitulo", "referenciaCruzada"] }
+      ]
+    },
+    {
+      "nombre": "Vista",
+      "grupos": [
+        { "nombre": "Mostrar", "botones": ["panelNavegacion", "panelSimbolos", "mostrarTodo"] },
+        { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
+        { "nombre": "Ventana", "botones": ["documentosAbiertos"] },
+        { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
+      ]
+    }
+  ]
+}
+""".trimStart()
+
+    val INTERFAZ = UiConfig().toJson()
+
+    val TECLADO = """
+{
+  // Distribuciones de teclado (RF-024, RF-025). Cada tecla, por su posición física:
+  // [normal, Mayús, AltGr, Mayús+AltGr]. Las letras que no aparecen escriben su letra.
+  // "acentos": teclas muertas; la letra siguiente se combina con ellas.
+  "distribucionActiva": "es-ES",
+  "distribuciones": {
+    "es-ES": {
+      "nombre": "Español (España)",
+      "teclas": {
+        "Backquote": ["º", "ª", "\\"],
+        "Digit1": ["1", "!", "|"],
+        "Digit2": ["2", "\"", "@"],
+        "Digit3": ["3", "·", "#"],
+        "Digit4": ["4", "${'$'}", "~"],
+        "Digit5": ["5", "%", "€"],
+        "Digit6": ["6", "&", "¬"],
+        "Digit7": ["7", "/"],
+        "Digit8": ["8", "("],
+        "Digit9": ["9", ")"],
+        "Digit0": ["0", "="],
+        "Minus": ["'", "?"],
+        "Equal": ["¡", "¿"],
+        "KeyE": ["e", "E", "€"],
+        "BracketLeft": ["`", "^", "["],
+        "BracketRight": ["+", "*", "]"],
+        "Semicolon": ["ñ", "Ñ"],
+        "Quote": ["´", "¨", "{"],
+        "Backslash": ["ç", "Ç", "}"],
+        "IntlBackslash": ["<", ">"],
+        "Comma": [",", ";"],
+        "Period": [".", ":"],
+        "Slash": ["-", "_"]
+      },
+      "acentos": {
+        "´": { "a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú", "y": "ý", "A": "Á", "E": "É", "I": "Í", "O": "Ó", "U": "Ú", "Y": "Ý" },
+        "`": { "a": "à", "e": "è", "i": "ì", "o": "ò", "u": "ù", "A": "À", "E": "È", "I": "Ì", "O": "Ò", "U": "Ù" },
+        "^": { "a": "â", "e": "ê", "i": "î", "o": "ô", "u": "û", "A": "Â", "E": "Ê", "I": "Î", "O": "Ô", "U": "Û" },
+        "¨": { "a": "ä", "e": "ë", "i": "ï", "o": "ö", "u": "ü", "y": "ÿ", "A": "Ä", "E": "Ë", "I": "Ï", "O": "Ö", "U": "Ü" }
+      }
+    }
+  }
+}
+""".trimStart()
+}

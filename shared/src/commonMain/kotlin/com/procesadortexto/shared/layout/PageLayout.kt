@@ -13,7 +13,13 @@ class PageLayout(
     val width: Float,
     val height: Float,
     val items: List<PageItem>,
-)
+    /** Márgenes izquierdo y derecho del texto, para las etiquetas de "Mostrar todo" (RF-031). */
+    val contentLeft: Float = 0f,
+    val contentRight: Float = width,
+) {
+    /** Líneas de texto de la página, para colocar el cursor y la selección (Fase 3). */
+    val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
+}
 
 sealed interface PageItem
 
@@ -49,3 +55,54 @@ class LineItem(
 
 /** Imagen en línea (DOCX-006). Si [data] es null o no se puede decodificar, se dibuja un marco. */
 class ImageItem(val x: Float, val y: Float, val width: Float, val height: Float, val data: ByteArray?, val description: String) : PageItem
+
+/**
+ * Geometría de una línea para el cursor y la selección (RF-005); no se dibuja ni se imprime.
+ * [offsets] son posiciones del texto del párrafo en orden creciente y [xs] la x de cada una.
+ */
+class CaretLine(
+    val paragraph: Int,
+    val start: Int,
+    val end: Int,
+    /** Última línea del párrafo: incluye la posición final (antes de la marca ¶). */
+    val lastOfParagraph: Boolean,
+    val top: Float,
+    val height: Float,
+    val baseline: Float,
+    val ascent: Float,
+    val descent: Float,
+    val offsets: IntArray,
+    val xs: FloatArray,
+) : PageItem {
+    /** La línea contiene la posición [offset]: [start, end), o también end si es la última del párrafo. */
+    fun contains(offset: Int): Boolean = offset >= start && (offset < end || (lastOfParagraph && offset == end) || (start == end && offset == start))
+
+    /** x del cursor en [offset] (la más cercana si no está en la tabla). */
+    fun xOf(offset: Int): Float {
+        var best = 0
+        for (i in offsets.indices) {
+            if (offsets[i] <= offset) best = i else break
+        }
+        return xs[best]
+    }
+
+    /** Posición más cercana a la x dada. */
+    fun offsetAt(x: Float): Int {
+        var best = 0
+        var bestDist = Float.MAX_VALUE
+        for (i in offsets.indices) {
+            val d = kotlin.math.abs(xs[i] - x)
+            if (d < bestDist) {
+                bestDist = d
+                best = i
+            }
+        }
+        var o = offsets[best]
+        // En una línea partida, el final pertenece a la línea siguiente.
+        if (!lastOfParagraph && o >= end && end > start) o = end - 1
+        return o
+    }
+
+    val left: Float get() = xs.minOrNull() ?: 0f
+    val right: Float get() = xs.maxOrNull() ?: 0f
+}

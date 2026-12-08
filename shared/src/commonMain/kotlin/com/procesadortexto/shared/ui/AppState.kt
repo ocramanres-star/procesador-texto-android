@@ -1,0 +1,750 @@
+package com.procesadortexto.shared.ui
+
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import com.procesadortexto.shared.FileAccess
+import com.procesadortexto.shared.PickedFile
+import com.procesadortexto.shared.SaveTarget
+import com.procesadortexto.shared.commands.CommandCatalog
+import com.procesadortexto.shared.commands.CommandHandler
+import com.procesadortexto.shared.commands.MenuOption
+import com.procesadortexto.shared.config.AppConfig
+import com.procesadortexto.shared.config.ConfigStorage
+import com.procesadortexto.shared.config.DeadKeyComposer
+import com.procesadortexto.shared.config.Json
+import com.procesadortexto.shared.config.KeyChord
+import com.procesadortexto.shared.config.UiConfig
+import com.procesadortexto.shared.docx.BlankDocument
+import com.procesadortexto.shared.docx.DocxDocument
+import com.procesadortexto.shared.docx.DocxException
+import com.procesadortexto.shared.docx.RoundTripCheck
+import com.procesadortexto.shared.editing.CaretMap
+import com.procesadortexto.shared.editing.DocPos
+import com.procesadortexto.shared.editing.DocxEditor
+import com.procesadortexto.shared.editing.ParagraphAlign
+import com.procesadortexto.shared.editing.Selection
+import com.procesadortexto.shared.editing.Toggle
+import com.procesadortexto.shared.editing.WORD_FONT_SIZES
+import com.procesadortexto.shared.model.Ooxml
+import com.procesadortexto.shared.model.Alignment
+import com.procesadortexto.shared.model.DocxModelReader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Portapapeles de texto del sistema (RF-005). */
+interface TextClipboard {
+    fun getText(): String?
+    fun setText(text: String)
+}
+
+/** Un documento abierto: su editor, de dónde viene y cómo se guarda encima (RF-003). */
+class OpenDocument(
+    var name: String,
+    /** Bytes del último guardado (o del original), para comprobar que no se pierde nada (DOCX-001). */
+    var savedBytes: ByteArray?,
+    val editor: DocxEditor,
+    /** Guarda encima del archivo de origen; null = documento nuevo o de solo lectura. */
+    var writer: ((ByteArray) -> Unit)?,
+    val warnings: List<String>,
+)
+
+/**
+ * Estado y lógica de la pantalla principal (Fase 3): documento abierto, comandos de la
+ * cinta y de los atajos (RF-015, RF-023, RNF-012), teclado (RF-024, RF-025), ratón y
+ * configuración (DT-006). Sin Compose de interfaz, para poder probarlo.
+ */
+class AppState(
+    val files: FileAccess,
+    private var storage: ConfigStorage,
+    private val scope: CoroutineScope,
+) {
+    var config by mutableStateOf(AppConfig.DEFAULT)
+        private set
+    val ui: UiConfig get() = config.ui
+
+    var doc by mutableStateOf<OpenDocument?>(null)
+        private set
+
+    /** Cambia con cada edición o movimiento del cursor (redibuja). */
+    var version by mutableIntStateOf(0)
+        private set
+
+    var busy by mutableStateOf(false)
+    var message by mutableStateOf<String?>(null)
+    var messageIsError by mutableStateOf(false)
+    var zoom by mutableFloatStateOf(1f)
+    var viewportWidth = 0f
+    var viewportHeight = 0f
+    var fitWidthPending by mutableStateOf(false)
+    var optionsOpen by mutableStateOf(false)
+
+    /** Mostrar todo (RF-031): marcas de formato en pantalla; no se imprimen. */
+    var showMarks by mutableStateOf(false)
+    var configErrorsOpen by mutableStateOf(false)
+
+    /** Menú contextual abierto en esta posición de la vista (dp), o null. */
+    var contextMenuAt by mutableStateOf<Pair<Float, Float>?>(null)
+
+    /** Pregunta "¿Guardar los cambios?" pendiente: qué hacer después. */
+    var confirmDiscard by mutableStateOf<(() -> Unit)?>(null)
+
+    /** Pide el foco para el documento (después de pulsar un botón de la cinta). */
+    var focusRequests by mutableIntStateOf(0)
+
+    val listState = LazyListState()
+    var clipboard: TextClipboard? = null
+
+    private val composer = DeadKeyComposer()
+    private var desiredX: Float? = null
+
+    val editor: DocxEditor? get() = doc?.editor
+
+    val caretMap: CaretMap? get() = editor?.let { e -> cachedMap?.takeIf { cachedRevision == e.revision && cachedEditor === e } ?: CaretMap(e.pages).also {
+        cachedMap = it
+        cachedRevision = e.revision
+        cachedEditor = e
+    } }
+    private var cachedMap: CaretMap? = null
+    private var cachedRevision = -1
+    private var cachedEditor: DocxEditor? = null
+
+    fun show(text: String?, error: Boolean = false) {
+        message = text
+        messageIsError = error
+    }
+
+    private fun changed() {
+        version++
+        editor?.notice?.let {
+            show(it)
+            editor?.notice = null
+        }
+    }
+
+    // ------------------------------------------------------------ Configuración
+
+    fun loadConfig() {
+        config = AppConfig.load(storage, CommandCatalog.ids)
+        if (config.errors.isNotEmpty()) configErrorsOpen = false
+    }
+
+    fun reloadConfig() {
+        loadConfig()
+        show(if (config.errors.isEmpty()) "Configuración recargada desde ${config.location}." else "Configuración recargada con ${config.errors.size} error(es).", config.errors.isNotEmpty())
+    }
+
+    /** Guarda interfaz.json con los valores de Opciones (RF-046) y vuelve a cargar. */
+    fun saveUi(newUi: UiConfig) {
+        runCatching { storage.write(AppConfig.INTERFAZ, newUi.toJson()) }.onFailure {
+            show("No se ha podido guardar interfaz.json: ${it.message}", true)
+        }
+        loadConfig()
+    }
+
+    /** Cambia la distribución activa en teclado.json (RF-024) conservando el resto del archivo. */
+    fun setKeyboardLayout(id: String) {
+        val text = storage.read(AppConfig.TECLADO) ?: return
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val json = Json.parse(text) as MutableMap<String, Any?>
+            json["distribucionActiva"] = id
+            storage.write(AppConfig.TECLADO, Json.write(json))
+        } catch (e: Exception) {
+            show("No se ha podido cambiar teclado.json: ${e.message}", true)
+        }
+        loadConfig()
+    }
+
+    fun changeConfigFolder() {
+        files.pickConfigFolder { picked ->
+            if (picked != null) {
+                storage = picked
+                loadConfig()
+                show("Configuración en ${picked.location}.")
+            }
+        }
+    }
+
+    val configLocation: String get() = storage.location
+
+    // ------------------------------------------------------------ Archivos
+
+    private fun guardUnsaved(then: () -> Unit) {
+        if (doc?.editor?.modified == true) confirmDiscard = then else then()
+    }
+
+    fun open(picked: PickedFile, ask: Boolean = true) {
+        if (ask) {
+            guardUnsaved { open(picked, ask = false) }
+            return
+        }
+        busy = true
+        show("Abriendo ${picked.name}…")
+        scope.launch {
+            try {
+                val fonts = DocumentFonts.catalog()
+                val result = withContext(Dispatchers.Default) {
+                    val bytes = picked.read()
+                    val document = DocxDocument.open(bytes)
+                    val editor = DocxEditor(document, fonts)
+                    OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices)
+                }
+                setDocument(result)
+                show(if (result.editor.readOnly) "Este documento no se puede editar todavía: solo se muestra." else null, result.editor.readOnly)
+            } catch (e: DocxException) {
+                show(e.message ?: "No se ha podido abrir el archivo.", true)
+            } catch (e: Exception) {
+                show("No se ha podido abrir el archivo: ${e.message}", true)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private suspend fun setDocument(d: OpenDocument) {
+        composer.reset()
+        desiredX = null
+        doc = d
+        listState.scrollToItem(0)
+        fitWidthPending = true
+        focusRequests++
+        changed()
+    }
+
+    /** Documento nuevo en blanco (RF-001). */
+    fun newDocument(ask: Boolean = true) {
+        if (ask) {
+            guardUnsaved { newDocument(ask = false) }
+            return
+        }
+        scope.launch {
+            val fonts = DocumentFonts.catalog()
+            val editor = DocxEditor(DocxDocument.open(BlankDocument.create()), fonts)
+            setDocument(OpenDocument("Documento1.docx", null, editor, null, emptyList()))
+            show(null)
+        }
+    }
+
+    /** Guardar (Ctrl+S): encima del archivo de origen; si no se puede, Guardar como (RF-003). */
+    fun save(then: (() -> Unit)? = null) {
+        val d = doc ?: return
+        val writer = d.writer
+        if (writer == null) {
+            saveAs(then)
+            return
+        }
+        write(d, d.name, writer, then)
+    }
+
+    fun saveAs(then: (() -> Unit)? = null) {
+        val d = doc ?: return
+        files.pickSaveTarget(d.name) { target: SaveTarget? ->
+            if (target != null) write(d, target.name, target.write, then, newWriter = target.write)
+        }
+    }
+
+    private fun write(d: OpenDocument, name: String, writer: (ByteArray) -> Unit, then: (() -> Unit)?, newWriter: ((ByteArray) -> Unit)? = null) {
+        busy = true
+        scope.launch {
+            try {
+                val problem = withContext(Dispatchers.Default) {
+                    val bytes = d.editor.document.save()
+                    // Antes de escribir se comprueba que no se pierde nada (DOCX-001): solo puede
+                    // cambiar el documento principal, y el resultado se tiene que poder volver a abrir.
+                    val previous = d.savedBytes
+                    if (previous != null) {
+                        val allowed = if (d.editor.everEdited) setOf(d.editor.document.mainPart.name.removePrefix("/")) else emptySet()
+                        val report = RoundTripCheck.compare(previous, bytes)
+                        val real = report.differences.filter { diff -> allowed.none { diff == "La parte $it ha cambiado" } }
+                        if (real.isNotEmpty()) return@withContext "No se ha guardado porque se perdería información:\n" + real.joinToString("\n")
+                    }
+                    try {
+                        DocxModelReader.read(DocxDocument.open(bytes))
+                    } catch (e: Exception) {
+                        return@withContext "No se ha guardado: el resultado no se podría volver a abrir (${e.message})."
+                    }
+                    writer(bytes)
+                    d.savedBytes = bytes
+                    null
+                }
+                if (problem != null) {
+                    show(problem, true)
+                } else {
+                    d.name = name
+                    if (newWriter != null) d.writer = newWriter
+                    d.editor.modified = false
+                    changed()
+                    show("Guardado: $name.")
+                    then?.invoke()
+                }
+            } catch (e: Exception) {
+                show("No se ha podido guardar en ${d.name}: ${e.message}. Prueba con Guardar como.", true)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ Comandos (RNF-012)
+
+    /** Lo que hace cada comando; los que no están aquí llegarán en fases posteriores. */
+    val handlers: Map<String, CommandHandler> by lazy { buildHandlers() }
+
+    private fun editing(block: DocxEditor.() -> Boolean): Boolean {
+        val e = editor ?: return false
+        if (e.readOnly) return false
+        val r = e.block()
+        desiredX = null
+        changed()
+        return r
+    }
+
+    private fun canEdit(): Boolean = editor?.readOnly == false
+
+    private fun buildHandlers(): Map<String, CommandHandler> {
+        val m = LinkedHashMap<String, CommandHandler>()
+        val hasDoc = { doc != null }
+        fun toggle(id: String, t: Toggle) {
+            m[id] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isActive(t) } }) { editing { toggle(t) } }
+        }
+        fun align(id: String, a: ParagraphAlign, al: Alignment) {
+            m[id] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.currentAlignment() == al } }) { editing { align(a) } }
+        }
+        m["nuevo"] = CommandHandler { newDocument() }
+        m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let(::open) } }
+        m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
+        m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
+        m["opciones"] = CommandHandler { optionsOpen = true }
+        m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
+        m["deshacer"] = CommandHandler(enabled = { version.let { editor?.canUndo == true } }) { editing { undo() } }
+        m["rehacer"] = CommandHandler(enabled = { version.let { editor?.canRedo == true } }) { editing { redo() } }
+        m["copiar"] = CommandHandler(enabled = hasDoc) { copy() }
+        m["cortar"] = CommandHandler(enabled = ::canEdit) { cut() }
+        m["pegar"] = CommandHandler(enabled = ::canEdit) { paste() }
+        m["seleccionarTodo"] = CommandHandler(enabled = hasDoc) { editor?.let { it.select(it.selectAll()); changed() } }
+        toggle("negrita", Toggle.BOLD)
+        toggle("cursiva", Toggle.ITALIC)
+        toggle("subrayado", Toggle.UNDERLINE)
+        toggle("tachado", Toggle.STRIKE)
+        toggle("subindice", Toggle.SUBSCRIPT)
+        toggle("superindice", Toggle.SUPERSCRIPT)
+        align("alinearIzquierda", ParagraphAlign.LEFT, Alignment.LEFT)
+        align("centrar", ParagraphAlign.CENTER, Alignment.CENTER)
+        align("alinearDerecha", ParagraphAlign.RIGHT, Alignment.RIGHT)
+        align("justificar", ParagraphAlign.JUSTIFY, Alignment.JUSTIFY)
+        // Formato de carácter con menú (RF-007) y borrar formato (RF-016).
+        fun props() = version.let { editor?.currentRunProps() }
+        m["fuente"] = CommandHandler(
+            enabled = ::canEdit,
+            text = { props()?.fontName },
+            menu = {
+                val current = props()?.fontName
+                (Menus.FONT_MENU + listOfNotNull(current?.takeIf { it !in Menus.FONT_MENU })).map { name ->
+                    MenuOption(name, checked = name == current) { editing { setFont(name) } }
+                }
+            },
+        )
+        m["tamanoFuente"] = CommandHandler(
+            enabled = ::canEdit,
+            text = { props()?.sizePt?.let { Menus.formatPoints(it) } },
+            menu = {
+                val current = props()?.sizePt
+                WORD_FONT_SIZES.map { pt -> MenuOption(Menus.formatPoints(pt), checked = pt == current) { editing { setSize(pt) } } }
+            },
+        )
+        m["aumentarTamano"] = CommandHandler(enabled = ::canEdit) { editing { growFont(true) } }
+        m["reducirTamano"] = CommandHandler(enabled = ::canEdit) { editing { growFont(false) } }
+        m["colorFuente"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                val current = props()?.color
+                listOf(MenuOption("Automático", checked = current == null, swatch = 0xFF000000) { editing { setColor(null) } }) +
+                    Menus.FONT_COLORS.map { (name, hex) ->
+                        val argb = 0xFF000000L or hex.toLong(16)
+                        MenuOption(name, checked = current == argb, swatch = argb) { editing { setColor(hex) } }
+                    }
+            },
+        )
+        m["resaltado"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                val current = props()?.highlight
+                Menus.HIGHLIGHTS.map { (name, value) ->
+                    val argb = Ooxml.highlightColor(value)
+                    MenuOption(name, checked = argb != null && current == argb, swatch = argb) { editing { setHighlight(value) } }
+                } + MenuOption("Sin color", checked = current == null) { editing { setHighlight(null) } }
+            },
+        )
+        m["borrarFormato"] = CommandHandler(enabled = ::canEdit) { editing { clearFormatting() } }
+        // Formato de párrafo (RF-008) y marcas de formato (RF-031).
+        m["aumentarSangria"] = CommandHandler(enabled = ::canEdit) { editing { indent(true) } }
+        m["disminuirSangria"] = CommandHandler(enabled = ::canEdit) { editing { indent(false) } }
+        m["interlineado"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                val current = version.let { editor?.currentLineSpacing() }
+                Menus.LINE_SPACINGS.map { v ->
+                    MenuOption(Menus.formatPoints(v).let { if ('.' in it || ',' in it) it else "$it,0" }, checked = current != null && kotlin.math.abs(current - v) < 0.01f) {
+                        editing { setLineSpacing(v) }
+                    }
+                }
+            },
+        )
+        m["mostrarTodo"] = CommandHandler(checked = { showMarks }) { showMarks = !showMarks }
+        m["saltoPagina"] = CommandHandler(enabled = ::canEdit) { editing { insertPageBreak() } }
+        m["zoom100"] = CommandHandler { zoom = 1f }
+        m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
+        m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
+        m["modoOscuro"] = CommandHandler(checked = { ui.dark }) { saveUi(ui.copy(dark = !ui.dark)) }
+        m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
+        return m
+    }
+
+    private object Menus {
+        /** Fuentes de Word con equivalente libre de las mismas medidas (DT-004). */
+        val FONT_MENU = listOf("Calibri", "Calibri Light", "Cambria", "Arial", "Times New Roman", "Courier New")
+
+        /** Colores estándar de la paleta de Word. */
+        val FONT_COLORS = listOf(
+            "Rojo oscuro" to "C00000", "Rojo" to "FF0000", "Naranja" to "FFC000", "Amarillo" to "FFFF00",
+            "Verde claro" to "92D050", "Verde" to "00B050", "Azul claro" to "00B0F0", "Azul" to "0070C0",
+            "Azul oscuro" to "002060", "Púrpura" to "7030A0",
+        )
+
+        /** Los colores de resaltado de Word (w:highlight). */
+        val HIGHLIGHTS = listOf(
+            "Amarillo" to "yellow", "Verde brillante" to "green", "Turquesa" to "cyan", "Rosa" to "magenta",
+            "Azul" to "blue", "Rojo" to "red", "Azul oscuro" to "darkBlue", "Verde azulado" to "darkCyan",
+            "Verde" to "darkGreen", "Violeta" to "darkMagenta", "Rojo oscuro" to "darkRed", "Amarillo oscuro" to "darkYellow",
+            "Gris 50 %" to "darkGray", "Gris 25 %" to "lightGray", "Negro" to "black",
+        )
+
+        val LINE_SPACINGS = listOf(1.0f, 1.15f, 1.5f, 2.0f, 2.5f, 3.0f)
+
+        /** 11 → "11"; 10.5 → "10,5"; 1.15 → "1,15". */
+        fun formatPoints(v: Float): String {
+            val r = kotlin.math.round(v * 100) / 100
+            return if (r == r.toInt().toFloat()) r.toInt().toString() else r.toString().replace('.', ',')
+        }
+    }
+
+    /** Ejecuta un comando por su nombre (botón de la cinta o atajo). */
+    fun run(id: String) {
+        if (id == MENU_DONE) {
+            focusRequests++
+            return
+        }
+        val h = handlers[id]
+        if (h == null) {
+            val info = CommandCatalog.info(id)
+            show("${info?.label ?: id}: llegará en una fase posterior${info?.requirement?.let { " ($it)" } ?: ""}.")
+            return
+        }
+        if (!h.enabled()) return
+        h.run()
+        focusRequests++
+    }
+
+    fun copy() {
+        val text = editor?.selectedText().orEmpty()
+        if (text.isNotEmpty()) clipboard?.setText(text)
+    }
+
+    fun cut() {
+        copy()
+        editing { deleteSelection() }
+    }
+
+    fun paste() {
+        val text = clipboard?.getText() ?: return
+        editing { type(text) }
+    }
+
+    // ------------------------------------------------------------ Teclado
+
+    private fun chordKey(key: Key): String? = when (key) {
+        Key.Enter, Key.NumPadEnter -> "Intro"
+        Key.Tab -> "Tab"
+        Key.Spacebar -> "Espacio"
+        Key.Delete -> "Supr"
+        Key.Backspace -> "Retroceso"
+        Key.MoveHome -> "Inicio"
+        Key.MoveEnd -> "Fin"
+        Key.PageUp -> "RePág"
+        Key.PageDown -> "AvPág"
+        Key.Escape -> "Esc"
+        Key.Insert -> "Insert"
+        Key.F1 -> "F1"; Key.F2 -> "F2"; Key.F3 -> "F3"; Key.F4 -> "F4"; Key.F5 -> "F5"; Key.F6 -> "F6"
+        Key.F7 -> "F7"; Key.F8 -> "F8"; Key.F9 -> "F9"; Key.F10 -> "F10"; Key.F11 -> "F11"; Key.F12 -> "F12"
+        else -> LETTERS[key] ?: DIGITS[key]
+    }
+
+    /** Atajos de atajos.json, estén donde estén el foco (RF-023). */
+    fun onShortcut(event: KeyEvent): Boolean {
+        if (event.type != KeyEventType.KeyDown) return false
+        val altGr = event.isAltGr()
+        val alt = event.isAltPressed && !altGr
+        if (!event.isCtrlPressed && !alt && !event.isMetaPressed) {
+            // Sin Ctrl ni Alt solo cuentan las teclas F.
+            val k = chordKey(event.key) ?: return false
+            if (!k.startsWith("F")) return false
+        }
+        if (altGr && !event.isCtrlPressed) return false
+        val key = chordKey(event.key) ?: return false
+        val chord = KeyChord(event.isCtrlPressed || event.isMetaPressed, event.isShiftPressed, alt, key)
+        val id = config.shortcuts.commandFor(chord) ?: return false
+        run(id)
+        return true
+    }
+
+    /** Teclas del documento: movimiento, borrado y escritura (RF-005, RF-024). */
+    fun onDocumentKey(event: KeyEvent): Boolean {
+        if (event.type != KeyEventType.KeyDown) return false
+        val e = editor ?: return false
+        if (onShortcut(event)) return true
+        val shift = event.isShiftPressed
+        val ctrl = event.isCtrlPressed
+        val map = caretMap
+        fun move(to: DocPos, keepX: Boolean = false) {
+            if (!keepX) desiredX = null
+            composer.reset()
+            e.select(if (shift) Selection(e.selection.anchor, to) else Selection(to))
+            changed()
+        }
+        val focus = e.selection.focus
+        when (event.key) {
+            Key.DirectionLeft -> {
+                // Sin Mayús, con selección, la flecha va a su principio (como Word).
+                if (!shift && !e.selection.isCollapsed && !ctrl) move(e.selection.start) else move(if (ctrl) e.wordLeft(focus) else e.step(focus, false))
+                return true
+            }
+            Key.DirectionRight -> {
+                if (!shift && !e.selection.isCollapsed && !ctrl) move(e.selection.end) else move(if (ctrl) e.wordRight(focus) else e.step(focus, true))
+                return true
+            }
+            Key.DirectionUp, Key.DirectionDown -> {
+                val down = event.key == Key.DirectionDown
+                if (ctrl) {
+                    // Ctrl+↑/↓: principio del párrafo actual o del siguiente.
+                    val to = if (down) {
+                        if (focus.paragraph + 1 < e.paragraphs.size) DocPos(focus.paragraph + 1, 0) else e.lastPosition()
+                    } else {
+                        if (focus.offset > 0) DocPos(focus.paragraph, 0) else DocPos((focus.paragraph - 1).coerceAtLeast(0), 0)
+                    }
+                    move(to)
+                } else if (map != null) {
+                    val x = desiredX ?: map.xOf(focus) ?: 0f
+                    desiredX = x
+                    move(map.vertical(focus, x, down), keepX = true)
+                }
+                return true
+            }
+            Key.MoveHome -> {
+                move(if (ctrl) DocPos(0, 0) else map?.lineStart(focus) ?: DocPos(focus.paragraph, 0))
+                return true
+            }
+            Key.MoveEnd -> {
+                move(if (ctrl) e.lastPosition() else map?.lineEnd(focus) ?: DocPos(focus.paragraph, e.paragraphLength(focus.paragraph)))
+                return true
+            }
+            Key.PageUp, Key.PageDown -> {
+                if (map != null) {
+                    val x = desiredX ?: map.xOf(focus) ?: 0f
+                    desiredX = x
+                    var p = focus
+                    // Aproximadamente una pantalla de líneas.
+                    val lines = ((viewportHeight / (zoom * PT_TO_DP)) / 15f).toInt().coerceAtLeast(1)
+                    repeat(lines) { p = map.vertical(p, x, event.key == Key.PageDown) }
+                    move(p, keepX = true)
+                }
+                return true
+            }
+            Key.Escape -> {
+                composer.reset()
+                if (!e.selection.isCollapsed) move(focus)
+                return true
+            }
+        }
+        if (e.readOnly) return false
+        when (event.key) {
+            Key.Backspace -> {
+                composer.reset()
+                editing { backspace(word = ctrl) }
+                return true
+            }
+            Key.Delete -> {
+                composer.reset()
+                editing { delete(word = ctrl) }
+                return true
+            }
+            Key.Enter, Key.NumPadEnter -> {
+                composer.reset()
+                editing { if (shift) insertLineBreak() else newParagraph() }
+                return true
+            }
+            Key.Tab -> {
+                if (ctrl) return false
+                composer.reset()
+                editing { type("\t") }
+                return true
+            }
+        }
+        if (ctrl && !event.isAltGr()) return false
+        if (event.isAltPressed && !event.isAltGr()) return false
+        val text = typedText(event) ?: return false
+        val out = composer.feed(text, config.keyboard.current ?: return typeNow(text))
+        if (out.isNotEmpty()) typeNow(out)
+        return true
+    }
+
+    private fun typeNow(text: String): Boolean {
+        editing { type(text) }
+        return true
+    }
+
+    /** Lo que escribe la tecla: según teclado.json si se conoce su posición, si no lo que diga el sistema. */
+    private fun typedText(event: KeyEvent): String? {
+        val layout = config.keyboard.current
+        val code = event.physicalKey()
+        if (layout != null && code != null) {
+            layout.charFor(code, event.isShiftPressed, event.isAltGr(), event.isCapsLock())?.let { return it.ifEmpty { null } }
+        }
+        val cp = event.utf16CodePoint
+        if (cp <= 0 || cp < 0x20 || cp == 0x7F) return null
+        return if (cp > 0xFFFF) {
+            val v = cp - 0x10000
+            charArrayOf((0xD800 + (v shr 10)).toChar(), (0xDC00 + (v and 0x3FF)).toChar()).concatToString()
+        } else {
+            cp.toChar().toString()
+        }
+    }
+
+    // ------------------------------------------------------------ Teclado en pantalla (RF-048)
+
+    val softKeyboard = object : SoftKeyboardSink {
+        override fun commitText(text: String) {
+            editing { type(text) }
+        }
+
+        override fun deleteBefore(count: Int) {
+            repeat(count) { editing { backspace() } }
+        }
+
+        override fun deleteAfter(count: Int) {
+            repeat(count) { editing { delete() } }
+        }
+
+        override fun enter() {
+            editing { newParagraph() }
+        }
+    }
+
+    // ------------------------------------------------------------ Ratón
+
+    /** Posición del documento bajo el puntero, siguiendo a otras páginas si se sale de la suya. */
+    private fun hit(p: PagePointer): DocPos? {
+        val e = editor ?: return null
+        val map = caretMap ?: return null
+        var page = p.page
+        var y = p.y
+        while (y < 0 && page > 0) {
+            page--
+            y += e.pages[page].height + p.gapPt
+        }
+        while (page < e.pages.size - 1 && y > e.pages[page].height) {
+            y -= e.pages[page].height + p.gapPt
+            page++
+        }
+        return map.hit(page, p.x, y)
+    }
+
+    private var dragMode = 1
+    private var dragAnchor: Selection? = null
+
+    fun onPointer(p: PagePointer) {
+        val e = editor ?: return
+        val pos = hit(p) ?: return
+        composer.reset()
+        desiredX = null
+        val map = caretMap
+        val inLeftMargin = p.x < e.model.finalSection.marginLeft - 4f
+        when (p.kind) {
+            PagePointer.Kind.TAP -> {
+                e.select(Selection(pos))
+            }
+            PagePointer.Kind.PRESS -> {
+                contextMenuAt = null
+                dragMode = p.clicks
+                val sel = when {
+                    p.shift -> Selection(e.selection.anchor, pos)
+                    inLeftMargin && map != null -> map.lineSelection(pos).also { dragMode = 4 }
+                    p.clicks == 2 -> e.wordSelection(pos)
+                    p.clicks == 3 -> e.paragraphSelection(pos)
+                    p.ctrl -> e.sentenceSelection(pos)
+                    else -> Selection(pos)
+                }
+                dragAnchor = sel
+                e.select(sel)
+            }
+            PagePointer.Kind.DRAG -> {
+                val a = dragAnchor ?: Selection(pos)
+                // Con doble o triple clic, arrastrar amplía por palabras o párrafos, como Word.
+                val unit = when (dragMode) {
+                    2 -> e.wordSelection(pos)
+                    3 -> e.paragraphSelection(pos)
+                    4 -> map?.lineSelection(pos) ?: Selection(pos)
+                    else -> Selection(pos)
+                }
+                e.select(if (unit.start < a.start) Selection(a.end, unit.start) else Selection(a.start, maxOf(unit.end, a.end)))
+            }
+            PagePointer.Kind.RELEASE -> {}
+            PagePointer.Kind.SECONDARY -> {
+                // Clic derecho fuera de la selección coloca el cursor (como Word) y abre el menú.
+                val s = e.selection
+                if (s.isCollapsed || pos < s.start || pos > s.end) e.select(Selection(pos))
+                contextMenuAt = p.viewX to p.viewY
+            }
+        }
+        changed()
+    }
+
+    // ------------------------------------------------------------ Barra inferior
+
+    fun statusText(currentPage: Int): String {
+        val e = editor ?: return ""
+        val total = e.pages.size
+        val words = e.wordCount(false)
+        val sel = if (e.selection.isCollapsed) null else e.wordCount(true)
+        val w = if (sel != null) "$sel de $words palabras" else "$words palabras"
+        return "Página ${currentPage.coerceIn(1, total)} de $total   $w"
+    }
+
+    private companion object {
+        val LETTERS: Map<Key, String> = mapOf(
+            Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
+            Key.H to "H", Key.I to "I", Key.J to "J", Key.K to "K", Key.L to "L", Key.M to "M", Key.N to "N",
+            Key.O to "O", Key.P to "P", Key.Q to "Q", Key.R to "R", Key.S to "S", Key.T to "T", Key.U to "U",
+            Key.V to "V", Key.W to "W", Key.X to "X", Key.Y to "Y", Key.Z to "Z",
+        )
+        val DIGITS: Map<Key, String> = mapOf(
+            Key.Zero to "0", Key.One to "1", Key.Two to "2", Key.Three to "3", Key.Four to "4",
+            Key.Five to "5", Key.Six to "6", Key.Seven to "7", Key.Eight to "8", Key.Nine to "9",
+        )
+    }
+}

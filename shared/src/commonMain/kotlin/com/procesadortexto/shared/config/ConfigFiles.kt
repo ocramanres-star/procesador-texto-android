@@ -1,0 +1,98 @@
+package com.procesadortexto.shared.config
+
+/**
+ * Dónde se guardan los archivos de configuración (atajos.json, teclado.json, cinta.json,
+ * interfaz.json…): una carpeta accesible desde el gestor de archivos (DT-006).
+ */
+interface ConfigStorage {
+    /** Descripción de la carpeta para mostrarla al usuario. */
+    val location: String
+
+    fun read(name: String): String?
+
+    fun write(name: String, text: String)
+}
+
+/** Almacenamiento en memoria (pruebas y vista previa). */
+class MemoryConfigStorage(override val location: String = "memoria") : ConfigStorage {
+    val files = LinkedHashMap<String, String>()
+    override fun read(name: String): String? = files[name]
+    override fun write(name: String, text: String) {
+        files[name] = text
+    }
+}
+
+/** Toda la configuración cargada, con los errores encontrados (la app arranca igualmente). */
+class AppConfig(
+    val shortcuts: ShortcutConfig,
+    val ribbon: RibbonConfig,
+    val ui: UiConfig,
+    val keyboard: KeyboardConfig,
+    /** "atajos.json, línea 4, columna 3: falta una coma…" */
+    val errors: List<String>,
+    val location: String,
+) {
+    companion object {
+        const val ATAJOS = "atajos.json"
+        const val CINTA = "cinta.json"
+        const val INTERFAZ = "interfaz.json"
+        const val TECLADO = "teclado.json"
+
+        val DEFAULT = AppConfig(
+            ShortcutConfig.parse(Json.parse(Defaults.ATAJOS)),
+            RibbonConfig.parse(Json.parse(Defaults.CINTA)),
+            UiConfig.parse(Json.parse(Defaults.INTERFAZ)),
+            KeyboardConfig.parse(Json.parse(Defaults.TECLADO)),
+            emptyList(),
+            "",
+        )
+
+        /**
+         * Lee la configuración. Si un archivo no existe se crea con los valores por omisión;
+         * si tiene un error, se usan los valores por omisión de ese archivo y se informa de la
+         * línea que falla (especificación, "Archivos de configuración").
+         */
+        fun load(storage: ConfigStorage, knownCommands: Set<String>): AppConfig {
+            val errors = ArrayList<String>()
+            fun <T> file(name: String, default: String, parse: (Any?) -> T): T {
+                val text = try {
+                    storage.read(name)
+                } catch (e: Exception) {
+                    errors += "$name: no se puede leer (${e.message})"
+                    null
+                } ?: run {
+                    runCatching { storage.write(name, default) }
+                    default
+                }
+                return try {
+                    parse(Json.parse(text))
+                } catch (e: JsonError) {
+                    errors += "$name, $e. Se usan los valores por omisión."
+                    parse(Json.parse(default))
+                } catch (e: ConfigException) {
+                    errors += "$name: ${e.message}. Se usan los valores por omisión."
+                    parse(Json.parse(default))
+                }
+            }
+            val shortcuts = file(ATAJOS, Defaults.ATAJOS, ShortcutConfig::parse)
+            val ribbon = file(CINTA, Defaults.CINTA, RibbonConfig::parse)
+            val ui = file(INTERFAZ, Defaults.INTERFAZ, UiConfig::parse)
+            val keyboard = file(TECLADO, Defaults.TECLADO, KeyboardConfig::parse)
+            // Referencias a comandos que no existen: avisar, sin impedir arrancar (RNF-012).
+            for (id in shortcuts.bindings.keys) if (id !in knownCommands) errors += "$ATAJOS: el comando \"$id\" no existe."
+            for (id in ribbon.allCommands()) if (id !in knownCommands) errors += "$CINTA: el comando \"$id\" no existe."
+            errors += shortcuts.problems.map { "$ATAJOS: $it" }
+            return AppConfig(shortcuts, ribbon, ui, keyboard, errors, storage.location)
+        }
+    }
+}
+
+/** Contenido válido como JSON pero con un valor incorrecto. */
+class ConfigException(message: String) : Exception(message)
+
+internal fun Any?.asObject(what: String): Map<String, Any?> =
+    (this as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value } ?: throw ConfigException("$what debe ser un objeto { … }")
+
+internal fun Any?.asList(what: String): List<Any?> = this as? List<Any?> ?: throw ConfigException("$what debe ser una lista [ … ]")
+
+internal fun Any?.asText(what: String): String = this as? String ?: throw ConfigException("$what debe ser un texto entre comillas")

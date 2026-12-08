@@ -14,6 +14,8 @@ import com.procesadortexto.shared.App
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
+import com.procesadortexto.shared.config.ConfigStorage
+import java.io.File
 
 /** Punto de entrada en Android (plataforma prioritaria, RNF-004). */
 class MainActivity : ComponentActivity(), FileAccess {
@@ -21,6 +23,7 @@ class MainActivity : ComponentActivity(), FileAccess {
     private var incomingFile by mutableStateOf<PickedFile?>(null)
     private var onOpenPicked: ((PickedFile?) -> Unit)? = null
     private var onSavePicked: ((SaveTarget?) -> Unit)? = null
+    private var onFolderPicked: ((ConfigStorage?) -> Unit)? = null
 
     // Selector del sistema: almacenamiento, Drive, OneDrive y cualquier proveedor (RF-002).
     private val openLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -34,10 +37,38 @@ class MainActivity : ComponentActivity(), FileAccess {
         onSavePicked = null
     }
 
+    // Carpeta de configuración elegida por el usuario (Archivo > Opciones), visible en el gestor de archivos.
+    private val folderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val storage = uri?.let {
+            contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_CONFIG_TREE, it.toString()).apply()
+            TreeConfigStorage(this, it)
+        }
+        onFolderPicked?.invoke(storage)
+        onFolderPicked = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handleViewIntent(intent)
-        setContent { App(files = this, incomingFile = incomingFile) }
+        val storage = configStorage()
+        setContent { App(files = this, incomingFile = incomingFile, configStorage = storage) }
+    }
+
+    /** Carpeta elegida si sigue teniendo permiso; si no, la carpeta de la app. */
+    private fun configStorage(): ConfigStorage {
+        val saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_CONFIG_TREE, null)?.let(Uri::parse)
+        if (saved != null && contentResolver.persistedUriPermissions.any { it.uri == saved && it.isWritePermission }) {
+            return TreeConfigStorage(this, saved)
+        }
+        return FileConfigStorage(File(getExternalFilesDir(null) ?: filesDir, "configuracion"))
+    }
+
+    override val canPickConfigFolder: Boolean get() = true
+
+    override fun pickConfigFolder(onPicked: (ConfigStorage?) -> Unit) {
+        onFolderPicked = onPicked
+        folderLauncher.launch(null)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -60,7 +91,13 @@ class MainActivity : ComponentActivity(), FileAccess {
         saveLauncher.launch(suggestedName)
     }
 
-    private fun pickedFile(uri: Uri) = PickedFile(displayName(uri)) {
+    // Guardar (Ctrl+S) escribe encima del mismo archivo si el proveedor lo permite (RF-003).
+    private fun pickedFile(uri: Uri) = PickedFile(
+        displayName(uri),
+        write = { bytes ->
+            contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el archivo")
+        },
+    ) {
         contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("No se puede leer el archivo")
     }
 
@@ -77,5 +114,7 @@ class MainActivity : ComponentActivity(), FileAccess {
     private companion object {
         const val DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         const val DOCM_MIME = "application/vnd.ms-word.document.macroEnabled.12"
+        const val PREFS = "procesador"
+        const val PREF_CONFIG_TREE = "carpetaConfiguracion"
     }
 }

@@ -1,0 +1,124 @@
+package com.procesadortexto.shared.commands
+
+/**
+ * Un comando de la app (RNF-012): la cinta y los atajos solo lo nombran por [id].
+ * [glyph] es el "icono" del botón (letras como en Word en español: N, K, S) y [label]
+ * el texto que lo acompaña o el del tooltip.
+ */
+class CommandInfo(val id: String, val label: String, val glyph: String? = null, val requirement: String? = null)
+
+/** Qué hace un comando en esta pantalla y si está disponible ahora mismo. */
+class CommandHandler(
+    val enabled: () -> Boolean = { true },
+    /** null = no es un interruptor; true/false = botón activado o no (negrita…). */
+    val checked: () -> Boolean? = { null },
+    /** Si no es null, el botón abre un menú con estas opciones (fuente, tamaño, color…). */
+    val menu: (() -> List<MenuOption>)? = null,
+    /** Texto que muestra el botón en lugar del nombre (p. ej. la fuente actual). */
+    val text: (() -> String?)? = null,
+    val run: () -> Unit = {},
+)
+
+/** Una opción de un menú de la cinta; [swatch] es un color ARGB para las muestras de color. */
+class MenuOption(val label: String, val checked: Boolean = false, val swatch: Long? = null, val action: () -> Unit)
+
+/** Todos los comandos que aparecen en la especificación; los que no tienen manejador llegan en fases posteriores. */
+object CommandCatalog {
+    val all: List<CommandInfo> = listOf(
+        // Archivo
+        CommandInfo("nuevo", "Nuevo", null, "RF-001"),
+        CommandInfo("nuevoDesdePlantilla", "Nuevo desde plantilla", null, "RF-041"),
+        CommandInfo("abrir", "Abrir", "📂", "RF-002"),
+        CommandInfo("guardar", "Guardar", "💾", "RF-003"),
+        CommandInfo("guardarComo", "Guardar como", null, "RF-003"),
+        CommandInfo("guardarComoPlantilla", "Guardar como plantilla", null, "RF-041"),
+        CommandInfo("imprimirPdf", "Imprimir a PDF", null, "RF-049"),
+        CommandInfo("exportarPdf", "Exportar a PDF", null, "RF-049"),
+        CommandInfo("imprimir", "Imprimir", null, "RF-026"),
+        CommandInfo("historialVersiones", "Historial de versiones", null, "RF-032"),
+        CommandInfo("opciones", "Opciones", "⚙", "RF-046"),
+        CommandInfo("recargarConfiguracion", "Recargar configuración", "⟳", "RF-025"),
+        // Barra rápida y portapapeles
+        CommandInfo("deshacer", "Deshacer", "↶", "RF-006"),
+        CommandInfo("rehacer", "Rehacer", "↷", "RF-006"),
+        CommandInfo("pegar", "Pegar", "📋", "RF-005"),
+        CommandInfo("pegadoEspecial", "Pegado especial", null, "RF-039"),
+        CommandInfo("cortar", "Cortar", "✂", "RF-005"),
+        CommandInfo("copiar", "Copiar", null, "RF-005"),
+        CommandInfo("copiarFormato", "Copiar formato", null, "RF-039"),
+        CommandInfo("pegarFormato", "Pegar formato", null, "RF-039"),
+        // Fuente
+        CommandInfo("fuente", "Fuente", null, "RF-007"),
+        CommandInfo("tamanoFuente", "Tamaño", null, "RF-007"),
+        CommandInfo("aumentarTamano", "Aumentar tamaño", "A⁺", "RF-007"),
+        CommandInfo("reducirTamano", "Reducir tamaño", "A⁻", "RF-007"),
+        CommandInfo("negrita", "Negrita", "N", "RF-007"),
+        CommandInfo("cursiva", "Cursiva", "K", "RF-007"),
+        CommandInfo("subrayado", "Subrayado", "S", "RF-007"),
+        CommandInfo("tachado", "Tachado", "abc", "RF-007"),
+        CommandInfo("subindice", "Subíndice", "x₂", "RF-007"),
+        CommandInfo("superindice", "Superíndice", "x²", "RF-007"),
+        CommandInfo("colorFuente", "Color de fuente", "A", "RF-007"),
+        CommandInfo("resaltado", "Resaltado", "ab", "RF-007"),
+        CommandInfo("borrarFormato", "Borrar formato", null, "RF-016"),
+        // Párrafo
+        CommandInfo("vinetas", "Viñetas", "•≡", "RF-010"),
+        CommandInfo("listaNumerada", "Lista numerada", "1≡", "RF-010"),
+        CommandInfo("disminuirSangria", "Disminuir sangría", "⇤", "RF-008"),
+        CommandInfo("aumentarSangria", "Aumentar sangría", "⇥", "RF-008"),
+        CommandInfo("alinearIzquierda", "Alinear a la izquierda", "Izq", "RF-008"),
+        CommandInfo("centrar", "Centrar", "Centro", "RF-008"),
+        CommandInfo("alinearDerecha", "Alinear a la derecha", "Der", "RF-008"),
+        CommandInfo("justificar", "Justificar", "Just", "RF-008"),
+        CommandInfo("interlineado", "Interlineado", "↕", "RF-008"),
+        CommandInfo("mostrarTodo", "Mostrar todo", "¶", "RF-031"),
+        CommandInfo("parrafo", "Párrafo…", null, "RF-008"),
+        CommandInfo("estilos", "Estilos", null, "RF-009"),
+        // Edición
+        CommandInfo("buscar", "Buscar", "🔍", "RF-013"),
+        CommandInfo("reemplazar", "Reemplazar", null, "RF-013"),
+        CommandInfo("seleccionarTodo", "Seleccionar todo", null, "RF-005"),
+        // Insertar
+        CommandInfo("imagen", "Imagen", "🖼", "RF-012"),
+        CommandInfo("tabla", "Tabla", "▦", "RF-011"),
+        CommandInfo("ecuacion", "Ecuación", "π", "RF-019"),
+        CommandInfo("indice", "Índice", null, "RF-018"),
+        CommandInfo("actualizarIndice", "Actualizar índice", null, "RF-018"),
+        CommandInfo("saltoPagina", "Salto de página", "⤓", "RF-029"),
+        CommandInfo("saltoColumna", "Salto de columna", null, "RF-030"),
+        CommandInfo("saltoSeccionPagina", "Salto de sección (página siguiente)", null, "RF-030"),
+        CommandInfo("saltoSeccionContinuo", "Salto de sección (continuo)", null, "RF-030"),
+        CommandInfo("hipervinculo", "Hipervínculo", "🔗", "RF-037"),
+        CommandInfo("encabezado", "Encabezado", null, "RF-033"),
+        CommandInfo("piePagina", "Pie de página", null, "RF-033"),
+        CommandInfo("numeroPagina", "Número de página", "#", "RF-033"),
+        CommandInfo("simbolo", "Símbolo", "Ω", "RF-042"),
+        // Disposición
+        CommandInfo("unaColumna", "Una columna", null, "RF-030"),
+        CommandInfo("dosColumnas", "Dos columnas", null, "RF-030"),
+        CommandInfo("tresColumnas", "Tres columnas", null, "RF-030"),
+        CommandInfo("margenes", "Márgenes", null, "DOCX-007"),
+        CommandInfo("orientacion", "Orientación", null, "DOCX-007"),
+        CommandInfo("tamanoPapel", "Tamaño de papel", null, "DOCX-007"),
+        // Referencias
+        CommandInfo("notaPie", "Insertar nota al pie", null, "RF-038"),
+        CommandInfo("insertarTitulo", "Insertar título", null, "RF-043"),
+        CommandInfo("referenciaCruzada", "Referencia cruzada", null, "RF-043"),
+        // Vista
+        CommandInfo("panelNavegacion", "Panel de navegación", null, "RF-017"),
+        CommandInfo("panelSimbolos", "Panel de símbolos", null, "RF-021"),
+        CommandInfo("zoom100", "100 %", null, "RF-036"),
+        CommandInfo("anchoPagina", "Ancho de página", null, "RF-036"),
+        CommandInfo("paginaCompleta", "Página completa", null, "RF-036"),
+        CommandInfo("documentosAbiertos", "Documentos abiertos", null, "RF-044"),
+        CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
+        CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
+        CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
+    )
+
+    private val byId = all.associateBy { it.id }
+
+    fun info(id: String): CommandInfo? = byId[id]
+
+    val ids: Set<String> = byId.keys
+}

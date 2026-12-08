@@ -19,6 +19,9 @@ sealed class XmlNode {
 
     internal abstract fun writeTo(out: StringBuilder)
 
+    /** Copia independiente del nodo y de todo lo que contiene. */
+    abstract fun deepCopy(): XmlNode
+
     fun toXmlString(): String = StringBuilder().also { writeTo(it) }.toString()
 }
 
@@ -37,6 +40,8 @@ class XmlText(raw: String) : XmlNode() {
     override fun writeTo(out: StringBuilder) {
         out.append(raw)
     }
+
+    override fun deepCopy(): XmlNode = XmlText(raw)
 }
 
 /** Nodo que se conserva literalmente y la app no interpreta. */
@@ -46,6 +51,8 @@ class XmlRaw(val kind: Kind, val raw: String) : XmlNode() {
     override fun writeTo(out: StringBuilder) {
         out.append(raw)
     }
+
+    override fun deepCopy(): XmlNode = XmlRaw(kind, raw)
 }
 
 /** Un atributo; [rawValue] es el valor tal como estaba escrito, sin las comillas. */
@@ -135,16 +142,37 @@ class XmlElement(
 
     override fun writeTo(out: StringBuilder) {
         val start = startTagRaw
+        // Un elemento nuevo o modificado sin hijos se escribe abreviado (<w:b/>), como hace Word.
+        val empty = childList.isEmpty() && (selfClosing || start == null)
         if (start != null) {
             out.append(start)
         } else {
             out.append('<').append(name)
             for (a in attributeList) out.append(' ').append(a.name).append("=\"").append(a.rawValue).append('"')
-            out.append(if (selfClosing && childList.isEmpty()) "/>" else ">")
+            out.append(if (empty) "/>" else ">")
         }
-        if (selfClosing && childList.isEmpty()) return
+        if (empty) return
         for (child in childList) child.writeTo(out)
         out.append(endTagRaw ?: "</$name>")
+    }
+
+    /** Quita todos los hijos. */
+    fun removeAllChildren() {
+        for (c in childList) c.parent = null
+        childList.clear()
+    }
+
+    /** Posición de [node] entre los hijos, o -1. */
+    fun indexOf(node: XmlNode): Int = childList.indexOfFirst { it === node }
+
+    /** Copia profunda que conserva el texto original de etiquetas y textos (para deshacer, RF-006). */
+    override fun deepCopy(): XmlElement {
+        val copy = XmlElement(name, attributeList.toList())
+        copy.startTagRaw = startTagRaw
+        copy.endTagRaw = endTagRaw
+        copy.selfClosing = selfClosing
+        for (c in childList) copy.appendParsedChild(c.deepCopy())
+        return copy
     }
 
     internal fun appendParsedChild(node: XmlNode) {

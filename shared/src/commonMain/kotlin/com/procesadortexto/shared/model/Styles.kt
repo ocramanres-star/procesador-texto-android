@@ -16,6 +16,8 @@ internal class StyleDef(
     val pPr: XmlElement?,
     val rPr: XmlElement?,
     val tblPr: XmlElement?,
+    /** Estilo del párrafo siguiente (w:next). */
+    val next: String? = null,
 )
 
 /** Fuentes del tema (theme1.xml): títulos (major) y cuerpo (minor). */
@@ -45,7 +47,7 @@ internal class StyleSheet(root: XmlElement?, val theme: ThemeFonts) {
             val id = s.attr("styleId") ?: return@forEach
             val type = s.attr("type") ?: "paragraph"
             val isDefault = s.attr("default").let { it == "1" || it == "true" }
-            val def = StyleDef(id, type, s.child("basedOn")?.value, isDefault, s.child("pPr"), s.child("rPr"), s.child("tblPr"))
+            val def = StyleDef(id, type, s.child("basedOn")?.value, isDefault, s.child("pPr"), s.child("rPr"), s.child("tblPr"), s.child("next")?.value)
             map[id] = def
             if (isDefault && type == "paragraph" && defPara == null) defPara = id
             if (isDefault && type == "table" && defTable == null) defTable = id
