@@ -1,43 +1,67 @@
 package com.procesadortexto.shared
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.procesadortexto.shared.docx.DocxDocument
 import com.procesadortexto.shared.docx.DocxException
-import com.procesadortexto.shared.docx.DocxInventory
 import com.procesadortexto.shared.docx.RoundTripCheck
+import com.procesadortexto.shared.layout.LayoutEngine
+import com.procesadortexto.shared.layout.PageLayout
+import com.procesadortexto.shared.model.DocxModelReader
+import com.procesadortexto.shared.ui.DocumentFonts
+import com.procesadortexto.shared.ui.DocumentView
+import com.procesadortexto.shared.ui.MAX_ZOOM
+import com.procesadortexto.shared.ui.MIN_ZOOM
+import com.procesadortexto.shared.ui.fitPageZoom
+import com.procesadortexto.shared.ui.fitWidthZoom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
-/** Estado de la pantalla de prueba de la Fase 1. */
-private class OpenedFile(val name: String, val original: ByteArray, val document: DocxDocument, val inventory: DocxInventory)
+/** Documento abierto: bytes originales (para comprobar la ida y vuelta), árbol .docx y páginas maquetadas. */
+private class OpenedFile(
+    val name: String,
+    val original: ByteArray,
+    val document: DocxDocument,
+    val pages: List<PageLayout>,
+    val warnings: List<String>,
+)
 
 /**
- * Pantalla provisional de la Fase 1: abrir un .docx y guardarlo con otro nombre
- * para comprobar en la tablet que la ida y vuelta no pierde nada (DOCX-001).
- * Todavía no muestra el contenido del documento: eso llega con la maquetación (Fase 2).
+ * Pantalla de la Fase 2: abrir un .docx y verlo paginado como en Word (RF-014), con
+ * zoom (RF-036) y contador de páginas (RF-035). Se mantiene "Guardar como" de la
+ * Fase 1 para seguir comprobando que la ida y vuelta no pierde nada (DOCX-001).
+ * La edición llega en la Fase 3.
  *
  * [incomingFile] es un archivo recibido desde "Abrir con" de Android (RF-002).
  */
@@ -48,23 +72,33 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var messageIsError by remember { mutableStateOf(false) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var viewportWidth by remember { mutableFloatStateOf(0f) }
+    var viewportHeight by remember { mutableFloatStateOf(0f) }
+    var fitWidthPending by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
-    fun show(text: String, error: Boolean) {
+    fun show(text: String?, error: Boolean) {
         message = text
         messageIsError = error
     }
 
     fun open(picked: PickedFile) {
         busy = true
+        show("Abriendo ${picked.name}…", error = false)
         scope.launch {
             try {
                 val result = withContext(Dispatchers.Default) {
                     val bytes = picked.read()
                     val doc = DocxDocument.open(bytes)
-                    OpenedFile(picked.name, bytes, doc, doc.inventory)
+                    val model = DocxModelReader.read(doc)
+                    val pages = LayoutEngine(DocumentFonts.catalog()).layout(model)
+                    OpenedFile(picked.name, bytes, doc, pages, doc.inventory.warnings + model.notices)
                 }
                 opened = result
-                show("Abierto: ${picked.name}", error = false)
+                listState.scrollToItem(0)
+                fitWidthPending = true
+                show(null, error = false)
             } catch (e: DocxException) {
                 show(e.message ?: "No se ha podido abrir el archivo.", error = true)
             } catch (e: Exception) {
@@ -103,18 +137,23 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
         incomingFile?.let { open(it) }
     }
 
+    // Al abrir un documento, se ajusta al ancho de la página (RF-036).
+    LaunchedEffect(fitWidthPending, viewportWidth) {
+        if (fitWidthPending && viewportWidth > 0f) {
+            zoom = minOf(1.5f, fitWidthZoom(opened?.pages?.firstOrNull(), viewportWidth))
+            fitWidthPending = false
+        }
+    }
+
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(AppInfo.NAME, style = MaterialTheme.typography.headlineLarge)
-                Text(
-                    "Versión ${AppInfo.VERSION} · ${platformName()} · Fase 1: abrir y guardar .docx sin pérdidas",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Barra superior provisional (la cinta de pestañas llega en la Fase 3, RF-015).
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Button(enabled = !busy, onClick = { files.pickFileToOpen { it?.let(::open) } }) {
                         Text("Abrir .docx…")
                     }
@@ -129,34 +168,83 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
                     ) {
                         Text("Guardar como…")
                     }
+                    Text(
+                        current?.name ?: AppInfo.NAME,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                    )
+                    Text("v${AppInfo.VERSION} · ${platformName()}", style = MaterialTheme.typography.bodySmall)
                 }
-                if (busy) Text("Trabajando…", style = MaterialTheme.typography.bodyMedium)
                 message?.let {
                     Text(
                         it,
                         color = if (messageIsError) MaterialTheme.colorScheme.error else Color(0xFF1B5E20),
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
-                opened?.let { Summary(it) }
-            }
-        }
-    }
-}
+                opened?.warnings?.takeIf { it.isNotEmpty() }?.let { warnings ->
+                    Column(Modifier.fillMaxWidth().background(Color(0xFFFFF8E1)).padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        for (w in warnings) Text("⚠ $w", style = MaterialTheme.typography.bodySmall, color = Color(0xFF5D4037))
+                    }
+                }
 
-@Composable
-private fun Summary(file: OpenedFile) {
-    val inv = file.inventory
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(file.name, style = MaterialTheme.typography.titleLarge)
-        Text("Párrafos en el documento principal: ${inv.paragraphCount}")
-        Text("Partes del paquete: ${inv.partCount} (${inv.totalUncompressedSize / 1024} KB sin comprimir)")
-        Text("Comentarios: ${inv.commentCount} · Revisiones: ${inv.revisionCount}")
-        for (warning in inv.warnings) Text("⚠ $warning", color = MaterialTheme.colorScheme.tertiary)
-        Text("Partes:", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-        for (part in file.document.pkg.parts) {
-            if (part.isDirectory) continue
-            Text("${part.name} · ${part.size} bytes · ${part.contentType ?: "tipo desconocido"}", style = MaterialTheme.typography.bodySmall)
+                BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LaunchedEffect(maxWidth, maxHeight) {
+                        viewportWidth = maxWidth.value
+                        viewportHeight = maxHeight.value
+                    }
+                    val doc = opened
+                    if (doc == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (busy) "Abriendo…" else "Abre un documento .docx para verlo con sus páginas, como en Word.",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    } else {
+                        DocumentView(
+                            pages = doc.pages,
+                            zoom = zoom,
+                            onZoomChange = { zoom = it },
+                            listState = listState,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
+                // Barra inferior: página actual / total y zoom (RF-035, RF-036).
+                val doc = opened
+                val currentPage by remember { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (doc == null) "" else "Página ${currentPage.coerceAtMost(doc.pages.size)} de ${doc.pages.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(enabled = doc != null, onClick = { zoom = fitPageZoom(doc?.pages?.firstOrNull(), viewportWidth, viewportHeight) }) {
+                        Text("Página completa")
+                    }
+                    TextButton(enabled = doc != null, onClick = { zoom = fitWidthZoom(doc?.pages?.firstOrNull(), viewportWidth) }) {
+                        Text("Ancho de página")
+                    }
+                    TextButton(onClick = { zoom = 1f }) { Text("100 %") }
+                    TextButton(onClick = { zoom = (zoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−") }
+                    Slider(
+                        value = zoom,
+                        onValueChange = { zoom = it },
+                        valueRange = MIN_ZOOM..MAX_ZOOM,
+                        modifier = Modifier.width(180.dp),
+                    )
+                    TextButton(onClick = { zoom = (zoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+") }
+                    Text("${(zoom * 100).roundToInt()} %", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(56.dp))
+                }
+            }
         }
     }
 }
