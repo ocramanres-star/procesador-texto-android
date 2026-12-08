@@ -12,8 +12,15 @@ class CommandHandler(
     val enabled: () -> Boolean = { true },
     /** null = no es un interruptor; true/false = botón activado o no (negrita…). */
     val checked: () -> Boolean? = { null },
-    val run: () -> Unit,
+    /** Si no es null, el botón abre un menú con estas opciones (fuente, tamaño, color…). */
+    val menu: (() -> List<MenuOption>)? = null,
+    /** Texto que muestra el botón en lugar del nombre (p. ej. la fuente actual). */
+    val text: (() -> String?)? = null,
+    val run: () -> Unit = {},
 )
+
+/** Una opción de un menú de la cinta; [swatch] es un color ARGB para las muestras de color. */
+class MenuOption(val label: String, val checked: Boolean = false, val swatch: Long? = null, val action: () -> Unit)
 
 /** Todos los comandos que aparecen en la especificación; los que no tienen manejador llegan en fases posteriores. */
 object CommandCatalog {

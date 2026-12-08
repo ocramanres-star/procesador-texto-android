@@ -140,7 +140,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
         }
 
         private fun closePage() {
-            pages += PageLayout(setup.pageWidth, setup.pageHeight, items)
+            pages += PageLayout(setup.pageWidth, setup.pageHeight, items, left, setup.pageWidth - setup.marginRight)
             items = ArrayList()
         }
 

@@ -13,6 +13,9 @@ class PageLayout(
     val width: Float,
     val height: Float,
     val items: List<PageItem>,
+    /** Márgenes izquierdo y derecho del texto, para las etiquetas de "Mostrar todo" (RF-031). */
+    val contentLeft: Float = 0f,
+    val contentRight: Float = width,
 ) {
     /** Líneas de texto de la página, para colocar el cursor y la selección (Fase 3). */
     val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }

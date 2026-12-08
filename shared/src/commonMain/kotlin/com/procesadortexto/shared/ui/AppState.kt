@@ -21,6 +21,7 @@ import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.commands.CommandCatalog
 import com.procesadortexto.shared.commands.CommandHandler
+import com.procesadortexto.shared.commands.MenuOption
 import com.procesadortexto.shared.config.AppConfig
 import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.DeadKeyComposer
@@ -37,6 +38,8 @@ import com.procesadortexto.shared.editing.DocxEditor
 import com.procesadortexto.shared.editing.ParagraphAlign
 import com.procesadortexto.shared.editing.Selection
 import com.procesadortexto.shared.editing.Toggle
+import com.procesadortexto.shared.editing.WORD_FONT_SIZES
+import com.procesadortexto.shared.model.Ooxml
 import com.procesadortexto.shared.model.Alignment
 import com.procesadortexto.shared.model.DocxModelReader
 import kotlinx.coroutines.CoroutineScope
@@ -90,6 +93,9 @@ class AppState(
     var viewportHeight = 0f
     var fitWidthPending by mutableStateOf(false)
     var optionsOpen by mutableStateOf(false)
+
+    /** Mostrar todo (RF-031): marcas de formato en pantalla; no se imprimen. */
+    var showMarks by mutableStateOf(false)
     var configErrorsOpen by mutableStateOf(false)
 
     /** Menú contextual abierto en esta posición de la vista (dp), o null. */
@@ -342,6 +348,65 @@ class AppState(
         align("centrar", ParagraphAlign.CENTER, Alignment.CENTER)
         align("alinearDerecha", ParagraphAlign.RIGHT, Alignment.RIGHT)
         align("justificar", ParagraphAlign.JUSTIFY, Alignment.JUSTIFY)
+        // Formato de carácter con menú (RF-007) y borrar formato (RF-016).
+        fun props() = version.let { editor?.currentRunProps() }
+        m["fuente"] = CommandHandler(
+            enabled = ::canEdit,
+            text = { props()?.fontName },
+            menu = {
+                val current = props()?.fontName
+                (Menus.FONT_MENU + listOfNotNull(current?.takeIf { it !in Menus.FONT_MENU })).map { name ->
+                    MenuOption(name, checked = name == current) { editing { setFont(name) } }
+                }
+            },
+        )
+        m["tamanoFuente"] = CommandHandler(
+            enabled = ::canEdit,
+            text = { props()?.sizePt?.let { Menus.formatPoints(it) } },
+            menu = {
+                val current = props()?.sizePt
+                WORD_FONT_SIZES.map { pt -> MenuOption(Menus.formatPoints(pt), checked = pt == current) { editing { setSize(pt) } } }
+            },
+        )
+        m["aumentarTamano"] = CommandHandler(enabled = ::canEdit) { editing { growFont(true) } }
+        m["reducirTamano"] = CommandHandler(enabled = ::canEdit) { editing { growFont(false) } }
+        m["colorFuente"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                val current = props()?.color
+                listOf(MenuOption("Automático", checked = current == null, swatch = 0xFF000000) { editing { setColor(null) } }) +
+                    Menus.FONT_COLORS.map { (name, hex) ->
+                        val argb = 0xFF000000L or hex.toLong(16)
+                        MenuOption(name, checked = current == argb, swatch = argb) { editing { setColor(hex) } }
+                    }
+            },
+        )
+        m["resaltado"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                val current = props()?.highlight
+                Menus.HIGHLIGHTS.map { (name, value) ->
+                    val argb = Ooxml.highlightColor(value)
+                    MenuOption(name, checked = argb != null && current == argb, swatch = argb) { editing { setHighlight(value) } }
+                } + MenuOption("Sin color", checked = current == null) { editing { setHighlight(null) } }
+            },
+        )
+        m["borrarFormato"] = CommandHandler(enabled = ::canEdit) { editing { clearFormatting() } }
+        // Formato de párrafo (RF-008) y marcas de formato (RF-031).
+        m["aumentarSangria"] = CommandHandler(enabled = ::canEdit) { editing { indent(true) } }
+        m["disminuirSangria"] = CommandHandler(enabled = ::canEdit) { editing { indent(false) } }
+        m["interlineado"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                val current = version.let { editor?.currentLineSpacing() }
+                Menus.LINE_SPACINGS.map { v ->
+                    MenuOption(Menus.formatPoints(v).let { if ('.' in it || ',' in it) it else "$it,0" }, checked = current != null && kotlin.math.abs(current - v) < 0.01f) {
+                        editing { setLineSpacing(v) }
+                    }
+                }
+            },
+        )
+        m["mostrarTodo"] = CommandHandler(checked = { showMarks }) { showMarks = !showMarks }
         m["saltoPagina"] = CommandHandler(enabled = ::canEdit) { editing { insertPageBreak() } }
         m["zoom100"] = CommandHandler { zoom = 1f }
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
@@ -351,8 +416,40 @@ class AppState(
         return m
     }
 
+    private object Menus {
+        /** Fuentes de Word con equivalente libre de las mismas medidas (DT-004). */
+        val FONT_MENU = listOf("Calibri", "Calibri Light", "Cambria", "Arial", "Times New Roman", "Courier New")
+
+        /** Colores estándar de la paleta de Word. */
+        val FONT_COLORS = listOf(
+            "Rojo oscuro" to "C00000", "Rojo" to "FF0000", "Naranja" to "FFC000", "Amarillo" to "FFFF00",
+            "Verde claro" to "92D050", "Verde" to "00B050", "Azul claro" to "00B0F0", "Azul" to "0070C0",
+            "Azul oscuro" to "002060", "Púrpura" to "7030A0",
+        )
+
+        /** Los colores de resaltado de Word (w:highlight). */
+        val HIGHLIGHTS = listOf(
+            "Amarillo" to "yellow", "Verde brillante" to "green", "Turquesa" to "cyan", "Rosa" to "magenta",
+            "Azul" to "blue", "Rojo" to "red", "Azul oscuro" to "darkBlue", "Verde azulado" to "darkCyan",
+            "Verde" to "darkGreen", "Violeta" to "darkMagenta", "Rojo oscuro" to "darkRed", "Amarillo oscuro" to "darkYellow",
+            "Gris 50 %" to "darkGray", "Gris 25 %" to "lightGray", "Negro" to "black",
+        )
+
+        val LINE_SPACINGS = listOf(1.0f, 1.15f, 1.5f, 2.0f, 2.5f, 3.0f)
+
+        /** 11 → "11"; 10.5 → "10,5"; 1.15 → "1,15". */
+        fun formatPoints(v: Float): String {
+            val r = kotlin.math.round(v * 100) / 100
+            return if (r == r.toInt().toFloat()) r.toInt().toString() else r.toString().replace('.', ',')
+        }
+    }
+
     /** Ejecuta un comando por su nombre (botón de la cinta o atajo). */
     fun run(id: String) {
+        if (id == MENU_DONE) {
+            focusRequests++
+            return
+        }
         val h = handlers[id]
         if (h == null) {
             val info = CommandCatalog.info(id)

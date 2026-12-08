@@ -20,6 +20,7 @@ import com.procesadortexto.shared.model.Table
 import com.procesadortexto.shared.model.TextPiece
 import com.procesadortexto.shared.model.Underline
 import com.procesadortexto.shared.model.VerticalPosition
+import kotlin.math.roundToInt
 
 /**
  * Editor de un .docx (Fase 3: RF-005, RF-006, RF-007, RF-008, RF-029).
@@ -55,7 +56,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         private set
 
     /** Formato pendiente para lo próximo que se escriba (negrita sin selección, como Word). */
-    var pending: Map<Toggle, Boolean> = emptyMap()
+    var pending: Map<String, RunChange> = emptyMap()
         private set
 
     /** Aviso para el usuario de la última operación (p. ej. algo que esta fase aún no edita). */
@@ -164,7 +165,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     /** ¿Está activo el formato en la selección (o lo estará lo que se escriba)? */
     fun isActive(t: Toggle): Boolean {
-        pending[t]?.let { return it }
+        pending.values.filterIsInstance<RunChange.Switch>().firstOrNull { it.toggle == t }?.let { return it.on }
+        if (t == Toggle.SUPERSCRIPT || t == Toggle.SUBSCRIPT) if (pending.containsKey("vertAlign")) return false
         val props = currentRunProps() ?: return false
         return isOn(props, t)
     }
@@ -317,7 +319,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             val lines = clean.split('\n')
             for ((k, line) in lines.withIndex()) {
                 if (k > 0) pos = splitRaw(pos)
-                if (line.isNotEmpty()) pos = insertRaw(pos, line, pendingNow)
+                if (line.isNotEmpty()) pos = insertRaw(pos, line, pendingNow.values.toList())
             }
             Selection(pos.docPos)
         }
@@ -336,7 +338,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             var pos = deleteSelectionRaw(s) ?: return@edit null
             val w = ns(pos.p)
             val br = OoxmlEdit.element("${w}br", "${w}type" to "page")
-            pos = insertNodesRaw(pos, listOf(br), 1, emptyMap())
+            pos = insertNodesRaw(pos, listOf(br), 1, emptyList())
             pos = splitRaw(pos)
             Selection(pos.docPos)
         }
@@ -348,7 +350,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val s = selection
         return edit(selectionElements(s)) {
             val pos = deleteSelectionRaw(s) ?: return@edit null
-            Selection(insertNodesRaw(pos, listOf(XmlElement("${ns(pos.p)}br")), 1, emptyMap()).docPos)
+            Selection(insertNodesRaw(pos, listOf(XmlElement("${ns(pos.p)}br")), 1, emptyList()).docPos)
         }
     }
 
@@ -500,7 +502,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     /** Inserta texto (con tabulaciones) en [pos]; devuelve la posición tras lo insertado. */
-    private fun insertRaw(pos: RawPos, text: String, format: Map<Toggle, Boolean>): RawPos {
+    private fun insertRaw(pos: RawPos, text: String, format: List<RunChange>): RawPos {
         val p = pos.p
         val src = view.scan(p)
         if (format.isEmpty() && '\t' !in text) {
@@ -544,7 +546,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         pos: RawPos,
         nodes: List<XmlElement>,
         length: Int,
-        format: Map<Toggle, Boolean>,
+        format: List<RunChange>,
         scanned: ParagraphSource? = null,
     ): RawPos {
         val p = pos.p
@@ -588,7 +590,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             }
         }
         for (n in nodes) run.addChild(n)
-        for ((t, on) in format) applyToggle(p, run, t, on)
+        for (c in format) applyChange(p, run, c)
         return RawPos(p, offset + length, pos.index)
     }
 
@@ -655,30 +657,120 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      */
     fun toggle(t: Toggle): Boolean {
         val s = selection
+        val range = if (s.isCollapsed) wordAt(s.focus) else s
+        val on = if (range == null) !isActive(t) else !allOn(range, t)
+        return formatRuns(RunChange.Switch(t, on))
+    }
+
+    /** Fuente (RF-007): como Word, en la selección, en la palabra o en lo próximo que se escriba. */
+    fun setFont(name: String): Boolean = formatRuns(RunChange.Font(name))
+
+    fun setSize(pt: Float): Boolean = formatRuns(RunChange.Size(pt))
+
+    /** Aumentar (Ctrl+>) o reducir tamaño por los pasos de la lista de Word. */
+    fun growFont(up: Boolean): Boolean {
+        if (selection.isCollapsed && wordAt(selection.focus) == null) {
+            val current = (pending["size"] as? RunChange.Size)?.pt ?: currentRunProps()?.sizePt ?: 11f
+            return formatRuns(RunChange.Size(nextFontSize(current, up)))
+        }
+        return formatRuns(RunChange.Grow(up))
+    }
+
+    fun setColor(hex: String?): Boolean = formatRuns(RunChange.Color(hex))
+
+    fun setHighlight(name: String?): Boolean = formatRuns(RunChange.Highlight(name))
+
+    /**
+     * Borrar formato (RF-016), como "Borrar todo el formato" de Word: quita el formato directo
+     * del texto y devuelve los párrafos al estilo Normal sin alineación, sangría ni espaciado
+     * propios (las listas y los saltos de sección se conservan).
+     */
+    fun clearFormatting(): Boolean {
+        val s = selection
+        val range = if (s.isCollapsed) wordAt(s.focus) ?: s else s
+        return edit(selectionElements(range)) {
+            for (i in range.start.paragraph..range.end.paragraph) {
+                val p = element(i)
+                val a = if (i == range.start.paragraph) range.start.offset else 0
+                val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
+                for (run in isolateRuns(p, a, b)) applyChange(p, run, RunChange.Clear)
+                child(p, "pPr")?.let { pPr ->
+                    for (name in listOf("pStyle", "jc", "ind", "spacing", "contextualSpacing")) OoxmlEdit.removeChild(pPr, name)
+                    if (pPr.childElements.isEmpty()) p.removeChild(pPr)
+                }
+            }
+            s
+        }
+    }
+
+    /**
+     * Aplica un cambio de formato de carácter como Word: con selección, a lo seleccionado; sin
+     * selección dentro de una palabra, a la palabra; si no, a lo próximo que se escriba.
+     */
+    private fun formatRuns(change: RunChange): Boolean {
+        val s = selection
         var range = s
         if (s.isCollapsed) {
             val word = wordAt(s.focus)
             if (word == null) {
-                val on = !isActive(t)
                 val p = pending.toMutableMap()
-                p[t] = on
-                if (on && t == Toggle.SUPERSCRIPT) p.remove(Toggle.SUBSCRIPT)
-                if (on && t == Toggle.SUBSCRIPT) p.remove(Toggle.SUPERSCRIPT)
+                p[change.key] = change
                 pending = p
                 revision++
                 return true
             }
             range = word
         }
-        val on = !allOn(range, t)
         return edit(selectionElements(range)) {
             for (i in range.start.paragraph..range.end.paragraph) {
                 val p = element(i)
                 val a = if (i == range.start.paragraph) range.start.offset else 0
                 val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
-                for (run in isolateRuns(p, a, b)) applyToggle(p, run, t, on)
+                for (run in isolateRuns(p, a, b)) applyChange(p, run, change)
             }
             s
+        }
+    }
+
+    /** Escribe un cambio en el w:rPr del run con los mismos elementos que Word. */
+    private fun applyChange(p: XmlElement, run: XmlElement, change: RunChange) {
+        val w = ns(run)
+        when (change) {
+            is RunChange.Switch -> applyToggle(p, run, change.toggle, change.on)
+            is RunChange.Grow -> applyChange(p, run, RunChange.Size(nextFontSize(view.runProps(p, run).sizePt, change.up)))
+            is RunChange.Clear -> {
+                val rPr = child(run, "rPr") ?: return
+                // Las marcas de revisión no son formato: se conservan (DOCX-010).
+                val keep = rPr.childElements.filter { it.localName == "rPrChange" }
+                if (keep.isEmpty()) run.removeChild(rPr) else rPr.childElements.filter { it !in keep }.forEach { rPr.removeChild(it) }
+            }
+            else -> {
+                val rPr = OoxmlEdit.ensureRPr(run)
+                fun set(name: String, vararg attrs: Pair<String, String>) =
+                    OoxmlEdit.setOrdered(rPr, OoxmlEdit.element("$w$name", *attrs.map { "$w${it.first}" to it.second }.toTypedArray()), OoxmlEdit.RPR_ORDER)
+                when (change) {
+                    is RunChange.Size -> {
+                        val half = (change.pt * 2).roundToInt().coerceIn(2, 3276).toString()
+                        set("sz", "val" to half)
+                        set("szCs", "val" to half)
+                    }
+                    is RunChange.Font -> {
+                        // Las fuentes del tema (asciiTheme…) mandan sobre las explícitas: se quitan, como hace Word.
+                        val old = child(rPr, "rFonts")
+                        val e = XmlElement("${w}rFonts", old?.attributes?.filter {
+                            it.localName !in setOf("ascii", "hAnsi", "cs", "asciiTheme", "hAnsiTheme", "cstheme")
+                        } ?: emptyList())
+                        e.setAttribute("${w}ascii", change.name)
+                        e.setAttribute("${w}hAnsi", change.name)
+                        e.setAttribute("${w}cs", change.name)
+                        OoxmlEdit.setOrdered(rPr, e, OoxmlEdit.RPR_ORDER)
+                    }
+                    is RunChange.Color -> if (change.hex == null) OoxmlEdit.removeChild(rPr, "color") else set("color", "val" to change.hex)
+                    is RunChange.Highlight -> if (change.name == null) OoxmlEdit.removeChild(rPr, "highlight") else set("highlight", "val" to change.name)
+                    else -> {}
+                }
+                if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+            }
         }
     }
 
@@ -818,6 +910,46 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             s
         }
     }
+
+    /** Aplica [block] a cada párrafo seleccionado, en una sola edición deshacible. */
+    private fun forParagraphs(block: (XmlElement, Paragraph) -> Unit): Boolean {
+        val s = selection
+        return edit(selectionElements(s)) {
+            for (i in s.start.paragraph..s.end.paragraph) block(element(i), paragraphs[i])
+            s
+        }
+    }
+
+    /**
+     * Aumentar o disminuir sangría (RF-008): como Word, la sangría izquierda salta a la
+     * siguiente (o anterior) posición de tabulación por omisión. Se escribe en w:ind w:left.
+     */
+    fun indent(increase: Boolean): Boolean {
+        val step = model.defaultTabStop.takeIf { it > 1f } ?: 36f
+        return forParagraphs { p, para ->
+            val current = para.props.indentLeft
+            val k = current / step
+            val target = if (increase) (kotlin.math.floor(k + 0.01f) + 1) * step else maxOf(0f, (kotlin.math.ceil(k - 0.01f) - 1) * step)
+            val w = ns(p)
+            val pPr = OoxmlEdit.ensurePPr(p)
+            val ind = child(pPr, "ind") ?: XmlElement("${w}ind").also { OoxmlEdit.setOrdered(pPr, it, OoxmlEdit.PPR_ORDER) }
+            val attr = if (ind.attributes.any { it.localName == "start" }) "${w}start" else "${w}left"
+            ind.setAttribute(attr, (target * 20).roundToInt().toString())
+        }
+    }
+
+    /** Interlineado múltiple (1,0; 1,15; 1,5; 2,0…), w:spacing w:line en 240 avos con w:lineRule="auto" (RF-008). */
+    fun setLineSpacing(multiple: Float): Boolean = forParagraphs { p, _ ->
+        val w = ns(p)
+        val pPr = OoxmlEdit.ensurePPr(p)
+        val spacing = child(pPr, "spacing") ?: XmlElement("${w}spacing").also { OoxmlEdit.setOrdered(pPr, it, OoxmlEdit.PPR_ORDER) }
+        spacing.setAttribute("${w}line", (multiple * 240).roundToInt().toString())
+        spacing.setAttribute("${w}lineRule", "auto")
+    }
+
+    /** Interlineado del párrafo del cursor si es múltiple, para marcar la opción en el menú. */
+    fun currentLineSpacing(): Float? = paragraphs.getOrNull(selection.focus.paragraph)?.props
+        ?.takeIf { it.lineRule == com.procesadortexto.shared.model.LineRule.AUTO }?.lineValue
 
     // ------------------------------------------------------------ Movimiento por texto
 

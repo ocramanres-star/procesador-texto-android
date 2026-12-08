@@ -1,6 +1,7 @@
 package com.procesadortexto.shared.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,11 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
@@ -25,12 +29,14 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -159,36 +165,84 @@ private fun RibbonButton(
     }
     val colors = MaterialTheme.colorScheme
     val glyph = info?.glyph
+    val menu = handler?.menu
+    val dynamicText = handler?.text?.invoke()
+    var menuOpen by remember { mutableStateOf(false) }
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
         tooltip = { PlainTooltip { Text(tooltip) } },
         state = rememberTooltipState(),
     ) {
-        Box(
-            Modifier
-                .heightIn(min = height.dp)
-                .widthIn(min = height.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(if (checked) colors.secondaryContainer else colors.surface.copy(alpha = 0f))
-                .clickable(enabled = enabled) { onCommand(id) }
-                .alpha(if (!available || !enabled) 0.38f else 1f)
-                .padding(horizontal = if (compact || glyph != null) 4.dp else 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (glyph != null) {
-                Text(
-                    glyph,
-                    style = glyphStyle(id, textStyle.copy(fontSize = ui.iconSize.sp)),
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            } else {
-                Text(label, style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
+        Box {
+            Row(
+                Modifier
+                    .heightIn(min = height.dp)
+                    .widthIn(min = height.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (checked || menuOpen) colors.secondaryContainer else colors.surface.copy(alpha = 0f))
+                    .clickable(enabled = enabled) { if (menu != null) menuOpen = true else onCommand(id) }
+                    .alpha(if (!available || !enabled) 0.38f else 1f)
+                    .padding(horizontal = if (compact || (glyph != null && dynamicText == null)) 4.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    dynamicText != null -> Text(
+                        dynamicText,
+                        style = textStyle,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        // La fuente y el tamaño ocupan siempre lo mismo para que la cinta no salte.
+                        modifier = Modifier.widthIn(min = (textStyle.fontSize.value * if (id == "fuente") 5.5f else 2f).dp),
+                    )
+                    glyph != null -> Text(
+                        glyph,
+                        style = glyphStyle(id, textStyle.copy(fontSize = ui.iconSize.sp)),
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    else -> Text(label, style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
+                }
+                if (menu != null) Text(" ▾", style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
+            }
+            if (menu != null) {
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    for (option in menu()) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    option.label,
+                                    style = textStyle.copy(fontWeight = if (option.checked) FontWeight.Bold else FontWeight.Normal),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            },
+                            leadingIcon = option.swatch?.let { argb ->
+                                {
+                                    Box(
+                                        Modifier.size((textStyle.fontSize.value * 1.2f).dp)
+                                            .background(Color(argb))
+                                            .border(1.dp, colors.outline),
+                                    )
+                                }
+                            },
+                            trailingIcon = if (option.checked) ({ Text("✓", style = textStyle) }) else null,
+                            onClick = {
+                                menuOpen = false
+                                option.action()
+                                onCommand(MENU_DONE)
+                            },
+                        )
+                    }
+                }
             }
         }
     }
 }
+
+/** Aviso a la app de que se ha usado un menú de la cinta (para devolver el foco al documento). */
+const val MENU_DONE = "__menu__"
 
 /** N, K, S y abc se dibujan como en Word: negrita, cursiva, subrayado y tachado. */
 private fun glyphStyle(id: String, base: TextStyle): TextStyle = when (id) {

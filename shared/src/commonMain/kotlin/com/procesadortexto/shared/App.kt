@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.MemoryConfigStorage
+import com.procesadortexto.shared.editing.FormattingMarks
 import com.procesadortexto.shared.resources.Res
 import com.procesadortexto.shared.resources.allFontResources
 import com.procesadortexto.shared.ui.AppState
@@ -276,7 +277,10 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     .onFocusChanged { focused = it.isFocused }
                     .softKeyboardInput(state.ui.touchMode && focused && !e.readOnly, state.softKeyboard)
                     .focusable(),
-                overlay = Overlay(state.caretMap, e.selection, caretOn && focused),
+                overlay = Overlay(
+                    state.caretMap, e.selection, caretOn && focused,
+                    marks = if (state.showMarks) { page -> FormattingMarks.forPage(e, page) } else null,
+                ),
                 onPointer = {
                     runCatching { focus.requestFocus() }
                     state.onPointer(it)

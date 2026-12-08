@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.positionChanged
 import com.procesadortexto.shared.editing.CaretMap
+import com.procesadortexto.shared.editing.FormattingMark
 import com.procesadortexto.shared.editing.Selection
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -105,6 +106,8 @@ class Overlay(
     val caretMap: CaretMap?,
     val selection: Selection?,
     val caretOn: Boolean,
+    /** Mostrar todo (RF-031): marcas de formato de cada página; null si están ocultas. */
+    val marks: ((PageLayout) -> List<FormattingMark>)? = null,
 )
 
 /**
@@ -220,6 +223,22 @@ private fun PageCanvas(
         }
         map
     }
+    val showMarks = overlay.marks != null
+    val marks = remember(page, showMarks) {
+        overlay.marks?.invoke(page)?.map { mark ->
+            val (text, size) = when (mark) {
+                is FormattingMark.Glyph -> mark.text to mark.sizePt
+                is FormattingMark.Label -> mark.text to mark.sizePt
+            }
+            mark to measurer.measure(
+                text = text,
+                style = TextStyle(fontSize = (size * REF).sp, color = MARK_COLOR),
+                softWrap = false,
+                maxLines = 1,
+                density = Density(1f, 1f),
+            )
+        }.orEmpty()
+    }
     val w = page.width * zoom * PT_TO_DP
     val h = page.height * zoom * PT_TO_DP
     val currentPage = rememberUpdatedState(page)
@@ -237,7 +256,38 @@ private fun PageCanvas(
                 is CaretLine -> {}
             }
         }
+        for ((mark, layout) in marks) drawMark(mark, layout, s)
         drawOverlay(overlay, index, s)
+    }
+}
+
+private val MARK_COLOR = Color(0xFF4A6FA5)
+
+/** Una marca de "Mostrar todo" (RF-031); no se imprime porque no está en la maquetación. */
+private fun DrawScope.drawMark(mark: FormattingMark, layout: TextLayoutResult, s: Float) {
+    val k = s / REF
+    when (mark) {
+        is FormattingMark.Glyph -> {
+            val width = layout.size.width * k
+            val x = if (mark.centered) mark.x * s - width / 2 else mark.x * s + 0.5f * s
+            val y = mark.baseline * s - layout.firstBaseline * k
+            withTransform({ translate(x, y); scale(k, k, Offset.Zero) }) { drawText(layout) }
+        }
+        is FormattingMark.Label -> {
+            val x0 = mark.x0 * s
+            val x1 = maxOf(mark.x1 * s, x0 + layout.size.width * k + 8f * s)
+            val tw = layout.size.width * k
+            val th = layout.size.height * k
+            val mid = (x0 + x1) / 2
+            val cy = mark.centerY * s
+            val dash = PathEffect.dashPathEffect(floatArrayOf(1.5f * s, 1.5f * s))
+            val stroke = maxOf(1f, 0.5f * s)
+            for (dy in if (mark.double) listOf(-1f * s, 1f * s) else listOf(0f)) {
+                drawLine(MARK_COLOR, Offset(x0, cy + dy), Offset(mid - tw / 2 - 2f * s, cy + dy), stroke, pathEffect = dash)
+                drawLine(MARK_COLOR, Offset(mid + tw / 2 + 2f * s, cy + dy), Offset(x1, cy + dy), stroke, pathEffect = dash)
+            }
+            withTransform({ translate(mid - tw / 2, cy - th / 2); scale(k, k, Offset.Zero) }) { drawText(layout) }
+        }
     }
 }
 
