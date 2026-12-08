@@ -179,6 +179,7 @@ internal class StyleSheet(root: XmlElement?, val theme: ThemeFonts) {
                 }
                 "contextualSpacing" -> p.copy(contextualSpacing = e.flag())
                 "keepNext" -> p.copy(keepNext = e.flag())
+                "outlineLvl" -> p.copy(outlineLevel = e.value?.toIntOrNull())
                 "keepLines" -> p.copy(keepLines = e.flag())
                 "pageBreakBefore" -> p.copy(pageBreakBefore = e.flag())
                 "widowControl" -> p.copy(widowControl = e.flag())

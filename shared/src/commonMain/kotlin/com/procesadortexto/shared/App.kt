@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -62,6 +63,8 @@ import com.procesadortexto.shared.ui.AppState
 import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.ParagraphDialog
 import com.procesadortexto.shared.ui.FindBar
+import com.procesadortexto.shared.ui.NavigationPane
+import com.procesadortexto.shared.ui.SymbolDialog
 import com.procesadortexto.shared.ui.RULER_HEIGHT_DP
 import com.procesadortexto.shared.ui.RulerBar
 import com.procesadortexto.shared.ui.DocumentView
@@ -134,12 +137,21 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 )
                 if (state.findOpen) FindBar(state)
                 Banners(state)
-                DocumentArea(state, Modifier.weight(1f).fillMaxWidth())
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    if (ui.navigationPane && state.doc != null) NavigationPane(state)
+                    DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
+                }
                 StatusBar(state)
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
             state.paragraphDialog?.let { ParagraphDialog(it, onAccept = state::applyParagraphFormat) { state.paragraphDialog = null } }
+            if (state.symbolDialogOpen) {
+                SymbolDialog(ui.recentSymbols, onInsert = state::insertSymbol) {
+                    state.symbolDialogOpen = false
+                    state.focusRequests++
+                }
+            }
             state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
             state.confirmDiscard?.let { next ->
                 AlertDialog(
