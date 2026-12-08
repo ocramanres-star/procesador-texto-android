@@ -1,0 +1,357 @@
+# Especificación de requisitos: Procesador de texto Android compatible con Word
+
+Versión 0.7 · 2026-12-08 · Ocram
+
+> Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
+
+## Cómo usar este documento
+
+Este documento es la especificación única y viva de la app; se exporta a Markdown y se entrega tal cual a Claude para programarla.
+
+- Cada requisito tiene un identificador estable (RF-001, RNF-001, DOCX-001) que no se reutiliza aunque se elimine el requisito.
+- Prioridad con escala MoSCoW: **Debe** (MVP), **Debería**, **Podría**, **No ahora**.
+- Estado de cada requisito: **Propuesto** (deducido por Claude, pendiente de confirmar), **Confirmado** (validado por Ocram), **Descartado**.
+- Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
+- Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
+
+Estado actual (versión 0.7): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+
+## Visión y alcance
+
+Una app de Android para crear, abrir, editar y guardar documentos de Word (.docx) sin perder nada del contenido ni del formato del archivo original.
+
+**Objetivo principal:** que un documento abierto y guardado en la app se vea y se comporte igual al volver a abrirlo en Microsoft Word.
+
+**Principios de diseño (confirmados):**
+
+1. **Lo que se ve es lo que se imprime (WYSIWYG):** la pantalla muestra el documento exactamente como saldrá impreso o exportado a PDF, y visualmente la app se parece a Word.
+2. **Word de escritorio es la referencia:** ante cualquier duda de comportamiento (ratón, teclado, herramientas), se imita a Microsoft Word de escritorio.
+3. **Resultado compatible con Word:** toda herramienta que también exista en Word guarda en el .docx los mismos elementos nativos que Word, de modo que al abrir el archivo en Word se ve igual y sigue siendo editable.
+4. **Configurable sin programar:** atajos, teclado, estilos, cinta y símbolos se definen en archivos de configuración editables a mano.
+5. **Extensible:** añadir o modificar herramientas de la cinta debe ser fácil en el futuro.
+
+**Plataformas (confirmado):** la plataforma principal es una **tablet Android** manejada con ratón y teclado emparejados por Bluetooth. La misma base de código debe poder compilarse también para **Windows**, pero Android es siempre la prioridad: si algo de Windows entra en conflicto con Android, gana Android.
+
+**Qué significa "100 % compatible" en este proyecto [SUP-1]:**
+
+1. **Fidelidad de ida y vuelta:** abrir y guardar un .docx sin editarlo no elimina ni altera ningún elemento, aunque la app no sepa mostrarlo.
+2. **Fidelidad visual:** lo que la app sabe mostrar se ve como en Word (fuentes, márgenes, saltos de página dentro de una tolerancia medible).
+3. **Edición:** el usuario puede editar las funciones listadas en la sección de compatibilidad; el resto se conserva intacto aunque no sea editable.
+
+**Dentro del alcance (MVP) [SUP-2]:** documentos .docx; texto con formato; párrafos y estilos; listas; tablas; imágenes; encabezados y pies; secciones; guardado en el almacenamiento del dispositivo y en proveedores de archivos de Android (Drive, OneDrive, etc.).
+
+**Fuera del alcance inicial [SUP-3]:** edición colaborativa en tiempo real; macros VBA (se conservan, no se ejecutan); formatos .doc binario antiguo, .odt y .pdf como formato de edición; iOS, macOS y Linux.
+
+**Usuario objetivo:** personas que trabajan con documentos de Word en una tablet Android con ratón y teclado, y esperan la misma experiencia que en Word de escritorio.
+
+## Requisitos funcionales
+
+Hay 47 requisitos funcionales: 46 confirmados por Ocram y 1 descartado por ahora (RF-028).
+
+| ID | Requisito | Prioridad | Estado | Criterio de aceptación |
+| --- | --- | --- | --- | --- |
+| RF-001 | Crear un documento nuevo en blanco | Debe | Confirmado | Se crea un .docx válido que Word abre sin avisos de reparación |
+| RF-002 | Abrir documentos .docx y .txt desde el almacenamiento de Android, desde cualquier gestor de archivos y desde apps tipo OneDrive o Drive; la app aparece como opción en "Abrir con" | Debe | Confirmado | Un .docx tocado en el gestor de archivos y en OneDrive se abre en la app; un archivo de 50 páginas abre en menos de 3 s |
+| RF-003 | Guardar (Ctrl+S) y Guardar como en .docx, en local o en el proveedor de origen | Debe | Confirmado | El archivo guardado abre en Word sin avisos y supera la prueba de ida y vuelta (DOCX-001) |
+| RF-004 | Autoguardado y recuperación tras cierre inesperado | Debe | Confirmado | Tras forzar el cierre, se recupera el trabajo con una pérdida máxima de 30 s |
+| RF-005 | Editar texto: escribir, borrar, seleccionar, copiar (Ctrl+C), cortar (Ctrl+X) y pegar (Ctrl+V) | Debe | Confirmado | Pegar desde otra app conserva negrita, cursiva y enlaces |
+| RF-006 | Deshacer (Ctrl+Z) y rehacer (Ctrl+Y) | Debe | Confirmado | Al menos 100 pasos por sesión |
+| RF-007 | Formato de carácter: negrita (Ctrl+N), cursiva (Ctrl+I), subrayado (Ctrl+U), fuente, tamaño, tachado, color, resaltado, superíndice y subíndice | Debe | Confirmado | Cada atributo aplicado se ve igual al abrir el archivo en Word |
+| RF-008 | Formato de párrafo: alineación, sangrías, interlineado, espaciado antes y después | Debe | Confirmado | Los valores coinciden con Word al 0,1 pt |
+| RF-009 | Estilos del documento definidos y editables a mano en estilos.json, con la configuración inicial de Estilos iniciales | Debe | Confirmado | Cambiar un valor en estilos.json cambia todos los párrafos con ese estilo; el estilo se guarda como estilo nativo de Word |
+| RF-010 | Lista numerada de 9 niveles; cada nivel con sangría, interlineado y espacio entre párrafos configurables de forma independiente en estilos.json | Debe | Confirmado | Cambiar la sangría del nivel 2 en el archivo solo afecta al nivel 2; la numeración coincide con Word |
+| RF-011 | Crear y editar tablas básicas desde una pestaña propia de la cinta | Debe | Confirmado | Ver pestaña Tabla y DOCX-005 |
+| RF-012 | Insertar imágenes de tres formas: botón de la cinta, arrastrar desde otra app y pegar (Ctrl+V) | Debe | Confirmado | Las tres vías insertan la imagen como imagen nativa del .docx (DOCX-006) |
+| RF-013 | Buscar (Ctrl+F) y buscar y reemplazar (Ctrl+H) | Debe | Confirmado | Encuentra coincidencias en cuerpo, tablas, encabezados y pies |
+| RF-014 | Vista de diseño de página WYSIWYG: lo que se ve es lo que se imprime o exporta a PDF | Debe | Confirmado | Una captura de la página en pantalla y el PDF exportado coinciden; saltos de página como en Word (RNF-001) |
+| RF-015 | Interfaz con cinta de pestañas como Word, cada pestaña con los botones de sus herramientas | Debe | Confirmado | Ver sección Interfaz de usuario |
+| RF-016 | Pestaña Inicio con las herramientas de edición típicas de Word | Debe | Confirmado | Ver sección Interfaz de usuario |
+| RF-017 | Panel de navegación a la izquierda con los títulos del documento, que se puede ocultar o mostrar | Debe | Confirmado | Al tocar un título el documento salta a él; el panel se actualiza al editar títulos |
+| RF-018 | Generar un índice al inicio del documento con los títulos, como campo TOC de Word con números de página y botón Actualizar | Debe | Confirmado | El índice se ve igual en Word y Word lo puede actualizar |
+| RF-019 | Editor de ecuaciones como el de Word, guardado como ecuación nativa (OMML), editable en cualquier momento, incluidas las creadas en Word | Debe | Confirmado | Una ecuación creada en la app se edita en Word y viceversa |
+| RF-020 | Atajos de texto para símbolos de ecuaciones como en Word (p. ej. \alpha o \frac seguido de espacio) | Debe | Confirmado | Los atajos de la autocorrección matemática de Word producen el mismo símbolo o estructura |
+| RF-021 | Panel ocultable con los símbolos y estructuras de ecuación más típicos; al pasar el ratón se muestra el atajo de cada uno | Debe | Confirmado | Cada botón del panel muestra su atajo en un tooltip |
+| RF-022 | Documento de referencia con el atajo de cada símbolo, generado desde simbolos.json | Debe | Confirmado | Panel, tooltips y referencia muestran siempre los mismos atajos |
+| RF-023 | Atajos de teclado configurables en atajos.json; cualquier herramienta de la cinta se puede asignar a un atajo | Debe | Confirmado | Ver sección Atajos de teclado |
+| RF-024 | Idioma de la distribución del teclado físico elegible en un menú; por defecto español de España | Debe | Confirmado | Con un teclado español, ñ, tildes y símbolos salen como en Windows |
+| RF-025 | Cambiar el símbolo que produce una tecla desde el archivo teclado.json | Debe | Confirmado | Un cambio en el archivo surte efecto al recargar la configuración o reiniciar la app |
+| RF-026 | Exportar a PDF e imprimir | Debe | Confirmado | El PDF coincide con la vista en pantalla |
+| RF-027 | Recortar imágenes, redimensionarlas, alinearlas y elegir su ajuste al texto (en línea, cuadrado, estrecho, arriba y abajo, detrás y delante del texto), como en Word | Debe | Confirmado | Una imagen recortada y con ajuste cuadrado en la app se ve igual en Word y Word puede deshacer el recorte |
+| RF-028 | Control de cambios editable (activar seguimiento, aceptar y rechazar) | No ahora | Descartado por ahora | Las revisiones que ya traiga un archivo de Word se conservan intactas (DOCX-010) |
+| RF-029 | Insertar salto de página (Ctrl+Enter, como Word) | Debe | Confirmado | El salto se guarda como salto de página nativo y en Word cae en el mismo sitio |
+| RF-030 | Poner partes del texto en 2 columnas (y volver a 1), mediante saltos de sección continuos y salto de columna, como en Word | Debe | Confirmado | Un fragmento a 2 columnas en mitad de una página se ve igual en Word |
+| RF-031 | Mostrar u ocultar marcas de formato para depurar el documento: saltos de página, de sección y de columna, marcas de párrafo, tabulaciones y espacios, como "Mostrar todo" de Word | Debe | Confirmado | Cada tipo de salto se muestra con su etiqueta (p. ej. "Salto de sección (continuo)"); las marcas no se imprimen ni salen en el PDF |
+| RF-032 | Historial de versiones: cada guardado crea una copia en el almacenamiento privado de la app; un panel lista las versiones con fecha y hora, permite previsualizarlas y restaurarlas (restaurar crea una versión nueva). Se conservan las 50 últimas por documento (configurable) | Debe | Confirmado | Tras guardar 3 veces, se restaura la primera versión y el archivo es idéntico byte a byte al guardado entonces |
+| RF-033 | Encabezados y pies de página con número de página; primera página distinta y pares/impares | Debe | Confirmado | Ver DOCX-007 |
+| RF-034 | Corrector ortográfico en español que subraya errores y sugiere correcciones con clic derecho; funciona sin conexión | Debe | Confirmado | Una palabra mal escrita se subraya en rojo; el subrayado no se imprime ni se guarda en el .docx |
+| RF-035 | Contador de palabras y de páginas en la barra inferior (página actual / total; palabras de la selección si la hay) | Debe | Confirmado | El recuento coincide con Word en el corpus de prueba ±1 % |
+| RF-036 | Zoom del documento con Ctrl+rueda del ratón, control deslizante en la barra inferior y ajustes "ancho de página" y "página completa" | Debe | Confirmado | Zoom de 10 % a 500 %; el zoom no altera la paginación |
+| RF-037 | Hipervínculos: insertar y editar (Ctrl+K), abrir con Ctrl+clic como Word | Debe | Confirmado | Ver DOCX-008 |
+| RF-038 | Notas al pie: insertar, editar y renumerar automáticamente | Debe | Confirmado | Ver DOCX-011 |
+| RF-039 | Copiar formato (brocha; Ctrl+Mayús+C y Ctrl+Mayús+V como Word) y pegado especial (mantener formato, combinar formato, solo texto) | Debe | Confirmado | Pegar como solo texto aplica el estilo del párrafo destino |
+| RF-040 | Documentos recientes en la pantalla de inicio, con fecha y ubicación | Debe | Confirmado | Tocar un documento reciente lo abre aunque esté en OneDrive, si el permiso sigue vigente |
+| RF-041 | Plantillas: crear un documento a partir de una plantilla (.dotx y .docx) y guardar un documento como plantilla | Debe | Confirmado | Un .dotx de Word abre como documento nuevo con sus estilos |
+| RF-042 | Insertar símbolo: cuadro con caracteres especiales y símbolos usados recientemente | Debe | Confirmado | El símbolo insertado se ve igual en Word |
+| RF-043 | Pies de figura y tabla numerados automáticamente y referencias cruzadas a títulos, figuras y tablas | Debe | Confirmado | Los pies y referencias son campos nativos de Word y se actualizan igual en Word |
+| RF-044 | Varios documentos abiertos a la vez, en pestañas de documento; Ctrl+Tab cambia entre ellos | Debe | Confirmado | Copiar y pegar entre dos documentos abiertos conserva el formato |
+| RF-045 | Modo oscuro de la interfaz; el documento se sigue viendo en blanco (WYSIWYG) | Debe | Confirmado | La página mantiene sus colores reales en modo oscuro |
+| RF-046 | Cambiar la fuente y el tamaño de los botones y textos de la cinta y de la interfaz desde el archivo interfaz.json y desde un menú de Opciones | Debe | Confirmado | Cambiar el tamaño de botón en el archivo o en Opciones se aplica a toda la cinta sin descolocar los grupos |
+| RF-047 | Fuentes externas: el usuario copia archivos .ttf u .otf (p. ej. Arial, Calibri, Cambria Math) en la carpeta fuentes/ de la app y aparecen en la lista de fuentes. Si la fuente original está instalada se usa esa; si no, su equivalente libre. La app no incluye ni distribuye fuentes con licencia | Debe | Confirmado | Tras copiar Calibri en fuentes/ y reiniciar, un documento en Calibri se muestra con Calibri y sus saltos de página no cambian respecto a Carlito |
+
+Pendiente de Ocram: las nuevas funciones que vaya dictando.
+
+## Interfaz de usuario
+
+La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el documento paginado en el centro y paneles laterales ocultables.
+
+**Cinta de pestañas (RF-015).** Las pestañas, grupos y botones se definen en el archivo cinta.json; cada herramienta es un comando independiente, de modo que añadir o mover un botón solo requiere editar ese archivo y, si la función es nueva, añadir un módulo sin tocar el núcleo.
+
+**Pestaña Archivo:** nuevo (en blanco o desde plantilla), abrir, recientes, guardar, guardar como, guardar como plantilla, exportar a PDF, imprimir, historial de versiones y Opciones (apariencia de la interfaz, RF-046).
+
+**Pestaña Inicio (RF-016):**
+
+| Grupo | Herramientas |
+| --- | --- |
+| Barra rápida | Guardar, Deshacer, Rehacer |
+| Portapapeles | Pegar, pegado especial, Cortar, Copiar, copiar formato (brocha) |
+| Fuente | Tipo de letra, tamaño, aumentar y reducir tamaño, negrita, cursiva, subrayado, tachado, subíndice, superíndice, color de fuente, resaltado, borrar formato |
+| Párrafo | Viñetas, lista numerada, aumentar y disminuir sangría, alineación (izquierda, centro, derecha, justificada), interlineado, mostrar todo: marcas de formato y saltos (RF-031); ajustes finos en un cuadro de diálogo |
+| Estilos | Galería de estilos (Normal, Título, Subtítulo, Título 1–3, Cita, listas) |
+| Edición | Buscar, Reemplazar, Seleccionar todo |
+| Insertar | Imagen, Tabla, Ecuación, Índice, Salto de página |
+
+**Pestaña Insertar:**
+
+| Grupo | Herramientas |
+| --- | --- |
+| Páginas | Salto de página |
+| Tablas e ilustraciones | Tabla, Imagen |
+| Vínculos | Hipervínculo (RF-037) |
+| Encabezado y pie | Encabezado, pie de página, número de página (RF-033) |
+| Símbolos | Ecuación (RF-019), símbolo (RF-042) |
+
+**Pestaña Disposición (RF-029, RF-030):**
+
+| Grupo | Herramientas |
+| --- | --- |
+| Saltos | Salto de página, salto de columna, salto de sección (página siguiente y continuo) |
+| Columnas | Una, dos o tres columnas para la sección actual o el texto seleccionado; al aplicarlo a una selección se insertan los saltos de sección continuos automáticamente, como en Word |
+| Página | Márgenes, orientación y tamaño de papel |
+
+**Pestaña Referencias:**
+
+| Grupo | Herramientas |
+| --- | --- |
+| Índice | Insertar índice, actualizar índice (RF-018) |
+| Notas al pie | Insertar nota al pie (RF-038) |
+| Títulos | Insertar pie de figura o tabla, referencia cruzada (RF-043) |
+
+**Pestaña Vista:**
+
+| Grupo | Herramientas |
+| --- | --- |
+| Mostrar | Panel de navegación (RF-017), panel de símbolos (RF-021), mostrar todo (RF-031) |
+| Zoom | Zoom, 100 %, ancho de página, página completa (RF-036) |
+| Ventana | Documentos abiertos (RF-044) |
+| Apariencia | Modo claro u oscuro (RF-045) |
+
+**Pestaña Tabla (RF-011):** aparece al situar el cursor en una tabla, como en Word.
+
+| Grupo | Herramientas |
+| --- | --- |
+| Crear | Insertar tabla indicando filas y columnas |
+| Filas y columnas | Insertar arriba, abajo, a la izquierda o a la derecha; eliminar fila, columna o tabla |
+| Celdas | Combinar y dividir; alineación vertical y horizontal del texto; sombreado |
+| Bordes | Estilo, grosor y color; aplicar a toda la tabla, a la selección o quitar |
+| Tamaño | Ancho de columnas, alto de filas, distribuir uniformemente, ajustar al contenido |
+| Tabla | Alineación en la página, sangría, fila de encabezado repetida en cada página |
+
+**Pestaña Imagen (RF-027):** aparece al seleccionar una imagen.
+
+| Grupo | Herramientas |
+| --- | --- |
+| Tamaño | Recortar, ancho y alto, mantener proporción, restablecer tamaño |
+| Organizar | Ajuste al texto (en línea, cuadrado, estrecho, arriba y abajo, detrás, delante), posición y alineación en la página |
+
+**Historial de versiones (RF-032):** en la pestaña Archivo: ver historial, previsualizar una versión, restaurar, guardar una copia de una versión como archivo nuevo.
+
+**Barra inferior:** página actual y total, número de palabras, idioma del corrector y control de zoom (RF-034, RF-035, RF-036).
+
+**Paneles laterales:** navegación por títulos a la izquierda (RF-017) y símbolos de ecuación (RF-021); ambos se ocultan o muestran con un botón y con un atajo configurable.
+
+**Ratón y teclado como en escritorio (confirmado).** Con ratón y teclado la app no se comporta como un móvil sino como Word de escritorio:
+
+- Selección con Shift + teclas de cursor, Shift + Inicio/Fin y Ctrl + Shift + flechas.
+- Doble clic selecciona una palabra; triple clic selecciona el párrafo; Ctrl + clic selecciona la frase (como en Word).
+- Ctrl + flechas mueve por palabras y párrafos; Inicio y Fin van al principio y final de línea; Ctrl+A selecciona todo.
+- Clic en el margen izquierdo selecciona la línea; arrastrar con el ratón selecciona texto.
+- Rueda del ratón para desplazarse; botón derecho abre un menú contextual; el puntero cambia a cursor de texto sobre el documento.
+- Ningún gesto táctil es necesario cuando se usa ratón y teclado.
+
+## Atajos de teclado
+
+Los atajos se definen en atajos.json y cualquier herramienta de la cinta se puede asignar a uno (RF-023); botón y atajo ejecutan el mismo comando. Ocram irá dictando el resto.
+
+| Atajo | Acción | Estado |
+| --- | --- | --- |
+| Ctrl+C | Copiar | Confirmado |
+| Ctrl+X | Cortar | Confirmado |
+| Ctrl+V | Pegar (texto e imágenes) | Confirmado |
+| Ctrl+Z | Deshacer | Confirmado |
+| Ctrl+Y | Rehacer | Confirmado |
+| Ctrl+S | Guardar | Confirmado |
+| Ctrl+N | Negrita | Confirmado |
+| Ctrl+I | Cursiva | Confirmado |
+| Ctrl+U | Subrayado | Confirmado |
+| Ctrl+F | Buscar | Confirmado |
+| Ctrl+H | Buscar y reemplazar | Confirmado |
+| Ctrl+A | Seleccionar todo | Confirmado |
+| Ctrl+Enter | Salto de página | Confirmado |
+| Ctrl+Mayús+Enter | Salto de columna | Confirmado |
+| Ctrl+Mayús+8 | Mostrar u ocultar marcas de formato y saltos | Confirmado |
+| Ctrl+K | Insertar o editar hipervínculo | Confirmado |
+| Ctrl+clic | Abrir hipervínculo | Confirmado |
+| Ctrl+Mayús+C / Ctrl+Mayús+V | Copiar formato / pegar formato | Confirmado |
+| Ctrl+rueda del ratón | Zoom | Confirmado |
+| Ctrl+Tab | Cambiar de documento abierto | Confirmado |
+
+## Archivos de configuración
+
+Todo lo configurable se guarda en archivos de texto editables a mano; formato: JSON, en una carpeta de configuración accesible desde el gestor de archivos.
+
+| Archivo | Contenido | Estado |
+| --- | --- | --- |
+| atajos.json | Atajo de teclado de cada comando | Confirmado |
+| teclado.json | Distribución del teclado y símbolo que produce cada tecla; la distribución activa se elige en un menú, por defecto español de España | Confirmado |
+| estilos.json | Estilos del documento, incluidos los niveles de la lista numerada | Confirmado |
+| cinta.json | Pestañas, grupos y botones de la cinta | Confirmado |
+| simbolos.json | Símbolos de ecuación con su atajo; de él salen el panel, los tooltips y el documento de referencia | Confirmado |
+| interfaz.json | Apariencia de la interfaz: fuente y tamaño de los textos de la cinta, tamaño de los botones e iconos, modo claro u oscuro, número de versiones del historial. También editable desde Archivo > Opciones (RF-046) | Confirmado |
+| fuentes/ (carpeta) | Fuentes .ttf u .otf añadidas por el usuario (RF-047) | Confirmado |
+
+Si un archivo tiene un error, la app arranca con los valores por defecto y muestra qué línea falla.
+
+## Estilos iniciales
+
+Configuración inicial de estilos.json (confirmada). Cada estilo define fuente, tamaño, color, negrita, cursiva, alineación, interlineado y espaciado.
+
+| Estilo | Fuente y tamaño | Interlineado | Espacio antes / después |
+| --- | --- | --- | --- |
+| Normal | Calibri 11 | 1,15 | 0 / 8 pt |
+| Título | Calibri Light 28, negrita | 1,0 | 0 / 12 pt |
+| Subtítulo | Calibri 14, gris | 1,0 | 0 / 10 pt |
+| Título 1 | Calibri Light 18, negrita | 1,0 | 12 / 6 pt |
+| Título 2 | Calibri Light 14, negrita | 1,0 | 10 / 4 pt |
+| Título 3 | Calibri Light 12, negrita | 1,0 | 8 / 4 pt |
+| Cita | Calibri 11, cursiva | 1,15 | 6 / 6 pt |
+| Lista con viñetas | Calibri 11 | 1,15 | 0 / 4 pt |
+| Lista numerada | Calibri 11 | 1,15 | 0 / 4 pt |
+
+**Lista numerada (confirmado):** tiene varios niveles y cada uno define por separado su sangría desde el margen, su interlineado y su espacio entre párrafos. Son 9 niveles, como Word; nivel 1 con el número a 0,63 cm y el texto a 1,25 cm (sangría francesa), y 1,25 cm más por cada nivel. Estos valores deben ser fáciles de localizar en el archivo.
+
+Como Calibri no se puede distribuir con la app, se usará una fuente con las mismas medidas (ver DT-004).
+
+## Compatibilidad con Word (.docx)
+
+La referencia es el formato Office Open XML (ISO/IEC 29500, perfil Transitional) tal como lo escribe Microsoft Word 365 de escritorio. Cada elemento tiene un nivel de soporte:
+
+- **Editar:** se muestra y se puede modificar.
+- **Mostrar:** se ve correctamente, pero no se edita.
+- **Conservar:** no se muestra, pero se guarda intacto al guardar.
+
+Ningún elemento puede tener nivel inferior a Conservar.
+
+| ID | Elemento .docx | Nivel MVP | Criterio de aceptación |
+| --- | --- | --- | --- |
+| DOCX-001 | Ida y vuelta de cualquier documento | Conservar | Sobre un corpus de prueba de 200 .docx reales, abrir y guardar sin editar no pierde ninguna parte del paquete ni ningún elemento XML; Word abre el 100 % sin avisos de reparación |
+| DOCX-002 | Texto, formato de carácter y de párrafo | Editar | Ver RF-007 y RF-008 |
+| DOCX-003 | Estilos (styles.xml), tema y fuentes del documento | Editar | Estilos heredados y vinculados se resuelven igual que en Word |
+| DOCX-004 | Numeración y listas (numbering.xml) | Editar | Ver RF-010 |
+| DOCX-005 | Tablas: celdas combinadas, anidadas, bordes, sombreado, ancho fijo y automático | Editar | Una tabla de 3 niveles de anidamiento se ve igual que en Word |
+| DOCX-006 | Imágenes en línea y flotantes (PNG, JPEG, GIF, SVG, EMF/WMF) | Editar (EMF/WMF: Mostrar) | Posición, tamaño, recorte y ajuste al texto coinciden con Word a ±1 mm (RF-027) |
+| DOCX-007 | Encabezados, pies, numeración de página y secciones (orientación, márgenes, columnas) | Editar | Primera página distinta y pares/impares se respetan; saltos de página, de columna y de sección continua con 2 columnas caen igual que en Word (RF-029, RF-030) |
+| DOCX-008 | Hipervínculos y marcadores | Editar | Los enlaces funcionan al tocarlos y al abrir en Word |
+| DOCX-009 | Comentarios | Conservar | Los comentarios no se muestran ni se crean en esta versión, pero se conservan intactos al guardar y Word los sigue viendo |
+| DOCX-010 | Control de cambios (inserciones, eliminaciones, cambios de formato) | Conservar | Las revisiones de un archivo de Word se conservan intactas al guardar; la app avisa de que el documento las contiene |
+| DOCX-011 | Notas al pie y al final | Editar | Las notas creadas en la app se numeran y colocan igual que en Word (RF-038) |
+| DOCX-012 | Campos (TOC, fecha, página, referencias cruzadas) | Mostrar (TOC: Editar) | Se muestra el último resultado guardado; el índice (TOC) se crea y actualiza en la app (RF-018) |
+| DOCX-013 | Cuadros de texto, formas y SmartArt | Mostrar | Se ven en su posición; si no se pueden dibujar, se muestra un marcador y se conservan |
+| DOCX-014 | Ecuaciones (OMML) | Editar | Una ecuación creada en Word se edita en la app y viceversa, sin pérdidas (RF-019) |
+| DOCX-015 | Gráficos y objetos incrustados (Excel, OLE) | Conservar | Se muestra la imagen de vista previa guardada en el archivo |
+| DOCX-016 | Controles de contenido y formularios | Conservar | Se conservan al guardar |
+| DOCX-017 | Macros (.docm), firmas digitales y documentos protegidos con contraseña | Conservar | Se avisa al usuario; un archivo con contraseña pide la clave antes de abrir [SUP-7] |
+| DOCX-018 | Compatibilidad con versiones de Word | Conservar | Archivos guardados en Word 2007–365 abren correctamente; el modo de compatibilidad del archivo no se cambia |
+
+Comentarios y control de cambios quedan fuera de esta versión: no se muestran ni se editan, pero se conservan intactos.
+
+## Requisitos no funcionales
+
+| ID | Requisito | Prioridad | Criterio de aceptación |
+| --- | --- | --- | --- |
+| RNF-001 | Fidelidad de paginación (WYSIWYG) | Debe | En el corpus de prueba, al menos el 95 % de los documentos tiene los mismos saltos de página que Word |
+| RNF-002 | Rendimiento al abrir | Debe | Documento de 50 páginas con imágenes: menos de 3 s; de 500 páginas: menos de 10 s |
+| RNF-003 | Fluidez al escribir | Debe | Latencia de pulsación a pantalla menor de 50 ms en un documento de 100 páginas |
+| RNF-004 | Plataformas | Debe | Android 8.0 (API 26) o superior en tablet, como plataforma prioritaria [SUP-8]; Windows 10/11 compilable desde el mismo código como plataforma secundaria |
+| RNF-005 | Dispositivo de referencia | Debe | Tablet Android en horizontal con ratón y teclado Bluetooth; también usable por tacto |
+| RNF-006 | Funcionamiento sin conexión | Debe | Todas las funciones de edición operan sin internet |
+| RNF-007 | Privacidad | Debe | Los documentos no salen del dispositivo salvo que el usuario los comparta; sin telemetría de contenido |
+| RNF-008 | Fiabilidad | Debe | Ningún guardado deja un archivo corrupto: se escribe a un temporal y se reemplaza de forma atómica |
+| RNF-009 | Idioma de la interfaz | Debe | Español; textos preparados para traducir a otros idiomas [SUP-9] |
+| RNF-010 | Accesibilidad | Debería | Compatible con TalkBack y tamaño de letra del sistema |
+| RNF-011 | Tamaño de la app | Debería | APK instalado menor de 60 MB |
+| RNF-012 | Extensibilidad de herramientas | Debe | Añadir un botón nuevo a una pestaña existente requiere solo editar cinta.json y, si la función es nueva, un módulo; sin cambios en el núcleo |
+| RNF-013 | Compatibilidad de salida con Word | Debe | Cada herramienta con equivalente en Word tiene una prueba: el .docx que genera abre en Word sin avisos, se ve igual y sigue siendo editable con la herramienta de Word |
+
+## Decisiones técnicas
+
+Todas las decisiones técnicas están cerradas.
+
+| ID | Decisión | Elección | Estado |
+| --- | --- | --- | --- |
+| DT-001 | Lenguaje e interfaz | Kotlin + Compose Multiplatform: un único código para Android y Windows (escritorio sobre JVM); compartido el motor .docx, la maquetación, la cinta y la configuración; propio de cada plataforma solo archivos, impresión y PDF, fuentes y entrada. Android prioritario | Decidida |
+| DT-002 | Motor de lectura y escritura .docx | Modelo propio en código común que guarde el XML desconocido sin tocar, para cumplir DOCX-001 | Decidida |
+| DT-003 | Motor de maquetación y paginación | Propio sobre el lienzo de Compose (Skia): la única forma realista de igualar los saltos de página de Word y de que pantalla y PDF coincidan | Decidida |
+| DT-004 | Fuentes | Incluir las libres métricamente compatibles (Carlito por Calibri, Caladea por Cambria, Liberation por Arial/Times) y STIX Two Math para ecuaciones; el usuario puede añadir fuentes propias, incluidas las de Microsoft, en la carpeta fuentes/ (RF-047); en Windows se usan las del sistema | Decidida |
+| DT-005 | Modelo de negocio y licencia | Uso personal con código privado; solo librerías libres con licencia permisiva (Apache, MIT). Se podrá abrir el código más adelante | Decidida |
+| DT-006 | Formato de los archivos de configuración | JSON: legible, con validación y soporte nativo en Kotlin | Decidida |
+
+**Restricciones conocidas:**
+
+- Microsoft Word no está disponible en Android para pruebas automáticas; la verificación visual se hará comparando con renders de Word 365 en escritorio.
+- Las fuentes de Microsoft (Calibri, Cambria, etc.) no se pueden distribuir con la app.
+
+## Suposiciones (todas confirmadas por Ocram)
+
+- **SUP-1:** "100 % compatible" significa fidelidad de ida y vuelta + fidelidad visual + edición de las funciones listadas en este documento.
+- **SUP-2:** el MVP cubre texto, estilos, listas, tablas, imágenes, ecuaciones, índice, saltos, columnas, historial de versiones, encabezados, pies y secciones.
+- **SUP-3:** quedan fuera la colaboración en tiempo real, la ejecución de macros, otros formatos de edición, iOS, macOS y Linux.
+- **SUP-6:** comentarios y control de cambios quedan fuera por ahora; solo se conservan intactos en el archivo.
+- **SUP-7:** los documentos protegidos con contraseña se pueden abrir si el usuario sabe la clave.
+- **SUP-8:** versión mínima Android 8.0 (API 26).
+- **SUP-9:** la interfaz es en español.
+
+## Glosario
+
+| Término | Significado |
+| --- | --- |
+| .docx | Formato de archivo de Word desde 2007: un ZIP con archivos XML (Office Open XML) |
+| OOXML | Office Open XML, el estándar ISO/IEC 29500 que define .docx |
+| OMML | Office Math Markup Language, el formato de las ecuaciones de Word |
+| Ida y vuelta | Abrir un archivo y guardarlo de nuevo; la prueba mide si se pierde algo |
+| Corpus de prueba | Colección fija de archivos .docx reales usada para medir la compatibilidad |
+| MVP | Primera versión utilizable de la app |
+| MoSCoW | Escala de prioridad: Debe, Debería, Podría, No ahora |
+| Fuente métricamente compatible | Fuente libre con los mismos anchos de carácter que una de Microsoft, para que el texto ocupe lo mismo |
+| Maquetación | Cálculo de dónde cae cada línea y cada salto de página |
+
+## Registro de cambios
+
+| Fecha | Versión | Cambio |
+| --- | --- | --- |
+| 2026-12-08 | 0.7 | DT-002 a DT-005 decididas (uso privado); añadido RF-047 (fuentes externas del usuario) |
+| 2026-12-08 | 0.6 | Comentarios fuera de esta versión: DOCX-009 pasa a Conservar |
+| 2026-12-08 | 0.5 | Añadidos RF-033 a RF-045 y RF-046 (fuente y tamaño de la interfaz); pestañas Insertar, Referencias, Vista y Archivo; nuevos atajos; archivo interfaz.json; DOCX-011 pasa a Editar |
+| 2026-12-08 | 0.4 | RF-028 (control de cambios) descartado por ahora; DOCX-010 vuelve a Conservar; añadido RF-032 (historial de versiones) |
+| 2026-12-08 | 0.3 | Confirmadas todas las propuestas y suposiciones; añadidos RF-027 a RF-031; pestañas Disposición e Imagen; nuevos atajos; DT-006 decidida |
+| 2026-12-08 | 0.2 | Incorporados los requisitos dictados por Ocram: principios WYSIWYG y Word de escritorio como referencia; tablet con ratón y teclado; Windows como plataforma secundaria; RF-015 a RF-026; interfaz, atajos, archivos de configuración y estilos iniciales |
+| 2026-12-07 | 0.1 | Borrador inicial |
