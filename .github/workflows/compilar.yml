@@ -1,0 +1,57 @@
+# Fase 0: compila el APK de depuración, ejecuta las pruebas y publica el APK
+# como artefacto descargable (RNF-004).
+name: Compilar y probar
+
+on:
+  push:
+    branches: [ main, "claude/**" ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compilar:
+    name: APK de Android y pruebas
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v5
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Preparar Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Ejecutar pruebas del código común
+        run: ./gradlew :shared:desktopTest --stacktrace
+
+      - name: Compilar APK de depuración (Android)
+        run: ./gradlew :androidApp:assembleDebug --stacktrace
+
+      - name: Compilar versión de escritorio (Windows/JVM)
+        run: ./gradlew :desktopApp:compileKotlin --stacktrace
+
+      - name: Publicar el APK como artefacto
+        uses: actions/upload-artifact@v5
+        with:
+          name: procesador-texto-apk-depuracion
+          path: androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publicar resultados de las pruebas
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: resultados-pruebas
+          path: "**/build/reports/tests/"
+          if-no-files-found: ignore
+          retention-days: 14

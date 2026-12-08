@@ -5,6 +5,13 @@ Procesador de texto para tablet Android, compatible con documentos de Word (.doc
 - Especificación: [docs/requisitos.md](docs/requisitos.md)
 - Instrucciones para Claude: [CLAUDE.md](CLAUDE.md)
 
-Estado: especificación cerrada (versión 0.10). Todavía no hay código.
+Estado: especificación cerrada (versión 0.10). Fase 0 (esqueleto que compila el APK) en curso.
 
 Uso personal. Todos los derechos reservados.
+
+## Estructura del código
+
+- `shared/`: código común para Android y Windows (DT-001).
+- `androidApp/`: app de Android, plataforma prioritaria (Android 8.0 o superior, RNF-004).
+- `desktopApp/`: app de escritorio JVM para Windows, plataforma secundaria.
+- `.github/workflows/compilar.yml`: compila el APK de depuración y ejecuta las pruebas en cada cambio.
