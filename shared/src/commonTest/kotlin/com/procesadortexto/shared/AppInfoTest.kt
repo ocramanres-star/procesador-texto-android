@@ -22,3 +22,13 @@ class AppInfoTest {
         assertEquals(26, AppInfo.MIN_ANDROID_API)
     }
 }
+
+/** Nombre propuesto al "Guardar como" en la pantalla de prueba de la Fase 1 (RF-003). */
+class SuggestedNameTest {
+    @Test
+    fun copiaConservaLaExtension() {
+        assertEquals("informe (copia).docx", suggestedCopyName("informe.docx"))
+        assertEquals("macros (copia).docm", suggestedCopyName("macros.docm"))
+        assertEquals("sin extensión (copia).docx", suggestedCopyName("sin extensión"))
+    }
+}
