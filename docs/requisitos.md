@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.10 · 2026-12-08 · Ocram
+Versión 0.11 · 2026-12-08 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.10): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.11): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -46,7 +46,7 @@ Una app de Android para crear, abrir, editar y guardar documentos de Word (.docx
 
 ## Requisitos funcionales
 
-Hay 49 requisitos funcionales: 48 confirmados por Ocram y 1 descartado por ahora (RF-028).
+Hay 50 requisitos funcionales: 49 confirmados por Ocram y 1 descartado por ahora (RF-028).
 
 | ID | Requisito | Prioridad | Estado | Criterio de aceptación |
 | --- | --- | --- | --- | --- |
@@ -99,6 +99,7 @@ Hay 49 requisitos funcionales: 48 confirmados por Ocram y 1 descartado por ahora
 | RF-047 | Fuentes externas: el usuario copia archivos .ttf u .otf (p. ej. Arial, Calibri, Cambria Math) en la carpeta fuentes/ de la app y aparecen en la lista de fuentes. Si la fuente original está instalada se usa esa; si no, su equivalente libre. La app no incluye ni distribuye fuentes con licencia | Debe | Confirmado | Tras copiar Calibri en fuentes/ y reiniciar, un documento en Calibri se muestra con Calibri y sus saltos de página no cambian respecto a Carlito |
 | RF-048 | Modo táctil: un interruptor (barra rápida y pestaña Vista, con atajo configurable) cambia entre el modo ratón y teclado, que es el predeterminado, y el modo táctil. En modo táctil se selecciona texto con pulsación larga y tiradores, como en un móvil, se escribe con el teclado en pantalla de Android y los botones de la cinta se agrandan para el dedo. El modo ratón y teclado tiene prioridad: toda función se diseña primero para él y el modo táctil no puede quitar ni cambiar su comportamiento. El modo elegido se guarda en interfaz.json | Debe | Confirmado | Con el modo táctil activo y sin teclado físico se puede abrir un documento, seleccionar una palabra con pulsación larga, escribir con el teclado en pantalla y guardar; al desactivarlo, la cinta vuelve a su tamaño y todo funciona igual que antes con ratón y teclado |
 | RF-049 | Dos formas de crear un PDF: (1) Imprimir a PDF, que pide elegir la carpeta y el nombre del PDF; (2) Exportar, que crea sin preguntar el PDF con el mismo nombre que el .docx y en la misma carpeta. Si ya existe un PDF con ese nombre, pregunta si reemplazarlo. La primera vez que se exporta en una carpeta, Android puede pedir permiso para escribir en ella; la app lo recuerda. Si la ubicación del .docx no admite crear archivos (algunos proveedores en la nube), la app lo avisa y ofrece elegir carpeta | Debe | Confirmado | Exportar informe.docx crea informe.pdf en la misma carpeta; Imprimir a PDF guarda el PDF en la carpeta elegida; en ambos casos el PDF coincide con la vista en pantalla (RF-026) |
+| RF-050 | Orientación horizontal preferida: la app se puede usar con la tablet en horizontal y en vertical, pero el modo horizontal es el predeterminado y el preferido. Toda decisión de diseño (cinta, paneles laterales, barra inferior, cuadros de diálogo, zoom inicial) se toma primero para horizontal; la disposición vertical se adapta a partir de ella y no puede quitar funciones ni cambiar el comportamiento del modo horizontal. Si hay conflicto entre ambas, gana la horizontal | Debe | Confirmado | En horizontal, la pestaña Inicio de la cinta muestra todos sus grupos sin plegarlos y la página cabe entera a lo ancho con el zoom "ancho de página"; al girar a vertical todas las funciones siguen accesibles (los grupos pueden plegarse); al volver a horizontal la disposición es la misma que antes de girar, y girar nunca cambia la paginación (RF-026) |
 
 Pendiente de Ocram: las nuevas funciones que vaya dictando.
 
@@ -350,6 +351,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-08 | 0.11 | Añadido RF-050 (orientación horizontal predeterminada y preferida en el diseño; vertical admitida) |
 | 2026-12-08 | 0.10 | RF-034 ampliado: ortografía en rojo y gramática, puntuación y espaciado en azul |
 | 2026-12-08 | 0.9 | Añadido RF-049 (Imprimir a PDF eligiendo carpeta y Exportar a PDF junto al .docx) |
 | 2026-12-08 | 0.8 | Añadido RF-048 (modo táctil conmutable, con prioridad del modo ratón y teclado) |
