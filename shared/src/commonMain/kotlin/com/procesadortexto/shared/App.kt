@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +79,7 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
     var viewportWidth by remember { mutableFloatStateOf(0f) }
     var viewportHeight by remember { mutableFloatStateOf(0f) }
     var fitWidthPending by remember { mutableStateOf(false) }
+    var warningsOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     fun show(text: String?, error: Boolean) {
@@ -139,7 +143,7 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
 
     // Al abrir un documento, se ajusta al ancho de la página (RF-036).
     LaunchedEffect(fitWidthPending, viewportWidth) {
-        if (fitWidthPending && viewportWidth > 0f) {
+        if (fitWidthPending && viewportWidth > 100f) {
             zoom = minOf(1.5f, fitWidthZoom(opened?.pages?.firstOrNull(), viewportWidth))
             fitWidthPending = false
         }
@@ -173,8 +177,10 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Text("v${AppInfo.VERSION} · ${platformName()}", style = MaterialTheme.typography.bodySmall)
+                    Text("v${AppInfo.VERSION}", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false)
                 }
                 message?.let {
                     Text(
@@ -185,8 +191,23 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
                     )
                 }
                 opened?.warnings?.takeIf { it.isNotEmpty() }?.let { warnings ->
-                    Column(Modifier.fillMaxWidth().background(Color(0xFFFFF8E1)).padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        for (w in warnings) Text("⚠ $w", style = MaterialTheme.typography.bodySmall, color = Color(0xFF5D4037))
+                    // Avisos plegables: en un móvil en horizontal no deben quitar sitio a las páginas.
+                    Column(Modifier.fillMaxWidth().background(Color(0xFFFFF8E1)).padding(horizontal = 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (warningsOpen) "⚠ Avisos del documento" else "⚠ ${warnings.size} aviso(s): ${warnings.first()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF5D4037),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { warningsOpen = !warningsOpen }) { Text(if (warningsOpen) "Ocultar" else "Ver", maxLines = 1, softWrap = false) }
+                        }
+                        if (warningsOpen) {
+                            for (w in warnings) Text("• $w", style = MaterialTheme.typography.bodySmall, color = Color(0xFF5D4037))
+                        }
                     }
                 }
 
@@ -217,23 +238,30 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
                 // Barra inferior: página actual / total y zoom (RF-035, RF-036).
                 val doc = opened
                 val currentPage by remember { derivedStateOf { listState.firstVisibleItemIndex + 1 } }
+                // Una sola línea: si no cabe, los controles de zoom se desplazan en horizontal.
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         if (doc == null) "" else "Página ${currentPage.coerceAtMost(doc.pages.size)} de ${doc.pages.size}",
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(end = 12.dp),
                     )
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                     TextButton(enabled = doc != null, onClick = { zoom = fitPageZoom(doc?.pages?.firstOrNull(), viewportWidth, viewportHeight) }) {
-                        Text("Página completa")
+                        Text("Página completa", maxLines = 1, softWrap = false)
                     }
                     TextButton(enabled = doc != null, onClick = { zoom = fitWidthZoom(doc?.pages?.firstOrNull(), viewportWidth) }) {
-                        Text("Ancho de página")
+                        Text("Ancho de página", maxLines = 1, softWrap = false)
                     }
-                    TextButton(onClick = { zoom = 1f }) { Text("100 %") }
+                    TextButton(onClick = { zoom = 1f }) { Text("100 %", maxLines = 1, softWrap = false) }
                     TextButton(onClick = { zoom = (zoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−") }
                     Slider(
                         value = zoom,
@@ -242,7 +270,8 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null) {
                         modifier = Modifier.width(180.dp),
                     )
                     TextButton(onClick = { zoom = (zoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+") }
-                    Text("${(zoom * 100).roundToInt()} %", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(56.dp))
+                    Text("${(zoom * 100).roundToInt()} %", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
