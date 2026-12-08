@@ -1083,7 +1083,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 OoxmlEdit.removeChild(pPr, "numPr")
                 val (styleNum, styleName) = info[k]
                 if (styleNum != null) {
-                    if (styleName == "List Bullet" || styleName == "List Number") {
+                    if (styleName == "List Bullet" || (styleName != null && stylesConfig.numberedListFor(styleName) != null)) {
                         OoxmlEdit.removeChild(pPr, "pStyle")
                     } else {
                         OoxmlEdit.setOrdered(pPr, numPr(w, 0, "0"), OoxmlEdit.PPR_ORDER)

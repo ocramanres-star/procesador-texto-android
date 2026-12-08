@@ -24,19 +24,41 @@ internal object Defaults {
     { "nombre": "Lista numerada", "word": "List Number", "fuente": "Calibri", "tamano": 11, "negrita": false, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 }
   ],
 
-  // Lista numerada (RF-010): 9 niveles, como Word. "numero": 1 = 1, 2, 3; a = a, b, c; A = A, B, C;
-  // i = i, ii, iii; I = I, II, III, con el texto que lo rodea (p. ej. "1." o "a)").
+  // Listas numeradas (RF-010): cada una tiene 9 niveles, como Word, y aparece en la galería de
+  // estilos con su nombre; la primera es la del botón Lista numerada.
+  // "numero": 1 = 1, 2, 3; a = a, b, c; A = A, B, C; i = i, ii, iii; I = I, II, III, con el texto
+  // que lo rodea (p. ej. "1." o "a)"). Varias letras ("1.1.") repiten los números de los niveles
+  // de encima (numeración en cadena). También vale la forma de Word ("%1.%2."), con "formato": "1".
   // Posiciones en cm desde el margen izquierdo: dónde empieza el número y dónde el texto.
-  "listaNumerada": [
-    { "numero": "1.", "posicionNumero": 0.63, "posicionTexto": 1.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 1
-    { "numero": "a.", "posicionNumero": 1.88, "posicionTexto": 2.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 2
-    { "numero": "i.", "posicionNumero": 3.13, "posicionTexto": 3.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 3
-    { "numero": "1.", "posicionNumero": 4.38, "posicionTexto": 5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 4
-    { "numero": "a.", "posicionNumero": 5.63, "posicionTexto": 6.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 5
-    { "numero": "i.", "posicionNumero": 6.88, "posicionTexto": 7.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 6
-    { "numero": "1.", "posicionNumero": 8.13, "posicionTexto": 8.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 7
-    { "numero": "a.", "posicionNumero": 9.38, "posicionTexto": 10, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 8
-    { "numero": "i.", "posicionNumero": 10.63, "posicionTexto": 11.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 }  // nivel 9
+  "listasNumeradas": [
+    {
+      "nombre": "Lista numerada",
+      "niveles": [
+        { "numero": "1.", "posicionNumero": 0.63, "posicionTexto": 1.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 1
+        { "numero": "a.", "posicionNumero": 1.88, "posicionTexto": 2.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 2
+        { "numero": "i.", "posicionNumero": 3.13, "posicionTexto": 3.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 3
+        { "numero": "1.", "posicionNumero": 4.38, "posicionTexto": 5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 4
+        { "numero": "a.", "posicionNumero": 5.63, "posicionTexto": 6.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 5
+        { "numero": "i.", "posicionNumero": 6.88, "posicionTexto": 7.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 6
+        { "numero": "1.", "posicionNumero": 8.13, "posicionTexto": 8.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 7
+        { "numero": "a.", "posicionNumero": 9.38, "posicionTexto": 10, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 8
+        { "numero": "i.", "posicionNumero": 10.63, "posicionTexto": 11.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 }  // nivel 9
+      ]
+    },
+    {
+      "nombre": "Esquema numerado",
+      "niveles": [
+        { "numero": "1.", "posicionNumero": 0.63, "posicionTexto": 1.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 1
+        { "numero": "1.1.", "posicionNumero": 1.38, "posicionTexto": 2.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 2
+        { "numero": "1.1.1.", "posicionNumero": 2.13, "posicionTexto": 3.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 3
+        { "numero": "1.1.1.1.", "posicionNumero": 2.88, "posicionTexto": 4.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 4
+        { "numero": "1.1.1.1.1.", "posicionNumero": 3.63, "posicionTexto": 5.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 5
+        { "numero": "1.1.1.1.1.1.", "posicionNumero": 4.38, "posicionTexto": 6.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 6
+        { "numero": "1.1.1.1.1.1.1.", "posicionNumero": 5.13, "posicionTexto": 7.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 7
+        { "numero": "1.1.1.1.1.1.1.1.", "posicionNumero": 5.88, "posicionTexto": 8.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 8
+        { "numero": "1.1.1.1.1.1.1.1.1.", "posicionNumero": 6.63, "posicionTexto": 9.38, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 }  // nivel 9
+      ]
+    }
   ],
 
   // Lista con viñetas: mismos datos, con el carácter de la viñeta (•, o, ▪ son las de Word).
