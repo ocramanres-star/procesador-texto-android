@@ -117,16 +117,22 @@ fun RulerBar(state: AppState, hScroll: ScrollState, viewportWidthDp: Float, dark
                         down.consume()
                         val marker = hit.first
                         fun valueAt(xPx: Float) = snapRuler((xPx - x0) / k - o)
-                        drag = marker to valueAt(down.position.x)
+                        fun move(xPx: Float) {
+                            val value = valueAt(xPx)
+                            drag = marker to value
+                            state.rulerGuide = px(value)
+                        }
+                        move(down.position.x)
                         while (true) {
                             val e2 = awaitPointerEvent(PointerEventPass.Main)
                             val c = e2.changes.firstOrNull { it.id == down.id } ?: break
                             c.consume()
-                            drag = marker to valueAt(c.position.x)
+                            move(c.position.x)
                             if (!c.pressed) break
                         }
                         val result = drag
                         drag = null
+                        state.rulerGuide = null
                         if (result != null) {
                             val (nl, nf, nr) = rulerIndents(result.first, result.second, l, f, en - o)
                             state.applyIndents(nl, nf, nr)

@@ -331,6 +331,12 @@ class AppState(
 
     private fun canEdit(): Boolean = editor?.readOnly == false
 
+    /**
+     * Línea guía mientras se arrastra un marcador de la regla (RF-054), en píxeles desde el
+     * borde izquierdo de la vista; se dibuja de arriba abajo sobre el documento, como en Word.
+     */
+    var rulerGuide by mutableStateOf<Float?>(null)
+
     /** Sangrías arrastradas en la regla (RF-054), en puntos; un solo paso de deshacer. */
     fun applyIndents(left: Float?, firstLine: Float?, right: Float?) {
         editing { setIndents(left, firstLine, right) }
