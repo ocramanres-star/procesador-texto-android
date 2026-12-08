@@ -383,7 +383,8 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                     "customXml" -> c.children("tc").forEach(::visitCell)
                 }
             }
-            rows += TableRow(cells, Ooxml.twips(h?.value) ?: 0f, h?.attr("hRule") == "exact")
+            val header = trPr?.child("tblHeader")?.let { it.value == null || it.value in setOf("1", "true", "on") } == true
+            rows += TableRow(cells, Ooxml.twips(h?.value) ?: 0f, h?.attr("hRule") == "exact", header)
         }
         for (c in tbl.childElements) {
             when (c.localName) {
@@ -399,9 +400,15 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         fun b(name: String, alt: String? = null, current: Border?): Border? {
             val x = e.child(name) ?: alt?.let { e.child(it) } ?: return current
             val v = x.value
-            if (v == null || v == "nil" || v == "none") return null
+            // Un borde quitado en la celda tapa el de la tabla (DOCX-005).
+            if (v == null || v == "nil" || v == "none") return Border.NONE
             val width = (x.attr("sz")?.toFloatOrNull() ?: 4f) / 8f
-            return Border(width.coerceAtLeast(0.25f), Ooxml.color(x.attr("color")) ?: 0xFF000000, v == "double")
+            val pattern = when (v) {
+                "dotted" -> BorderPattern.DOTTED
+                "dashed", "dashSmallGap", "dotDash", "dotDotDash" -> BorderPattern.DASHED
+                else -> BorderPattern.SOLID
+            }
+            return Border(width.coerceAtLeast(0.25f), Ooxml.color(x.attr("color")) ?: 0xFF000000, v == "double", pattern)
         }
         return BorderSet(
             top = b("top", null, base.top),

@@ -62,6 +62,7 @@ import com.procesadortexto.shared.ui.DocumentView
 import com.procesadortexto.shared.ui.MAX_ZOOM
 import com.procesadortexto.shared.ui.MIN_ZOOM
 import com.procesadortexto.shared.ui.InsertTableDialog
+import com.procesadortexto.shared.ui.NumberDialog
 import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
 import com.procesadortexto.shared.ui.PT_TO_DP
@@ -131,6 +132,7 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
+            state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
             state.confirmDiscard?.let { next ->
                 AlertDialog(
                     onDismissRequest = { state.confirmDiscard = null },

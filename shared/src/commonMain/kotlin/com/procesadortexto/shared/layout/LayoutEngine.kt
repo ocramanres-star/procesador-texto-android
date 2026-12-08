@@ -9,6 +9,7 @@ import com.procesadortexto.shared.model.Paragraph
 import com.procesadortexto.shared.model.SectionSetup
 import com.procesadortexto.shared.model.SectionStart
 import com.procesadortexto.shared.model.TabLeader
+import com.procesadortexto.shared.model.BorderPattern
 import com.procesadortexto.shared.model.Table
 import com.procesadortexto.shared.model.TableCell
 import com.procesadortexto.shared.model.Underline
@@ -29,6 +30,46 @@ import com.procesadortexto.shared.model.VerticalMerge
 class LayoutEngine(private val fonts: FontCatalog) {
 
     fun layout(model: DocumentModel): List<PageLayout> = Run(model).execute()
+
+    /**
+     * Anchos de un párrafo en puntos, para "Ajustar al contenido" (RF-011): el de la palabra más
+     * larga (por debajo, Word parte palabras) y el del texto sin partir en líneas, con sus sangrías.
+     */
+    fun paragraphWidths(model: DocumentModel, p: Paragraph): Pair<Float, Float> {
+        val tokens = LineBreaker(fonts, model.defaultTabStop, model.fontGenerics).tokens(p)
+        var line = 0f
+        var widest = 0f
+        var word = 0f
+        var longest = 0f
+        var spaces = 0f
+        for (t in tokens) {
+            when (t.kind) {
+                TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK -> {
+                    widest = maxOf(widest, line)
+                    line = 0f
+                    word = 0f
+                    spaces = 0f
+                }
+                TokenKind.SPACE -> {
+                    spaces += t.width
+                    word = 0f
+                }
+                else -> {
+                    // Las tabulaciones miden 0 hasta colocarse: se cuenta una posición de tabulación.
+                    val width = if (t.kind == TokenKind.TAB) model.defaultTabStop else t.width
+                    line += spaces + width
+                    spaces = 0f
+                    word += width
+                    longest = maxOf(longest, word)
+                    if (t.breakAfter) word = 0f
+                }
+            }
+        }
+        widest = maxOf(widest, line)
+        val indents = maxOf(0f, p.props.indentLeft) + maxOf(0f, p.props.indentRight)
+        val first = maxOf(0f, p.props.indentFirstLine)
+        return (longest + indents + first) to (widest + indents + first)
+    }
 
     // ------------------------------------------------------------ Bloques medidos
 
@@ -415,9 +456,26 @@ class LayoutEngine(private val fonts: FontCatalog) {
             pendingAfter = 0f
             val p = t.table.props
             val margins = p.cellMarginTop + p.cellMarginBottom
+            // Filas de encabezado (w:tblHeader): las seguidas desde la primera se repiten en cada página.
+            val headerRows = t.table.rows.takeWhile { it.header }.size
+            val headerHeight = (0 until headerRows).sumOf { t.rows[it].height.toDouble() }.toFloat()
+            fun repeatHeader(r: Int) {
+                // Como en Word, no se repiten si no caben con al menos un poco de la fila siguiente.
+                if (r < headerRows || headerRows == 0 || y + headerHeight >= bottom - EPS) return
+                for (h in 0 until headerRows) {
+                    val copy = ArrayList<PageItem>()
+                    emitRow(t, h, left + t.offsetX, y, copy, t.rows[h].height, null)
+                    // La copia no lleva cursor: se edita en la primera página, como en Word.
+                    copy.filterTo(items) { it !is CaretLine }
+                    y += t.rows[h].height
+                }
+            }
             for ((r, row) in t.rows.withIndex()) {
                 if (y + row.height <= bottom + EPS || t.table.rows[r].heightExact) {
-                    if (!fresh && y + row.height > bottom + EPS) newPage(forced = false)
+                    if (!fresh && y + row.height > bottom + EPS) {
+                        newPage(forced = false)
+                        repeatHeader(r)
+                    }
                     emitRow(t, r, left + t.offsetX, y, items, row.height, null)
                     y += row.height
                     fresh = false
@@ -440,6 +498,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     if (take.all { it == 0 }) {
                         if (!fresh) {
                             newPage(forced = false)
+                            repeatHeader(r)
                             continue
                         }
                         // Ni una línea cabe en una página vacía: se coloca una de cada celda igualmente.
@@ -450,6 +509,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     for (ci in take.indices) progress[ci] += take[ci]
                     firstPiece = false
                     newPage(forced = false)
+                    repeatHeader(r)
                     if (row.cells.indices.all { progress[it] >= row.cells[it].flow.size }) break
                 }
             }
@@ -553,7 +613,12 @@ class LayoutEngine(private val fonts: FontCatalog) {
         }
 
         private fun border(b: Border?, x1: Float, y1: Float, x2: Float, y2: Float, out: MutableList<PageItem>) {
-            if (b == null) return
+            if (b == null || b.none) return
+            val style = when (b.pattern) {
+                BorderPattern.DOTTED -> LineStyle.DOTTED
+                BorderPattern.DASHED -> LineStyle.DASHED
+                BorderPattern.SOLID -> LineStyle.SOLID
+            }
             if (b.double) {
                 val d = b.width * 1.5f
                 val horizontal = y1 == y2
@@ -567,7 +632,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     b.color,
                 )
             } else {
-                out += LineItem(x1, y1, x2, y2, b.width, b.color)
+                out += LineItem(x1, y1, x2, y2, b.width, b.color, style)
             }
         }
     }
