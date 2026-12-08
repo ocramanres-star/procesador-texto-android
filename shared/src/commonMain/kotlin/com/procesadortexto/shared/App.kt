@@ -1,5 +1,8 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -237,6 +240,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
     }
     // El cursor siempre a la vista.
     LaunchedEffect(state.version) {
+        if (state.consumeKeepView()) return@LaunchedEffect
         val e = state.editor ?: return@LaunchedEffect
         val placed = state.caretMap?.find(e.selection.focus) ?: return@LaunchedEffect
         val pxPerPt = state.zoom * PT_TO_DP * density.density
@@ -290,6 +294,16 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        // Guía de la regla (RF-054): línea de puntos de arriba abajo mientras se arrastra.
+                        state.rulerGuide?.let { x ->
+                            drawLine(
+                                Color(0xFF555555), Offset(x, 0f), Offset(x, size.height), 1f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 3f)),
+                            )
+                        }
+                    }
                     .onKeyEvent { state.onDocumentKey(it) }
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }

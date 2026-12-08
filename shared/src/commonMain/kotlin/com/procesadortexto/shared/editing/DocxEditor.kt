@@ -825,10 +825,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     /** ¿Todo el texto del tramo tiene ya el formato? */
     private fun allOn(range: Selection, t: Toggle): Boolean {
-        for (i in range.start.paragraph..range.end.paragraph) {
+        // Por segmentos: con una selección de celdas solo cuentan las celdas elegidas.
+        for ((i, a, b) in segments(range)) {
             val para = paragraphs[i]
-            val a = if (i == range.start.paragraph) range.start.offset else 0
-            val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
             var pos = 0
             for (inline in para.inlines) {
                 val (len, props) = when (inline) {
