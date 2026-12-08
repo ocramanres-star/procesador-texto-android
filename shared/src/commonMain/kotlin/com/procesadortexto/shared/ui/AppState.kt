@@ -142,6 +142,7 @@ class AppState(
     fun loadConfig() {
         config = AppConfig.load(storage, CommandCatalog.ids)
         if (config.errors.isNotEmpty()) configErrorsOpen = false
+        editor?.stylesConfig = config.styles
     }
 
     fun reloadConfig() {
@@ -202,7 +203,7 @@ class AppState(
                 val result = withContext(Dispatchers.Default) {
                     val bytes = picked.read()
                     val document = DocxDocument.open(bytes)
-                    val editor = DocxEditor(document, fonts)
+                    val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
                     OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices)
                 }
                 setDocument(result)
@@ -235,7 +236,7 @@ class AppState(
         }
         scope.launch {
             val fonts = DocumentFonts.catalog()
-            val editor = DocxEditor(DocxDocument.open(BlankDocument.create()), fonts)
+            val editor = DocxEditor(DocxDocument.open(BlankDocument.create(config.styles)), fonts).also { it.stylesConfig = config.styles }
             setDocument(OpenDocument("Documento1.docx", null, editor, null, emptyList()))
             show(null)
         }
@@ -269,9 +270,13 @@ class AppState(
                     // cambiar el documento principal, y el resultado se tiene que poder volver a abrir.
                     val previous = d.savedBytes
                     if (previous != null) {
-                        val allowed = if (d.editor.everEdited) setOf(d.editor.document.mainPart.name.removePrefix("/")) else emptySet()
+                        // Partes que la edición puede cambiar: el documento y, si se añadieron estilos o
+                        // listas, styles.xml, numbering.xml y sus registros (RF-009, RF-010).
+                        val allowed = d.editor.touchedParts
                         val report = RoundTripCheck.compare(previous, bytes)
-                        val real = report.differences.filter { diff -> allowed.none { diff == "La parte $it ha cambiado" } }
+                        val real = report.differences.filter { diff ->
+                            allowed.none { diff == "La parte $it ha cambiado" || diff == "Parte nueva inesperada: $it" }
+                        }
                         if (real.isNotEmpty()) return@withContext "No se ha guardado porque se perdería información:\n" + real.joinToString("\n")
                     }
                     try {
@@ -406,6 +411,21 @@ class AppState(
                 }
             },
         )
+        // Estilos y listas (RF-009, RF-010).
+        m["estilos"] = CommandHandler(
+            enabled = ::canEdit,
+            text = {
+                version.let { editor?.currentStyleWordName() }?.let { w -> config.styles.byWordName(w)?.name ?: w }
+            },
+            menu = {
+                val current = version.let { editor?.currentStyleWordName() }
+                config.styles.styles.map { st ->
+                    MenuOption(st.name, checked = current.equals(st.wordName, ignoreCase = true)) { editing { applyStyle(st.wordName) } }
+                }
+            },
+        )
+        m["vinetas"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = true) } }) { editing { toggleList(bullet = true) } }
+        m["listaNumerada"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = false) } }) { editing { toggleList(bullet = false) } }
         m["mostrarTodo"] = CommandHandler(checked = { showMarks }) { showMarks = !showMarks }
         m["saltoPagina"] = CommandHandler(enabled = ::canEdit) { editing { insertPageBreak() } }
         m["zoom100"] = CommandHandler { zoom = 1f }
@@ -601,7 +621,7 @@ class AppState(
             Key.Tab -> {
                 if (ctrl) return false
                 composer.reset()
-                editing { type("\t") }
+                editing { tab(shift) }
                 return true
             }
         }

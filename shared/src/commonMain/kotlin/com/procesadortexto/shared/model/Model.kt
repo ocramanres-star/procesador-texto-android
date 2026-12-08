@@ -148,6 +148,12 @@ data class ParagraphProps(
     /** Bordes superior e inferior del párrafo (w:pBdr). */
     val borderTop: ParagraphBorder? = null,
     val borderBottom: ParagraphBorder? = null,
+    /** Lista a la que pertenece (w:numPr directo o del estilo), o null; numId "0" = quitada (DOCX-004). */
+    val listNumId: String? = null,
+    /** Nivel de la lista (w:ilvl), de 0 a 8. */
+    val listLevel: Int = 0,
+    /** La lista es de viñetas (w:numFmt="bullet"). */
+    val listBullet: Boolean = false,
 )
 
 /** Borde de párrafo y su separación del texto ([space], en puntos). */

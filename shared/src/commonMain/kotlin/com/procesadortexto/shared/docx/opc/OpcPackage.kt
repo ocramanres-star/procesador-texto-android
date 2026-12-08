@@ -15,13 +15,18 @@ import com.procesadortexto.shared.docx.zip.ZipWriter
  */
 class OpcPackage private constructor(private val archive: ZipArchive) {
 
-    /** Todas las partes, en el orden en que estaban dentro del ZIP. */
-    val parts: List<OpcPart> = archive.entries.map { OpcPart(this, it) }
+    private val partList: MutableList<OpcPart> = archive.entries.mapTo(ArrayList()) { OpcPart(this, it) }
 
-    private val contentTypes: ContentTypes by lazy {
-        val xml = part(CONTENT_TYPES_PART)?.xml
-        if (xml != null) ContentTypes.from(xml) else ContentTypes(emptyMap(), emptyMap())
-    }
+    /** Todas las partes, en el orden en que estaban dentro del ZIP (las nuevas, al final). */
+    val parts: List<OpcPart> get() = partList
+
+    private var contentTypesCache: ContentTypes? = null
+
+    private val contentTypes: ContentTypes
+        get() = contentTypesCache ?: run {
+            val xml = part(CONTENT_TYPES_PART)?.xml
+            (if (xml != null) ContentTypes.from(xml) else ContentTypes(emptyMap(), emptyMap())).also { contentTypesCache = it }
+        }
 
     private val relationshipCache = mutableMapOf<String, List<OpcRelationship>>()
 
@@ -52,6 +57,47 @@ class OpcPackage private constructor(private val archive: ZipArchive) {
         }
 
     /**
+     * Añade una parte nueva (p. ej. /word/numbering.xml, la primera vez que se crea una lista):
+     * la entrada del ZIP va al final, se declara su tipo en [Content_Types].xml y se relaciona
+     * con [sourcePartName] como lo hace Word. Devuelve la parte creada.
+     */
+    fun addPart(name: String, contentType: String, content: ByteArray, sourcePartName: String, relationshipType: String): OpcPart {
+        require(part(name) == null) { "La parte $name ya existe" }
+        val types = part(CONTENT_TYPES_PART)?.xml?.root ?: error("Falta [Content_Types].xml")
+        val override = com.procesadortexto.shared.docx.xml.XmlElement(if (types.prefix.isEmpty()) "Override" else "${types.prefix}:Override")
+        override.setAttribute("PartName", name)
+        override.setAttribute("ContentType", contentType)
+        types.addChild(override)
+        contentTypesCache = null
+
+        val relsName = relationshipsPartName(sourcePartName)
+        if (part(relsName) == null) {
+            partList += OpcPart(
+                this,
+                ZipEntry.create(
+                    relsName.removePrefix("/"),
+                    ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n" +
+                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>").encodeToByteArray(),
+                ),
+            )
+        }
+        val rels = part(relsName)?.xml?.root ?: error("No se puede leer $relsName")
+        val used = rels.childElements.mapNotNull { it.attribute("Id") }.toSet()
+        var k = 1
+        while ("rId$k" in used) k++
+        val rel = com.procesadortexto.shared.docx.xml.XmlElement(if (rels.prefix.isEmpty()) "Relationship" else "${rels.prefix}:Relationship")
+        rel.setAttribute("Id", "rId$k")
+        rel.setAttribute("Type", relationshipType)
+        rel.setAttribute("Target", relativeTarget(sourcePartName, name))
+        rels.addChild(rel)
+        relationshipCache.clear()
+
+        val created = OpcPart(this, ZipEntry.create(name.removePrefix("/"), content))
+        partList += created
+        return created
+    }
+
+    /**
      * Escribe el paquete. Las partes sin cambios se copian tal cual (incluidos sus
      * bytes comprimidos); las que tengan XML interpretado se vuelven a escribir desde
      * su árbol, y solo se recomprimen si el resultado es distinto del original.
@@ -69,6 +115,12 @@ class OpcPackage private constructor(private val archive: ZipArchive) {
             val dir = sourcePartName.substringBeforeLast('/')
             val file = sourcePartName.substringAfterLast('/')
             return "$dir/_rels/$file.rels"
+        }
+
+        /** "/word/document.xml" + "/word/numbering.xml" → "numbering.xml". */
+        fun relativeTarget(sourcePartName: String, targetPartName: String): String {
+            val dir = sourcePartName.substringBeforeLast('/') + "/"
+            return if (targetPartName.startsWith(dir)) targetPartName.removePrefix(dir) else targetPartName
         }
 
         /** Resuelve el destino relativo de una relación a un nombre de parte absoluto. */

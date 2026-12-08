@@ -143,7 +143,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         }
         val level = numId?.let { numbering.level(it, ilvl) }
         if (level != null) props = styles.applyParagraphProps(props, level.pPr)
-        props = styles.applyParagraphProps(props, pPr).copy(styleId = styleId)
+        props = styles.applyParagraphProps(props, pPr).copy(styleId = styleId, listNumId = numId?.takeIf { level != null }, listLevel = ilvl, listBullet = level?.format == "bullet")
         // Con sangría francesa, Word también usa la sangría izquierda como tabulación (ver maquetador).
 
         // Formato de texto heredado del párrafo.

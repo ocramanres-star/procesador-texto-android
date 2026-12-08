@@ -28,6 +28,8 @@ class AppConfig(
     val ribbon: RibbonConfig,
     val ui: UiConfig,
     val keyboard: KeyboardConfig,
+    /** estilos.json (RF-009, RF-010). */
+    val styles: StylesConfig,
     /** "atajos.json, línea 4, columna 3: falta una coma…" */
     val errors: List<String>,
     val location: String,
@@ -37,12 +39,14 @@ class AppConfig(
         const val CINTA = "cinta.json"
         const val INTERFAZ = "interfaz.json"
         const val TECLADO = "teclado.json"
+        const val ESTILOS = "estilos.json"
 
         val DEFAULT = AppConfig(
             ShortcutConfig.parse(Json.parse(Defaults.ATAJOS)),
             RibbonConfig.parse(Json.parse(Defaults.CINTA)),
             UiConfig.parse(Json.parse(Defaults.INTERFAZ)),
             KeyboardConfig.parse(Json.parse(Defaults.TECLADO)),
+            StylesConfig.DEFAULT,
             emptyList(),
             "",
         )
@@ -78,11 +82,12 @@ class AppConfig(
             val ribbon = file(CINTA, Defaults.CINTA, RibbonConfig::parse)
             val ui = file(INTERFAZ, Defaults.INTERFAZ, UiConfig::parse)
             val keyboard = file(TECLADO, Defaults.TECLADO, KeyboardConfig::parse)
+            val styles = file(ESTILOS, Defaults.ESTILOS, StylesConfig::parse)
             // Referencias a comandos que no existen: avisar, sin impedir arrancar (RNF-012).
             for (id in shortcuts.bindings.keys) if (id !in knownCommands) errors += "$ATAJOS: el comando \"$id\" no existe."
             for (id in ribbon.allCommands()) if (id !in knownCommands) errors += "$CINTA: el comando \"$id\" no existe."
             errors += shortcuts.problems.map { "$ATAJOS: $it" }
-            return AppConfig(shortcuts, ribbon, ui, keyboard, errors, storage.location)
+            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, errors, storage.location)
         }
     }
 }
