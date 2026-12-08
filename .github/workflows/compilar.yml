@@ -1,4 +1,4 @@
-# Fase 0: compila el APK de depuración, ejecuta las pruebas y publica el APK
+# Compila el APK de depuración, ejecuta las pruebas (incluida la ida y vuelta de .docx, DOCX-001) y publica el APK
 # como artefacto descargable (RNF-004).
 name: Compilar y probar
 
