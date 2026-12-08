@@ -20,7 +20,8 @@ java {
 
 dependencies {
     implementation(projects.shared)
-    implementation(compose.desktop.currentOs)
+    // Compose para escritorio llega desde shared; Swing da el hilo principal de la ventana.
+    implementation(libs.kotlinx.coroutines.swing)
 }
 
 compose.desktop {

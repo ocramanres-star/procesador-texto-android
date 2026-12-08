@@ -9,7 +9,7 @@ plugins {
 
 kotlin {
     // Android: plataforma prioritaria (RNF-004)
-    androidLibrary {
+    android {
         namespace = "com.procesadortexto.shared"
         compileSdk = libs.versions.android.compileSdk.get().toInt()
         minSdk = libs.versions.android.minSdk.get().toInt()
