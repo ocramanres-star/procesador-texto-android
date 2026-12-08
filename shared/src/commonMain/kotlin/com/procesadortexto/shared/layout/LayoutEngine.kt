@@ -1,0 +1,687 @@
+package com.procesadortexto.shared.layout
+
+import com.procesadortexto.shared.fonts.FontCatalog
+import com.procesadortexto.shared.model.Alignment
+import com.procesadortexto.shared.model.Block
+import com.procesadortexto.shared.model.Border
+import com.procesadortexto.shared.model.DocumentModel
+import com.procesadortexto.shared.model.Paragraph
+import com.procesadortexto.shared.model.SectionSetup
+import com.procesadortexto.shared.model.SectionStart
+import com.procesadortexto.shared.model.TabLeader
+import com.procesadortexto.shared.model.Table
+import com.procesadortexto.shared.model.TableCell
+import com.procesadortexto.shared.model.Underline
+import com.procesadortexto.shared.model.VerticalAlign
+import com.procesadortexto.shared.model.VerticalMerge
+
+/**
+ * Motor de maquetación y paginación propio (DT-003, RF-014, RNF-001).
+ *
+ * Coloca el documento en páginas imitando a Word: márgenes y tamaño de cada sección,
+ * espaciado antes y después, espaciado contextual, saltos de página
+ * manuales y "salto de página anterior", control de viudas y huérfanas, "conservar con
+ * el siguiente" y "conservar líneas juntas", y tablas con filas que no se parten.
+ *
+ * Todo se mide en puntos con las medidas de las fuentes ([com.procesadortexto.shared.fonts.TrueTypeFont]),
+ * así que el resultado no depende del dispositivo ni del zoom (RF-036).
+ */
+class LayoutEngine(private val fonts: FontCatalog) {
+
+    fun layout(model: DocumentModel): List<PageLayout> = Run(model).execute()
+
+    // ------------------------------------------------------------ Bloques medidos
+
+    private sealed interface Measured
+
+    private class MParagraph(val para: Paragraph, val lines: List<LineBox>) : Measured {
+        val props get() = para.props
+        val linesHeight: Float = lines.sumOf { it.height.toDouble() }.toFloat()
+    }
+
+    /** Una línea (o fila de tabla anidada) del contenido de una celda, con el espacio que la precede. */
+    private class FlowItem(val gap: Float, val height: Float, val draw: (originX: Float, top: Float, out: MutableList<PageItem>) -> Unit)
+
+    private class MCell(
+        val cell: TableCell,
+        val x: Float,
+        val width: Float,
+        val flow: List<FlowItem>,
+        /** Espacio después del último párrafo de la celda. */
+        val trailing: Float,
+        val gridStart: Int,
+    ) {
+        val contentHeight: Float = flow.sumOf { (it.gap + it.height).toDouble() }.toFloat() + trailing
+
+        /** Alto total de una celda combinada verticalmente (se calcula después). */
+        var spanHeight = 0f
+    }
+
+    private class MRow(val cells: List<MCell>, var height: Float)
+
+    private class MTable(val table: Table, val rows: List<MRow>, val offsetX: Float, val width: Float) : Measured {
+        val height: Float get() = rows.sumOf { it.height.toDouble() }.toFloat()
+    }
+
+    private inner class Run(private val model: DocumentModel) {
+        private val breaker = LineBreaker(fonts, model.defaultTabStop, model.fontGenerics)
+
+        // Estado de la paginación.
+        private val pages = ArrayList<PageLayout>()
+        private var items = ArrayList<PageItem>()
+        private var setup = model.finalSection
+        private var y = 0f
+        private var fresh = true
+        // La página empezó por un salto manual o de sección (o es la primera): se respeta el espacio anterior.
+        private var forcedTop = true
+        private var pendingAfter = 0f
+        private var previous: Paragraph? = null
+
+        private val left get() = setup.marginLeft + setup.gutter
+        private val bottom get() = setup.pageHeight - setup.marginBottom
+        private val pageContentHeight get() = setup.pageHeight - setup.marginTop - setup.marginBottom
+
+        fun execute(): List<PageLayout> {
+            val groups = sections()
+            for ((index, group) in groups.withIndex()) {
+                val (section, blocks) = group
+                if (index == 0) {
+                    setup = section
+                    y = section.marginTop
+                } else {
+                    startSection(section)
+                }
+                val measured = blocks.map { measure(it, section.contentWidth) }
+                for (i in measured.indices) {
+                    when (val m = measured[i]) {
+                        is MParagraph -> placeParagraph(m, measured, i)
+                        is MTable -> placeTable(m)
+                        else -> {}
+                    }
+                }
+            }
+            closePage()
+            return pages
+        }
+
+        /** Agrupa los bloques por secciones: cada w:sectPr de párrafo cierra la suya. */
+        private fun sections(): List<Pair<SectionSetup, List<Block>>> {
+            val out = ArrayList<Pair<SectionSetup, List<Block>>>()
+            var current = ArrayList<Block>()
+            for (b in model.blocks) {
+                current += b
+                val end = (b as? Paragraph)?.sectionEnd
+                if (end != null) {
+                    out += end to current
+                    current = ArrayList()
+                }
+            }
+            if (current.isNotEmpty() || out.isEmpty()) out += model.finalSection to current
+            return out
+        }
+
+        private fun startSection(section: SectionSetup) {
+            val sameSize = section.pageWidth == setup.pageWidth && section.pageHeight == setup.pageHeight
+            if (section.start == SectionStart.CONTINUOUS && sameSize) {
+                // [SUP-L5] Sección continua: sigue en la misma página (las columnas llegarán con RF-030).
+                setup = section.copy(marginTop = setup.marginTop, marginBottom = setup.marginBottom)
+                return
+            }
+            closePage()
+            setup = section
+            startPage(forced = true)
+            val number = pages.size + 1
+            val wrongParity = (section.start == SectionStart.EVEN_PAGE && number % 2 == 1) ||
+                (section.start == SectionStart.ODD_PAGE && number % 2 == 0)
+            if (wrongParity) {
+                closePage()
+                startPage(forced = true)
+            }
+        }
+
+        private fun closePage() {
+            pages += PageLayout(setup.pageWidth, setup.pageHeight, items)
+            items = ArrayList()
+        }
+
+        private fun startPage(forced: Boolean) {
+            y = setup.marginTop
+            fresh = true
+            forcedTop = forced
+            pendingAfter = 0f
+        }
+
+        private fun newPage(forced: Boolean) {
+            closePage()
+            startPage(forced)
+        }
+
+        // -------------------------------------------------------- Medir
+
+        private fun measure(block: Block, width: Float): Measured = when (block) {
+            is Paragraph -> MParagraph(block, withBorders(block, breaker.lines(block, breaker.tokens(block), width)))
+            is Table -> measureTable(block, width)
+        }
+
+        /** Los bordes superior e inferior del párrafo añaden su grosor y su separación al alto. */
+        private fun withBorders(p: Paragraph, lines: List<LineBox>): List<LineBox> {
+            val top = p.props.borderTop?.let { it.space + it.border.width } ?: 0f
+            val bottomExtra = p.props.borderBottom?.let { it.space + it.border.width } ?: 0f
+            if ((top == 0f && bottomExtra == 0f) || lines.isEmpty()) return lines
+            return lines.mapIndexed { i, l ->
+                val extraTop = if (i == 0) top else 0f
+                val extraBottom = if (i == lines.size - 1) bottomExtra else 0f
+                if (extraTop == 0f && extraBottom == 0f) l else LineBox(l.items, l.height + extraTop + extraBottom, l.baseline + extraTop, l.end)
+            }
+        }
+
+        private fun measureTable(t: Table, areaWidth: Float): MTable {
+            val p = t.props
+            val grid = t.gridColumns
+            val tableWidth = grid.sum()
+            val rows = ArrayList<MRow>()
+            for (row in t.rows) {
+                var col = 0
+                val cells = ArrayList<MCell>()
+                for (cell in row.cells) {
+                    val span = cell.gridSpan.coerceAtLeast(1)
+                    val x = grid.take(col).sum()
+                    var w = grid.drop(col).take(span).sum()
+                    if (w <= 0f) w = if (grid.isEmpty()) areaWidth / row.cells.size else 36f
+                    val inner = maxOf(1f, w - p.cellMarginLeft - p.cellMarginRight)
+                    val content = if (cell.verticalMerge == VerticalMerge.CONTINUE) emptyList() else cell.blocks.map { measure(it, inner) }
+                    val (flow, trailing) = flow(content)
+                    cells += MCell(cell, if (grid.isEmpty()) areaWidth / row.cells.size * cells.size else x, w, flow, trailing, col)
+                    col += span
+                }
+                rows += MRow(cells, 0f)
+            }
+            // Alto de cada fila: el de la celda más alta, sin contar las combinadas que siguen abajo.
+            for ((r, row) in rows.withIndex()) {
+                val spec = t.rows[r]
+                var h = 0f
+                for (c in row.cells) {
+                    if (c.cell.verticalMerge == VerticalMerge.RESTART && continuesBelow(rows, r, c.gridStart)) continue
+                    h = maxOf(h, c.contentHeight + p.cellMarginTop + p.cellMarginBottom)
+                }
+                row.height = when {
+                    spec.heightExact && spec.height > 0f -> spec.height
+                    else -> maxOf(h, spec.height)
+                }
+            }
+            // Celdas combinadas verticalmente: si su contenido no cabe, crece la última fila.
+            for ((r, row) in rows.withIndex()) {
+                for (c in row.cells) {
+                    if (c.cell.verticalMerge != VerticalMerge.RESTART) {
+                        c.spanHeight = row.height
+                        continue
+                    }
+                    var last = r
+                    while (last + 1 < rows.size && rows[last + 1].cells.any { it.gridStart == c.gridStart && it.cell.verticalMerge == VerticalMerge.CONTINUE }) last++
+                    var total = (r..last).sumOf { rows[it].height.toDouble() }.toFloat()
+                    val needed = c.contentHeight + p.cellMarginTop + p.cellMarginBottom
+                    if (needed > total && !t.rows[last].heightExact) {
+                        rows[last].height += needed - total
+                        total = needed
+                    }
+                    c.spanHeight = total
+                }
+            }
+            val offset = when (p.alignment) {
+                Alignment.CENTER -> (areaWidth - tableWidth) / 2
+                Alignment.RIGHT -> areaWidth - tableWidth
+                // [SUP-L6] En documentos de Word 2010 o anteriores la tabla sobresale el margen de celda
+                // para que el texto quede alineado con el margen; desde Word 2013, el borde va en el margen.
+                else -> p.indent - if (model.compatibilityMode < 15) p.cellMarginLeft else 0f
+            }
+            return MTable(t, rows, offset, tableWidth)
+        }
+
+        private fun continuesBelow(rows: List<MRow>, r: Int, gridStart: Int): Boolean =
+            r + 1 < rows.size && rows[r + 1].cells.any { it.gridStart == gridStart && it.cell.verticalMerge == VerticalMerge.CONTINUE }
+
+        /** Aplana el contenido de una celda en líneas (y filas de tablas anidadas) con su espacio previo. */
+        private fun flow(blocks: List<Measured>): Pair<List<FlowItem>, Float> {
+            val out = ArrayList<FlowItem>()
+            var prev: Paragraph? = null
+            var after = 0f
+            var first = true
+            for (b in blocks) {
+                when (b) {
+                    is MParagraph -> {
+                        var gap = spacingBetween(prev, after, b.para, top = first)
+                        for (line in b.lines) {
+                            out += FlowItem(gap, line.height) { x, top, o -> emitLine(line, x, top, o) }
+                            gap = 0f
+                        }
+                        after = b.props.spaceAfter
+                        prev = b.para
+                    }
+                    is MTable -> {
+                        var gap = after
+                        for (r in b.rows.indices) {
+                            out += FlowItem(gap, b.rows[r].height) { x, top, o -> emitRow(b, r, x + b.offsetX, top, o, b.rows[r].height, null) }
+                            gap = 0f
+                        }
+                        after = 0f
+                        prev = null
+                    }
+                    else -> {}
+                }
+                first = false
+            }
+            return out to after
+        }
+
+        /** Espacio entre el párrafo anterior y [current], con espaciado contextual. */
+        private fun spacingBetween(prev: Paragraph?, prevAfter: Float, current: Paragraph, top: Boolean): Float {
+            val sameStyle = prev != null && prev.props.styleId == current.props.styleId
+            val before = if (current.props.contextualSpacing && sameStyle) 0f else current.props.spaceBefore
+            if (top) return before
+            val after = if (prev != null && prev.props.contextualSpacing && sameStyle) 0f else prevAfter
+            // [SUP-L9] Entre dos párrafos cuenta el mayor de "después" y "antes", no la suma
+            // (comprobado con LibreOffice, que imita a Word en .docx).
+            return maxOf(after, before)
+        }
+
+        // -------------------------------------------------------- Colocar párrafos
+
+        private fun gapBefore(p: Paragraph): Float {
+            if (fresh) {
+                // [SUP-L7] Arriba de una página, Word (2013+) omite el "espacio anterior" si la
+                // página empezó por un salto natural, pero lo respeta tras un salto manual.
+                return if (forcedTop) spacingBetween(null, 0f, p, top = true) else 0f
+            }
+            return spacingBetween(previous, pendingAfter, p, top = false)
+        }
+
+        /** Alto mínimo que debe caber junto: la cadena de "conservar con el siguiente" y el arranque del siguiente. */
+        private fun keepChainHeight(measured: List<Measured>, start: Int): Float? {
+            var h = 0f
+            var prev: Paragraph? = null
+            var prevAfter = 0f
+            var i = start
+            while (i < measured.size) {
+                val m = measured[i]
+                if (m is MTable) return h + prevAfter + (m.rows.firstOrNull()?.height ?: 0f)
+                m as MParagraph
+                if (prev != null) h += spacingBetween(prev, prevAfter, m.para, top = false)
+                if (!m.props.keepNext || i == measured.size - 1) {
+                    // Del último solo hace falta el principio: 2 líneas con control de viudas.
+                    val need = if (m.props.widowControl) minOf(2, m.lines.size) else 1
+                    return h + m.lines.take(need).sumOf { it.height.toDouble() }.toFloat()
+                }
+                h += m.linesHeight
+                prevAfter = m.props.spaceAfter
+                prev = m.para
+                i++
+            }
+            return if (i == start) null else h
+        }
+
+        private fun placeParagraph(m: MParagraph, measured: List<Measured>, index: Int) {
+            val props = m.props
+            if (props.pageBreakBefore && !fresh) newPage(forced = true)
+
+            var gap = gapBefore(m.para)
+            if (!fresh) {
+                val needed = when {
+                    props.keepNext -> keepChainHeight(measured, index)
+                    props.keepLines -> m.linesHeight
+                    else -> null
+                }
+                if (needed != null && y + gap + needed > bottom + EPS && needed <= pageContentHeight) {
+                    newPage(forced = false)
+                    gap = gapBefore(m.para)
+                }
+            }
+
+            val lines = m.lines
+            var idx = 0
+            while (idx < lines.size) {
+                val top = if (idx == 0) y + gap else y
+                var k = 0
+                var h = 0f
+                var forcedBreak = false
+                while (idx + k < lines.size && top + h + lines[idx + k].height <= bottom + EPS) {
+                    h += lines[idx + k].height
+                    k++
+                    if (lines[idx + k - 1].end == LineEnd.PAGE_BREAK) {
+                        forcedBreak = true
+                        break
+                    }
+                }
+                val remaining = lines.size - idx
+                if (!forcedBreak && k < remaining) {
+                    if (props.widowControl) {
+                        // Viudas: al menos 2 líneas pasan a la página siguiente.
+                        if (remaining - k < 2 && k > 0) k = maxOf(0, remaining - 2)
+                        // Huérfanas: al menos 2 líneas se quedan al final de la página.
+                        if (idx == 0 && k < 2 && remaining >= 2) k = 0
+                    }
+                    if (k == 0 && fresh) k = 1 // una línea más alta que la página: se coloca igualmente
+                    if (k == 0 && !fresh && idx == 0) {
+                        newPage(forced = false)
+                        gap = gapBefore(m.para)
+                        continue
+                    }
+                    if (k == 0) k = 1
+                }
+                if (idx == 0) y += gap
+                emitParagraphLines(m, idx, k, left, y)
+                for (n in 0 until k) y += lines[idx + n].height
+                fresh = false
+                idx += k
+                val lastPlaced = lines[idx - 1]
+                if (lastPlaced.end == LineEnd.PAGE_BREAK) {
+                    newPage(forced = true)
+                } else if (idx < lines.size) {
+                    newPage(forced = false)
+                }
+            }
+            previous = m.para
+            pendingAfter = if (fresh) 0f else props.spaceAfter
+        }
+
+        private fun emitParagraphLines(m: MParagraph, from: Int, count: Int, originX: Float, top: Float) {
+            val props = m.props
+            props.shading?.let { color ->
+                val h = (from until from + count).sumOf { m.lines[it].height.toDouble() }.toFloat()
+                val width = areaWidthAt(originX)
+                items += RectItem(originX + props.indentLeft, top, width - props.indentLeft - props.indentRight, h, color)
+            }
+            var lineTop = top
+            for (n in from until from + count) {
+                emitLine(m.lines[n], originX, lineTop, items)
+                lineTop += m.lines[n].height
+            }
+            val x1 = originX + props.indentLeft
+            val x2 = originX + areaWidthAt(originX) - props.indentRight
+            if (from == 0) props.borderTop?.let { b -> border(b.border, x1, top + b.border.width / 2, x2, top + b.border.width / 2, items) }
+            if (from + count == m.lines.size) props.borderBottom?.let { b ->
+                border(b.border, x1, lineTop - b.border.width / 2, x2, lineTop - b.border.width / 2, items)
+            }
+        }
+
+        private fun areaWidthAt(originX: Float): Float = setup.pageWidth - setup.marginRight - originX
+
+        // -------------------------------------------------------- Tablas
+
+        private fun placeTable(t: MTable) {
+            if (!fresh) y += pendingAfter
+            pendingAfter = 0f
+            val p = t.table.props
+            val margins = p.cellMarginTop + p.cellMarginBottom
+            for ((r, row) in t.rows.withIndex()) {
+                if (y + row.height <= bottom + EPS || t.table.rows[r].heightExact) {
+                    if (!fresh && y + row.height > bottom + EPS) newPage(forced = false)
+                    emitRow(t, r, left + t.offsetX, y, items, row.height, null)
+                    y += row.height
+                    fresh = false
+                    continue
+                }
+                // La fila no cabe: como en Word, se parte entre páginas por líneas.
+                val progress = IntArray(row.cells.size)
+                var firstPiece = true
+                while (true) {
+                    val remaining = row.cells.indices.maxOf { ci -> pieceHeight(row.cells[ci], progress[ci], firstPiece) } + margins
+                    val needed = if (firstPiece) maxOf(remaining, row.height) else remaining
+                    if (y + needed <= bottom + EPS) {
+                        emitRow(t, r, left + t.offsetX, y, items, needed, if (firstPiece) null else progress)
+                        y += needed
+                        fresh = false
+                        break
+                    }
+                    val room = bottom - y - margins
+                    val take = IntArray(row.cells.size) { ci -> fitting(row.cells[ci], progress[ci], room, firstPiece) }
+                    if (take.all { it == 0 }) {
+                        if (!fresh) {
+                            newPage(forced = false)
+                            continue
+                        }
+                        // Ni una línea cabe en una página vacía: se coloca una de cada celda igualmente.
+                        for (ci in take.indices) if (progress[ci] < row.cells[ci].flow.size) take[ci] = 1
+                    }
+                    val pieceHeight = row.cells.indices.maxOf { ci -> partHeight(row.cells[ci], progress[ci], take[ci], firstPiece) } + margins
+                    emitRow(t, r, left + t.offsetX, y, items, pieceHeight, progress, take)
+                    for (ci in take.indices) progress[ci] += take[ci]
+                    firstPiece = false
+                    newPage(forced = false)
+                    if (row.cells.indices.all { progress[it] >= row.cells[it].flow.size }) break
+                }
+            }
+            previous = null
+        }
+
+        /** Alto del contenido de una celda desde la línea [from]. */
+        private fun pieceHeight(c: MCell, from: Int, firstPiece: Boolean): Float =
+            partHeight(c, from, c.flow.size - from, firstPiece) + c.trailing
+
+        private fun partHeight(c: MCell, from: Int, count: Int, firstPiece: Boolean): Float {
+            var h = 0f
+            for (k in from until (from + count).coerceAtMost(c.flow.size)) {
+                val item = c.flow[k]
+                h += (if (k == from && !firstPiece) 0f else item.gap) + item.height
+            }
+            return h
+        }
+
+        /** Cuántas líneas de la celda, desde [from], caben en [room]. */
+        private fun fitting(c: MCell, from: Int, room: Float, firstPiece: Boolean): Int {
+            var h = 0f
+            var n = 0
+            for (k in from until c.flow.size) {
+                val item = c.flow[k]
+                h += (if (k == from && !firstPiece) 0f else item.gap) + item.height
+                if (h > room + EPS) break
+                n++
+            }
+            return n
+        }
+
+        /**
+         * Dibuja una fila. [progress] y [take] indican, si la fila se parte entre páginas,
+         * desde qué línea de cada celda se dibuja y cuántas (null = la fila entera).
+         */
+        private fun emitRow(
+            t: MTable,
+            r: Int,
+            tableX: Float,
+            top: Float,
+            out: MutableList<PageItem>,
+            height: Float,
+            progress: IntArray?,
+            take: IntArray? = null,
+        ) {
+            val row = t.rows[r]
+            val p = t.table.props
+            val lastRow = r == t.rows.size - 1
+            val whole = progress == null && take == null
+            for ((ci, c) in row.cells.withIndex()) {
+                val cx = tableX + c.x
+                val fill = c.cell.fill ?: if (c.cell.verticalMerge == VerticalMerge.CONTINUE) restartAbove(t, r, c.gridStart)?.cell?.fill else null
+                fill?.let { out += RectItem(cx, top, c.width, height, it) }
+                // Contenido.
+                val from = progress?.get(ci) ?: 0
+                val count = take?.get(ci) ?: (c.flow.size - from)
+                if (count > 0) {
+                    val firstPiece = from == 0
+                    var dy = 0f
+                    if (whole) {
+                        val boxHeight = if (c.cell.verticalMerge == VerticalMerge.RESTART) c.spanHeight else height
+                        val free = boxHeight - p.cellMarginTop - p.cellMarginBottom - c.contentHeight
+                        dy = when (c.cell.verticalAlign) {
+                            VerticalAlign.CENTER -> maxOf(0f, free / 2)
+                            VerticalAlign.BOTTOM -> maxOf(0f, free)
+                            VerticalAlign.TOP -> 0f
+                        }
+                    }
+                    var yy = top + p.cellMarginTop + dy
+                    for (k in from until (from + count).coerceAtMost(c.flow.size)) {
+                        val item = c.flow[k]
+                        yy += if (k == from && !firstPiece) 0f else item.gap
+                        item.draw(cx + p.cellMarginLeft, yy, out)
+                        yy += item.height
+                    }
+                }
+                // Bordes.
+                val b = c.cell.borders
+                val tb = p.borders
+                val continuesUp = c.cell.verticalMerge == VerticalMerge.CONTINUE
+                val continuesDown = (c.cell.verticalMerge != VerticalMerge.NONE) && continuesBelow(t.rows, r, c.gridStart)
+                val topBorder = if (continuesUp) null else b.top ?: if (r == 0) tb.top else tb.insideH
+                val bottomBorder = if (continuesDown) null else b.bottom ?: if (lastRow) tb.bottom else tb.insideH
+                val leftBorder = b.left ?: if (ci == 0) tb.left else tb.insideV
+                val rightBorder = b.right ?: if (ci == row.cells.size - 1) tb.right else tb.insideV
+                // Una fila partida lleva borde arriba y abajo en cada página, como en Word.
+                border(topBorder ?: if (!whole && progress != null && progress.any { it > 0 }) tb.insideH ?: tb.top else null, cx, top, cx + c.width, top, out)
+                border(bottomBorder ?: if (!whole && take != null) tb.insideH ?: tb.bottom else null, cx, top + height, cx + c.width, top + height, out)
+                border(leftBorder, cx, top, cx, top + height, out)
+                border(rightBorder, cx + c.width, top, cx + c.width, top + height, out)
+            }
+        }
+
+        private fun restartAbove(t: MTable, r: Int, gridStart: Int): MCell? {
+            for (k in r - 1 downTo 0) {
+                val c = t.rows[k].cells.firstOrNull { it.gridStart == gridStart } ?: return null
+                if (c.cell.verticalMerge == VerticalMerge.RESTART) return c
+            }
+            return null
+        }
+
+        private fun border(b: Border?, x1: Float, y1: Float, x2: Float, y2: Float, out: MutableList<PageItem>) {
+            if (b == null) return
+            if (b.double) {
+                val d = b.width * 1.5f
+                val horizontal = y1 == y2
+                out += LineItem(x1, y1 - if (horizontal) d / 2 else 0f, x2, y2 - if (horizontal) d / 2 else 0f, b.width, b.color)
+                out += LineItem(
+                    x1 + if (horizontal) 0f else d,
+                    y1 + if (horizontal) d / 2 else 0f,
+                    x2 + if (horizontal) 0f else d,
+                    y2 + if (horizontal) d / 2 else 0f,
+                    b.width,
+                    b.color,
+                )
+            } else {
+                out += LineItem(x1, y1, x2, y2, b.width, b.color)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ Líneas → elementos de página
+
+    private fun emitLine(line: LineBox, originX: Float, top: Float, out: MutableList<PageItem>) {
+        val baseline = top + line.baseline
+        val backgrounds = ArrayList<PageItem>()
+        val texts = ArrayList<PageItem>()
+        val decorations = ArrayList<PageItem>()
+
+        var lastContent = line.items.size - 1
+        while (lastContent >= 0 && line.items[lastContent].token.kind == TokenKind.SPACE) lastContent--
+
+        for ((k, pl) in line.items.withIndex()) {
+            val t = pl.token
+            val s = t.style
+            val x = originX + pl.x
+            val visible = k <= lastContent
+            if (visible && (t.kind == TokenKind.TEXT || t.kind == TokenKind.SPACE || t.kind == TokenKind.TAB)) {
+                val bg = s.props.highlight ?: s.props.shading
+                if (bg != null) backgrounds += RectItem(x, baseline - s.face.ascentPt(s.size) - s.raise, pl.width, s.face.lineHeightPt(s.size), bg)
+            }
+            when (t.kind) {
+                TokenKind.TEXT -> texts += TextItem(x, baseline - s.raise, t.text, s.face, s.size, s.color, pl.width, s.props.charSpacing)
+                TokenKind.TAB -> if (pl.leader != TabLeader.NONE) leader(pl, s, x, baseline, texts)
+                TokenKind.IMAGE -> t.image?.let { img ->
+                    texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description)
+                }
+                else -> {}
+            }
+        }
+
+        // Subrayado y tachado por tramos seguidos con el mismo formato.
+        var k = 0
+        while (k <= lastContent) {
+            val pl = line.items[k]
+            val s = pl.token.style
+            val props = s.props
+            val decorated = props.underline != Underline.NONE || props.strike || props.doubleStrike
+            if (!decorated || pl.token.kind !in DECORATED_KINDS) {
+                k++
+                continue
+            }
+            var end = k
+            while (end + 1 <= lastContent && line.items[end + 1].token.style == s && line.items[end + 1].token.kind in DECORATED_KINDS) end++
+            if (props.underline == Underline.WORDS) {
+                for (n in k..end) if (line.items[n].token.kind == TokenKind.TEXT) underline(line.items[n], originX, baseline, s, decorations)
+            } else if (props.underline != Underline.NONE) {
+                val span = Placed(pl.token, pl.x, line.items[end].let { it.x + it.width } - pl.x)
+                underline(span, originX, baseline, s, decorations)
+            }
+            if (props.strike || props.doubleStrike) {
+                val x1 = originX + pl.x
+                val x2 = originX + line.items[end].let { it.x + it.width }
+                val font = s.face.font
+                val yStrike = baseline - s.raise - font.strikeoutPosition * s.size / font.unitsPerEm
+                val thick = maxOf(0.4f, font.strikeoutSize * s.size / font.unitsPerEm)
+                if (props.doubleStrike) {
+                    decorations += LineItem(x1, yStrike - thick, x2, yStrike - thick, thick, s.color)
+                    decorations += LineItem(x1, yStrike + thick, x2, yStrike + thick, thick, s.color)
+                } else {
+                    decorations += LineItem(x1, yStrike, x2, yStrike, thick, s.color)
+                }
+            }
+            k = end + 1
+        }
+        out += backgrounds
+        out += texts
+        out += decorations
+    }
+
+    private fun underline(span: Placed, originX: Float, baseline: Float, s: TextStyle, out: MutableList<PageItem>) {
+        val font = s.face.font
+        val props = s.props
+        // Word coloca el subrayado según el tamaño de la fuente del texto (sin reducir en superíndice).
+        val size = props.sizePt
+        val yLine = baseline - font.underlinePosition * size / font.unitsPerEm
+        var thick = maxOf(0.4f, font.underlineThickness * size / font.unitsPerEm)
+        val color = props.underlineColor ?: s.color
+        val x1 = originX + span.x
+        val x2 = x1 + span.width
+        when (props.underline) {
+            Underline.DOUBLE -> {
+                out += LineItem(x1, yLine, x2, yLine, thick, color)
+                out += LineItem(x1, yLine + thick * 2, x2, yLine + thick * 2, thick, color)
+            }
+            Underline.THICK -> {
+                thick *= 2
+                out += LineItem(x1, yLine, x2, yLine, thick, color)
+            }
+            Underline.DOTTED -> out += LineItem(x1, yLine, x2, yLine, thick, color, LineStyle.DOTTED)
+            Underline.DASHED -> out += LineItem(x1, yLine, x2, yLine, thick, color, LineStyle.DASHED)
+            Underline.WAVY -> out += LineItem(x1, yLine + thick, x2, yLine + thick, thick, color, LineStyle.WAVY)
+            else -> out += LineItem(x1, yLine, x2, yLine, thick, color)
+        }
+    }
+
+    /** Relleno de tabulación (puntos, guiones…), alineado a la derecha para acabar junto al texto. */
+    private fun leader(pl: Placed, s: TextStyle, x: Float, baseline: Float, out: MutableList<PageItem>) {
+        val ch = when (pl.leader) {
+            TabLeader.DOT -> '.'
+            TabLeader.HYPHEN -> '-'
+            TabLeader.UNDERSCORE -> '_'
+            TabLeader.MIDDLE_DOT -> '·'
+            TabLeader.NONE -> return
+        }
+        val w = s.face.font.advancePt(ch.code, s.size)
+        if (w <= 0f) return
+        val count = ((pl.width - w * 0.5f) / w).toInt()
+        if (count <= 0) return
+        val text = ch.toString().repeat(count)
+        out += TextItem(x + pl.width - count * w, baseline - s.raise, text, s.face, s.size, s.color, count * w)
+    }
+
+    private companion object {
+        val DECORATED_KINDS = setOf(TokenKind.TEXT, TokenKind.SPACE, TokenKind.TAB)
+    }
+}

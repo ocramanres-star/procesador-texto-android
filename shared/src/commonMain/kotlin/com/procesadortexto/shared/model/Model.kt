@@ -1,0 +1,179 @@
+package com.procesadortexto.shared.model
+
+import com.procesadortexto.shared.fonts.FontGenericFamily
+
+/**
+ * Modelo de solo lectura del contenido de un .docx, ya con los estilos resueltos,
+ * listo para maquetar (Fase 2: DOCX-002, DOCX-003, DOCX-007).
+ *
+ * Todas las medidas están en puntos (1 pt = 1/72 pulgada = 20 twips). El árbol XML
+ * original sigue en [com.procesadortexto.shared.docx.DocxDocument] y es lo que se
+ * guarda; este modelo solo sirve para dibujar.
+ */
+class DocumentModel(
+    val blocks: List<Block>,
+    /** Configuración de la última sección (w:body/w:sectPr). */
+    val finalSection: SectionSetup,
+    /** Avisos para el usuario sobre lo que todavía no se dibuja. */
+    val notices: List<String> = emptyList(),
+    /** Distancia entre tabulaciones por omisión (w:defaultTabStop de settings.xml). */
+    val defaultTabStop: Float = 36f,
+    /** Clase genérica (serif, sans, mono) de cada fuente según fontTable.xml, en minúsculas. */
+    val fontGenerics: Map<String, FontGenericFamily> = emptyMap(),
+    /** Versión de Word con la que se maqueta (w:compatSetting compatibilityMode): 15 = Word 2013 o posterior. */
+    val compatibilityMode: Int = 15,
+)
+
+/** Formato de página de una sección (w:sectPr, DOCX-007). */
+data class SectionSetup(
+    val pageWidth: Float = 612f, // Carta: 8,5 × 11 pulgadas (valor por omisión de Word sin pgSz)
+    val pageHeight: Float = 792f,
+    val marginTop: Float = 72f,
+    val marginBottom: Float = 72f,
+    val marginLeft: Float = 72f,
+    val marginRight: Float = 72f,
+    val headerDistance: Float = 36f,
+    val footerDistance: Float = 36f,
+    val gutter: Float = 0f,
+    /** Cómo empieza la sección: en página nueva, a continuación, en página par o impar. */
+    val start: SectionStart = SectionStart.NEXT_PAGE,
+    val columns: Int = 1,
+) {
+    val contentWidth: Float get() = pageWidth - marginLeft - marginRight - gutter
+}
+
+enum class SectionStart { NEXT_PAGE, CONTINUOUS, EVEN_PAGE, ODD_PAGE, NEXT_COLUMN }
+
+sealed interface Block
+
+class Paragraph(
+    val props: ParagraphProps,
+    val inlines: List<Inline>,
+    /** Formato de la marca de párrafo (¶): da el alto de un párrafo vacío. */
+    val markProps: RunProps,
+    /** Número o viñeta de lista ya calculado (DOCX-004), o null. */
+    val listLabel: ListLabel? = null,
+    /** Si el párrafo cierra una sección, su configuración (w:pPr/w:sectPr). */
+    val sectionEnd: SectionSetup? = null,
+) : Block
+
+class Table(
+    val rows: List<TableRow>,
+    /** Anchos de las columnas de la rejilla (w:tblGrid), en puntos. */
+    val gridColumns: List<Float>,
+    val props: TableProps,
+) : Block
+
+class TableProps(
+    val indent: Float = 0f,
+    val alignment: Alignment = Alignment.LEFT,
+    val borders: BorderSet = BorderSet(),
+    val cellMarginLeft: Float = 5.4f,
+    val cellMarginRight: Float = 5.4f,
+    val cellMarginTop: Float = 0f,
+    val cellMarginBottom: Float = 0f,
+)
+
+class TableRow(val cells: List<TableCell>, val height: Float = 0f, val heightExact: Boolean = false)
+
+class TableCell(
+    val blocks: List<Block>,
+    val gridSpan: Int = 1,
+    /** Fusión vertical: RESTART empieza una celda combinada, CONTINUE es la parte de abajo. */
+    val verticalMerge: VerticalMerge = VerticalMerge.NONE,
+    val borders: BorderSet = BorderSet(),
+    val fill: Long? = null,
+    val verticalAlign: VerticalAlign = VerticalAlign.TOP,
+)
+
+enum class VerticalMerge { NONE, RESTART, CONTINUE }
+enum class VerticalAlign { TOP, CENTER, BOTTOM }
+
+class Border(val width: Float, val color: Long, val double: Boolean = false)
+
+data class BorderSet(
+    val top: Border? = null,
+    val bottom: Border? = null,
+    val left: Border? = null,
+    val right: Border? = null,
+    val insideH: Border? = null,
+    val insideV: Border? = null,
+)
+
+class ListLabel(val text: String, val props: RunProps, val suffix: ListSuffix)
+
+enum class ListSuffix { TAB, SPACE, NOTHING }
+
+sealed interface Inline
+
+class TextRun(val text: String, val props: RunProps) : Inline
+class TabChar(val props: RunProps) : Inline
+class LineBreak(val props: RunProps) : Inline
+class PageBreak(val props: RunProps) : Inline
+class ColumnBreak(val props: RunProps) : Inline
+
+/** Imagen en línea con el texto (wp:inline, DOCX-006). [data] son los bytes PNG/JPEG/GIF, si se pueden leer. */
+class InlineImage(val width: Float, val height: Float, val data: ByteArray?, val props: RunProps, val description: String = "") : Inline
+
+enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY, DISTRIBUTE }
+
+enum class LineRule { AUTO, EXACT, AT_LEAST }
+
+enum class TabKind { LEFT, CENTER, RIGHT, DECIMAL, BAR }
+enum class TabLeader { NONE, DOT, HYPHEN, UNDERSCORE, MIDDLE_DOT }
+
+class TabStop(val position: Float, val kind: TabKind, val leader: TabLeader = TabLeader.NONE)
+
+data class ParagraphProps(
+    val styleId: String? = null,
+    val alignment: Alignment = Alignment.LEFT,
+    val indentLeft: Float = 0f,
+    val indentRight: Float = 0f,
+    /** Sangría de primera línea; negativa = sangría francesa. */
+    val indentFirstLine: Float = 0f,
+    val spaceBefore: Float = 0f,
+    val spaceAfter: Float = 0f,
+    val lineRule: LineRule = LineRule.AUTO,
+    /** Con AUTO es un múltiplo (1,0 = sencillo); con EXACT y AT_LEAST, puntos. */
+    val lineValue: Float = 1f,
+    val contextualSpacing: Boolean = false,
+    val keepNext: Boolean = false,
+    val keepLines: Boolean = false,
+    val pageBreakBefore: Boolean = false,
+    val widowControl: Boolean = true,
+    val tabs: List<TabStop> = emptyList(),
+    val shading: Long? = null,
+    /** Bordes superior e inferior del párrafo (w:pBdr). */
+    val borderTop: ParagraphBorder? = null,
+    val borderBottom: ParagraphBorder? = null,
+)
+
+/** Borde de párrafo y su separación del texto ([space], en puntos). */
+class ParagraphBorder(val border: Border, val space: Float)
+
+enum class Underline { NONE, SINGLE, DOUBLE, THICK, DOTTED, DASHED, WAVY, WORDS }
+enum class VerticalPosition { BASELINE, SUPERSCRIPT, SUBSCRIPT }
+
+data class RunProps(
+    /** Nombre de la fuente tal como lo pide el documento (p. ej. "Calibri"). */
+    val fontName: String = "Calibri",
+    val sizePt: Float = 11f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Underline = Underline.NONE,
+    val underlineColor: Long? = null,
+    val strike: Boolean = false,
+    val doubleStrike: Boolean = false,
+    /** Color ARGB del texto; null = automático (negro sobre fondo claro). */
+    val color: Long? = null,
+    val highlight: Long? = null,
+    val shading: Long? = null,
+    val verticalPosition: VerticalPosition = VerticalPosition.BASELINE,
+    val caps: Boolean = false,
+    val smallCaps: Boolean = false,
+    val hidden: Boolean = false,
+    /** Espaciado entre caracteres (w:spacing), en puntos. */
+    val charSpacing: Float = 0f,
+    /** Texto elevado o bajado (w:position), en puntos; positivo = hacia arriba. */
+    val raise: Float = 0f,
+)
