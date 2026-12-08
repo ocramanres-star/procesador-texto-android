@@ -1,0 +1,962 @@
+package com.procesadortexto.shared.editing
+
+import com.procesadortexto.shared.docx.DocxDocument
+import com.procesadortexto.shared.docx.xml.XmlElement
+import com.procesadortexto.shared.docx.xml.XmlNode
+import com.procesadortexto.shared.editing.OoxmlEdit.child
+import com.procesadortexto.shared.editing.OoxmlEdit.ns
+import com.procesadortexto.shared.fonts.FontCatalog
+import com.procesadortexto.shared.layout.LayoutEngine
+import com.procesadortexto.shared.layout.PageLayout
+import com.procesadortexto.shared.model.Alignment
+import com.procesadortexto.shared.model.Block
+import com.procesadortexto.shared.model.DocumentModel
+import com.procesadortexto.shared.model.DocxModelReader
+import com.procesadortexto.shared.model.Paragraph
+import com.procesadortexto.shared.model.ParagraphSource
+import com.procesadortexto.shared.model.PieceKind
+import com.procesadortexto.shared.model.RunProps
+import com.procesadortexto.shared.model.Table
+import com.procesadortexto.shared.model.TextPiece
+import com.procesadortexto.shared.model.Underline
+import com.procesadortexto.shared.model.VerticalPosition
+
+/**
+ * Editor de un .docx (Fase 3: RF-005, RF-006, RF-007, RF-008, RF-029).
+ *
+ * El árbol XML del documento es la única fuente de verdad: cada edición modifica solo
+ * los elementos afectados (lo demás se guarda byte a byte igual, DOCX-001) y después se
+ * vuelven a leer el modelo y la maquetación. Deshacer guarda copias de los párrafos
+ * tocados, no del documento entero.
+ */
+class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
+    private val root: XmlElement? = document.mainDocument?.root
+
+    /** El documento no se puede editar (su XML no se ha podido interpretar sin pérdidas). */
+    val readOnly: Boolean get() = root == null
+
+    var model: DocumentModel = DocxModelReader.read(document)
+        private set
+    var pages: List<PageLayout> = LayoutEngine(fonts).layout(model)
+        private set
+
+    /** Párrafos en orden de lectura (incluidos los de las tablas), por [ParagraphSource.index]. */
+    var paragraphs: List<Paragraph> = flatten(model)
+        private set
+
+    var selection: Selection = Selection(firstPosition())
+        private set
+
+    /** Hay cambios sin guardar. */
+    var modified: Boolean = false
+
+    /** Hubo alguna edición desde que se abrió (para saber qué partes pueden cambiar al guardar). */
+    var everEdited: Boolean = false
+        private set
+
+    /** Formato pendiente para lo próximo que se escriba (negrita sin selección, como Word). */
+    var pending: Map<Toggle, Boolean> = emptyMap()
+        private set
+
+    /** Aviso para el usuario de la última operación (p. ej. algo que esta fase aún no edita). */
+    var notice: String? = null
+
+    /** Número de cambio: aumenta con cada edición, deshacer o rehacer (para refrescar la vista). */
+    var revision: Int = 0
+        private set
+
+    private val undoStack = ArrayDeque<UndoRecord>()
+    private val redoStack = ArrayDeque<UndoRecord>()
+
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+    val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+    // ------------------------------------------------------------ Lectura
+
+    private fun flatten(m: DocumentModel): List<Paragraph> {
+        val out = ArrayList<Paragraph>()
+        fun visit(blocks: List<Block>) {
+            for (b in blocks) when (b) {
+                is Paragraph -> if (b.source != null) out += b
+                is Table -> b.rows.forEach { r -> r.cells.forEach { c -> visit(c.blocks) } }
+            }
+        }
+        visit(m.blocks)
+        out.sortBy { it.source!!.index }
+        return out
+    }
+
+    private fun refresh() {
+        model = DocxModelReader.read(document)
+        pages = LayoutEngine(fonts).layout(model)
+        paragraphs = flatten(model)
+        revision++
+    }
+
+    fun source(i: Int): ParagraphSource = paragraphs[i].source!!
+
+    fun paragraphLength(i: Int): Int = source(i).length
+
+    private fun firstPosition() = DocPos(0, 0)
+
+    fun lastPosition(): DocPos = if (paragraphs.isEmpty()) DocPos(0, 0) else DocPos(paragraphs.size - 1, paragraphLength(paragraphs.size - 1))
+
+    /** Ajusta una posición a los límites del documento. */
+    fun clamp(p: DocPos): DocPos {
+        if (paragraphs.isEmpty()) return DocPos(0, 0)
+        val i = p.paragraph.coerceIn(0, paragraphs.size - 1)
+        return DocPos(i, p.offset.coerceIn(0, paragraphLength(i)))
+    }
+
+    fun select(s: Selection) {
+        val n = Selection(clamp(s.anchor), clamp(s.focus))
+        if (n != selection) {
+            selection = n
+            pending = emptyMap()
+            lastTyping = false
+        }
+    }
+
+    /** Texto de la selección; los párrafos se separan con saltos de línea (portapapeles, RF-005). */
+    fun selectedText(): String {
+        val s = selection
+        if (s.isCollapsed || paragraphs.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (i in s.start.paragraph..s.end.paragraph) {
+            val text = source(i).text
+            val a = if (i == s.start.paragraph) s.start.offset else 0
+            val b = if (i == s.end.paragraph) s.end.offset else text.length
+            sb.append(text.substring(a.coerceAtMost(text.length), b.coerceIn(a, text.length)).replace("￼", ""))
+            if (i != s.end.paragraph) sb.append('\n')
+        }
+        return sb.toString()
+    }
+
+    /** Formato del carácter anterior al cursor (o del primero seleccionado), para el estado de los botones. */
+    fun currentRunProps(): RunProps? {
+        val s = selection
+        val p = paragraphs.getOrNull(s.start.paragraph) ?: return null
+        var pos = 0
+        var found: RunProps? = null
+        val target = if (s.isCollapsed) s.start.offset - 1 else s.start.offset
+        for (inline in p.inlines) {
+            val len = when (inline) {
+                is com.procesadortexto.shared.model.TextRun -> inline.text.length
+                else -> 1
+            }
+            val props = when (inline) {
+                is com.procesadortexto.shared.model.TextRun -> inline.props
+                is com.procesadortexto.shared.model.TabChar -> inline.props
+                is com.procesadortexto.shared.model.LineBreak -> inline.props
+                is com.procesadortexto.shared.model.PageBreak -> inline.props
+                is com.procesadortexto.shared.model.ColumnBreak -> inline.props
+                is com.procesadortexto.shared.model.InlineImage -> inline.props
+            }
+            if (target < pos + len) {
+                found = props
+                break
+            }
+            found = props
+            pos += len
+        }
+        return found ?: p.markProps
+    }
+
+    /** ¿Está activo el formato en la selección (o lo estará lo que se escriba)? */
+    fun isActive(t: Toggle): Boolean {
+        pending[t]?.let { return it }
+        val props = currentRunProps() ?: return false
+        return isOn(props, t)
+    }
+
+    fun currentAlignment(): Alignment = paragraphs.getOrNull(selection.focus.paragraph)?.props?.alignment ?: Alignment.LEFT
+
+    // ------------------------------------------------------------ Deshacer (RF-006)
+
+    /**
+     * Un cambio deshacible: en el elemento de [containerPath], los hijos desde [index]
+     * eran [before] y ahora son [afterCount] nodos. La ruta se guarda como índices (no como
+     * referencia) porque deshacer otros cambios puede sustituir los elementos por copias.
+     */
+    private class UndoRecord(
+        val containerPath: List<Int>,
+        val index: Int,
+        val before: List<XmlNode>,
+        var afterCount: Int,
+        val selectionBefore: Selection,
+        var selectionAfter: Selection,
+        val typing: Boolean,
+        var after: List<XmlNode> = emptyList(),
+    )
+
+    private var lastTyping = false
+
+    private fun pathOf(node: XmlElement): List<Int> {
+        val path = ArrayList<Int>()
+        var n: XmlElement = node
+        while (true) {
+            val parent = n.parent ?: break
+            path += parent.indexOf(n)
+            n = parent
+        }
+        return path.asReversed()
+    }
+
+    private fun nodeAt(path: List<Int>): XmlElement {
+        var e = root!!
+        for (i in path) e = e.children[i] as XmlElement
+        return e
+    }
+
+    /** Contenedor común y tramo de hijos que incluye todos los párrafos [paras]. */
+    private fun scope(paras: List<XmlElement>): Triple<XmlElement, Int, Int> {
+        val chains = paras.map { p ->
+            val chain = ArrayList<XmlElement>()
+            var e: XmlElement? = p
+            while (e != null) {
+                chain += e
+                e = e.parent
+            }
+            chain.asReversed()
+        }
+        // Profundidad del contenedor común: el antepasado más profundo compartido que no es un párrafo.
+        var depth = 0
+        val minLen = chains.minOf { it.size }
+        while (depth + 1 < minLen - 1 && chains.all { it[depth + 1] === chains[0][depth + 1] }) depth++
+        val container = chains[0][depth]
+        val indices = chains.map { container.indexOf(it[depth + 1]) }
+        return Triple(container, indices.min(), indices.max())
+    }
+
+    /**
+     * Ejecuta una edición sobre los párrafos [paras] y la registra para deshacer.
+     * [block] devuelve la selección final, o null si no ha cambiado nada.
+     */
+    private fun edit(paras: List<XmlElement>, typing: Boolean = false, block: () -> Selection?): Boolean {
+        if (readOnly || paras.isEmpty()) return false
+        val (container, i0, i1) = scope(paras)
+        val path = pathOf(container)
+        val last = undoStack.lastOrNull()
+        val coalesce = typing && lastTyping && last != null && last.typing && last.containerPath == path &&
+            last.index == i0 && last.afterCount == i1 - i0 + 1 && last.selectionAfter == selection
+        val before = if (coalesce) emptyList() else container.children.subList(i0, i1 + 1).map { it.deepCopy() }
+        val countBefore = container.children.size
+        val selBefore = selection
+        val result = block() ?: return false
+        val afterCount = (i1 - i0 + 1) + (container.children.size - countBefore)
+        if (coalesce) {
+            last!!.afterCount = afterCount
+            last.selectionAfter = result
+        } else {
+            undoStack.addLast(UndoRecord(path, i0, before, afterCount, selBefore, result, typing))
+            while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        }
+        redoStack.clear()
+        modified = true
+        everEdited = true
+        refresh()
+        selection = clamp(result.anchor).let { a -> Selection(a, clamp(result.focus)) }
+        lastTyping = typing
+        return true
+    }
+
+    fun undo(): Boolean {
+        val rec = undoStack.removeLastOrNull() ?: return false
+        val c = nodeAt(rec.containerPath)
+        val current = c.children.subList(rec.index, rec.index + rec.afterCount).toList()
+        rec.after = current.map { it.deepCopy() }
+        replace(c, rec.index, current, rec.before)
+        redoStack.addLast(rec)
+        afterHistory(rec.selectionBefore)
+        return true
+    }
+
+    fun redo(): Boolean {
+        val rec = redoStack.removeLastOrNull() ?: return false
+        val c = nodeAt(rec.containerPath)
+        val current = c.children.subList(rec.index, rec.index + rec.before.size).toList()
+        replace(c, rec.index, current, rec.after)
+        undoStack.addLast(rec)
+        afterHistory(rec.selectionAfter)
+        return true
+    }
+
+    private fun replace(c: XmlElement, index: Int, current: List<XmlNode>, with: List<XmlNode>) {
+        current.forEach { c.removeChild(it) }
+        with.forEachIndexed { k, n -> c.addChild(n.deepCopy(), index + k) }
+    }
+
+    private fun afterHistory(sel: Selection) {
+        modified = true
+        everEdited = true
+        lastTyping = false
+        pending = emptyMap()
+        refresh()
+        selection = Selection(clamp(sel.anchor), clamp(sel.focus))
+    }
+
+    // ------------------------------------------------------------ Escribir y borrar (RF-005)
+
+    private val view get() = DocxModelReader.editingView(document)
+
+    private fun element(i: Int): XmlElement = source(i).element
+
+    private fun selectionElements(s: Selection): List<XmlElement> = (s.start.paragraph..s.end.paragraph).map { element(it) }
+
+    /** Escribe [text] en el cursor (sustituye la selección). Admite tabulaciones y varias líneas (pegar). */
+    fun type(text: String): Boolean {
+        if (paragraphs.isEmpty() || text.isEmpty()) return false
+        val clean = text.replace("\r\n", "\n").replace('\r', '\n').replace('\u000B', '\n')
+        val s = selection
+        val isTyping = s.isCollapsed && clean.length == 1 && clean[0] != '\n'
+        // Las palabras se deshacen de una en una, como en Word.
+        if (isTyping && clean[0] == ' ' && lastTyping) lastTyping = false
+        val pendingNow = pending
+        val ok = edit(selectionElements(s), typing = isTyping) {
+            var pos = deleteSelectionRaw(s) ?: return@edit null
+            val lines = clean.split('\n')
+            for ((k, line) in lines.withIndex()) {
+                if (k > 0) pos = splitRaw(pos)
+                if (line.isNotEmpty()) pos = insertRaw(pos, line, pendingNow)
+            }
+            Selection(pos.docPos)
+        }
+        if (ok) pending = emptyMap()
+        return ok
+    }
+
+    /** Intro: parte el párrafo (RF-005). */
+    fun newParagraph(): Boolean = type("\n")
+
+    /** Ctrl+Intro: salto de página nativo (w:br w:type="page") y párrafo nuevo, como Word (RF-029). */
+    fun insertPageBreak(): Boolean {
+        if (paragraphs.isEmpty()) return false
+        val s = selection
+        return edit(selectionElements(s)) {
+            var pos = deleteSelectionRaw(s) ?: return@edit null
+            val w = ns(pos.p)
+            val br = OoxmlEdit.element("${w}br", "${w}type" to "page")
+            pos = insertNodesRaw(pos, listOf(br), 1, emptyMap())
+            pos = splitRaw(pos)
+            Selection(pos.docPos)
+        }
+    }
+
+    /** Mayús+Intro: salto de línea (w:br) sin cambiar de párrafo, como Word. */
+    fun insertLineBreak(): Boolean {
+        if (paragraphs.isEmpty()) return false
+        val s = selection
+        return edit(selectionElements(s)) {
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            Selection(insertNodesRaw(pos, listOf(XmlElement("${ns(pos.p)}br")), 1, emptyMap()).docPos)
+        }
+    }
+
+    /** Retroceso: borra la selección o el carácter anterior; al principio, une con el párrafo anterior. */
+    fun backspace(word: Boolean = false): Boolean {
+        val s = selection
+        if (!s.isCollapsed) return deleteSelection()
+        val pos = s.focus
+        if (pos.offset == 0) {
+            if (pos.paragraph == 0) return false
+            return mergeParagraphs(pos.paragraph - 1)
+        }
+        val from = if (word) wordLeft(pos).offset else previousOffset(pos.paragraph, pos.offset)
+        return deleteRange(Selection(DocPos(pos.paragraph, from), pos))
+    }
+
+    /** Suprimir: borra la selección o el carácter siguiente; al final, une con el párrafo siguiente. */
+    fun delete(word: Boolean = false): Boolean {
+        val s = selection
+        if (!s.isCollapsed) return deleteSelection()
+        val pos = s.focus
+        if (pos.offset >= paragraphLength(pos.paragraph)) {
+            if (pos.paragraph >= paragraphs.size - 1) return false
+            return mergeParagraphs(pos.paragraph)
+        }
+        val to = if (word) wordRight(pos).offset else nextOffset(pos.paragraph, pos.offset)
+        return deleteRange(Selection(pos, DocPos(pos.paragraph, to)))
+    }
+
+    fun deleteSelection(): Boolean = deleteRange(selection)
+
+    private fun deleteRange(s: Selection): Boolean {
+        if (s.isCollapsed) return false
+        return edit(selectionElements(s)) { deleteSelectionRaw(s)?.let { Selection(it.docPos) } }
+    }
+
+    /** Une el párrafo [i] con el siguiente (borra la marca de párrafo). */
+    private fun mergeParagraphs(i: Int): Boolean {
+        val a = element(i)
+        val b = element(i + 1)
+        if (!areMergeable(a, b)) {
+            notice = "Esta fase todavía no une párrafos separados por una tabla o un salto de sección."
+            return false
+        }
+        val aEmpty = paragraphLength(i) == 0
+        val len = paragraphLength(i)
+        return edit(listOf(a, b)) {
+            if (aEmpty && child(child(a, "pPr") ?: a, "sectPr") == null) {
+                // Párrafo vacío: desaparece y se queda el formato del siguiente, como en Word.
+                a.parent!!.removeChild(a)
+                Selection(DocPos(i, 0))
+            } else {
+                mergeRaw(a, b)
+                Selection(DocPos(i, len))
+            }
+        }
+    }
+
+    /** Dos párrafos seguidos en el mismo contenedor y sin salto de sección entre ellos. */
+    private fun areMergeable(a: XmlElement, b: XmlElement): Boolean {
+        if (a.parent == null || a.parent !== b.parent) return false
+        val parent = a.parent!!
+        val ia = parent.indexOf(a)
+        val ib = parent.indexOf(b)
+        if (ib <= ia) return false
+        for (k in ia + 1 until ib) {
+            val n = parent.children[k] as? XmlElement ?: continue
+            if (n.localName in setOf("tbl", "sdt", "p", "customXml", "altChunk")) return false
+        }
+        val aPPr = child(a, "pPr")
+        return aPPr == null || child(aPPr, "sectPr") == null
+    }
+
+    // ------------------------------------------------------------ Operaciones sin registro (dentro de edit)
+
+    /**
+     * Posición durante una edición: el w:p concreto (los índices del modelo dejan de valer
+     * en cuanto se parte o se une un párrafo) y el número que tendrá al acabar.
+     */
+    private class RawPos(val p: XmlElement, val offset: Int, val index: Int) {
+        val docPos: DocPos get() = DocPos(index, offset)
+    }
+
+    private fun raw(pos: DocPos) = RawPos(element(pos.paragraph), pos.offset, pos.paragraph)
+
+    /**
+     * Borra el tramo seleccionado y devuelve la posición resultante. Si cruza párrafos del
+     * mismo contenedor, los une; si cruza tablas, solo vacía el texto de cada párrafo.
+     */
+    private fun deleteSelectionRaw(s: Selection): RawPos? {
+        if (s.isCollapsed) return raw(s.start)
+        val a = s.start
+        val b = s.end
+        if (a.paragraph == b.paragraph) {
+            deleteInParagraph(element(a.paragraph), a.offset, b.offset)
+            return raw(a)
+        }
+        val elements = (a.paragraph..b.paragraph).map { element(it) }
+        val first = elements.first()
+        val lastEl = elements.last()
+        val simple = elements.all { it.parent === first.parent } &&
+            elements.zipWithNext().all { (x, y) -> areMergeable(x, y) }
+        if (simple) {
+            deleteInParagraph(lastEl, 0, b.offset)
+            deleteInParagraph(first, a.offset, paragraphLength(a.paragraph))
+            for (e in elements.subList(1, elements.size - 1)) e.parent?.removeChild(e)
+            mergeRaw(first, lastEl)
+        } else {
+            for ((k, i) in (a.paragraph..b.paragraph).withIndex()) {
+                val from = if (i == a.paragraph) a.offset else 0
+                val to = if (i == b.paragraph) b.offset else paragraphLength(i)
+                deleteInParagraph(elements[k], from, to)
+            }
+        }
+        return RawPos(first, a.offset, a.paragraph)
+    }
+
+    /** Borra [from, to) del texto de un párrafo. Lo protegido (ecuaciones, notas) se conserva. */
+    private fun deleteInParagraph(p: XmlElement, from: Int, to: Int) {
+        if (to <= from) return
+        val src = view.scan(p)
+        var skipped = false
+        for (piece in src.pieces.asReversed()) {
+            val a = maxOf(from, piece.start)
+            val b = minOf(to, piece.end)
+            if (b <= a) continue
+            val run = OoxmlEdit.runOf(piece.node)
+            when (piece.kind) {
+                PieceKind.TEXT -> {
+                    val text = OoxmlEdit.textOf(piece.node)
+                    val rest = text.removeRange(a - piece.start, b - piece.start)
+                    if (rest.isEmpty()) piece.node.parent?.removeChild(piece.node) else OoxmlEdit.setText(piece.node, rest)
+                }
+                PieceKind.ATOM -> if (a == piece.start && b == piece.end) piece.node.parent?.removeChild(piece.node)
+                PieceKind.PROTECTED -> skipped = true
+            }
+            OoxmlEdit.removeIfEmptyRun(run)
+        }
+        if (skipped) notice = "Las ecuaciones y las llamadas de nota al pie no se borran todavía: se editarán en una fase posterior."
+    }
+
+    /** Pasa el contenido de [b] al final de [a] y quita [b]; [a] conserva su formato de párrafo. */
+    private fun mergeRaw(a: XmlElement, b: XmlElement) {
+        val bPPr = child(b, "pPr")
+        for (n in b.children.toList()) if (n !== bPPr) a.addChild(n)
+        // Si el segundo cerraba una sección, la marca que queda la sigue cerrando.
+        bPPr?.let { child(it, "sectPr") }?.let { sect -> OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(a), sect, OoxmlEdit.PPR_ORDER) }
+        b.parent?.removeChild(b)
+    }
+
+    /** Inserta texto (con tabulaciones) en [pos]; devuelve la posición tras lo insertado. */
+    private fun insertRaw(pos: RawPos, text: String, format: Map<Toggle, Boolean>): RawPos {
+        val p = pos.p
+        val src = view.scan(p)
+        if (format.isEmpty() && '\t' !in text) {
+            // Lo normal al escribir: el texto entra en el w:t del carácter anterior (toma su formato, como Word).
+            val prev = src.pieces.lastOrNull { it.start < pos.offset && it.end >= pos.offset }
+            if (prev != null && prev.kind == PieceKind.TEXT) {
+                val t = OoxmlEdit.textOf(prev.node)
+                val k = pos.offset - prev.start
+                OoxmlEdit.setText(prev.node, t.substring(0, k) + text + t.substring(k))
+                return RawPos(p, pos.offset + text.length, pos.index)
+            }
+            if (prev == null) {
+                val next = src.pieces.firstOrNull { it.start == pos.offset }
+                if (next != null && next.kind == PieceKind.TEXT) {
+                    OoxmlEdit.setText(next.node, text + OoxmlEdit.textOf(next.node))
+                    return RawPos(p, pos.offset + text.length, pos.index)
+                }
+            }
+        }
+        val w = ns(p)
+        val nodes = ArrayList<XmlElement>()
+        val sb = StringBuilder()
+        for (c in text) {
+            if (c == '\t') {
+                if (sb.isNotEmpty()) nodes += OoxmlEdit.newText(w, sb.toString())
+                sb.clear()
+                nodes += XmlElement("${w}tab")
+            } else {
+                sb.append(c)
+            }
+        }
+        if (sb.isNotEmpty()) nodes += OoxmlEdit.newText(w, sb.toString())
+        return insertNodesRaw(pos, nodes, text.length, format, src)
+    }
+
+    /**
+     * Inserta un run nuevo con [nodes] en [pos], con el formato del texto anterior (o del
+     * siguiente, o de la marca de párrafo) más los cambios [format].
+     */
+    private fun insertNodesRaw(
+        pos: RawPos,
+        nodes: List<XmlElement>,
+        length: Int,
+        format: Map<Toggle, Boolean>,
+        scanned: ParagraphSource? = null,
+    ): RawPos {
+        val p = pos.p
+        val src = scanned ?: view.scan(p)
+        val w = ns(p)
+        val offset = pos.offset
+        val prev = src.pieces.lastOrNull { it.start < offset && it.end >= offset }
+        val next = src.pieces.firstOrNull { it.start >= offset && (prev == null || it.start >= prev.end) }
+        val run: XmlElement
+        when {
+            prev != null && prev.kind != PieceKind.PROTECTED -> {
+                val ref = OoxmlEdit.runOf(prev.node)!!
+                run = OoxmlEdit.newRun(w, child(ref, "rPr"))
+                if (prev.kind == PieceKind.TEXT && offset < prev.end) {
+                    OoxmlEdit.splitAtText(prev.node, offset - prev.start)
+                } else {
+                    OoxmlEdit.splitRunAfter(ref, prev.node)
+                }
+                OoxmlEdit.insertAfter(ref, run)
+            }
+            prev != null -> {
+                // Detrás de una ecuación o de una llamada de nota: formato de la marca de párrafo.
+                run = OoxmlEdit.newRun(w, OoxmlEdit.runPropsFromMark(p))
+                val anchor = OoxmlEdit.runOf(prev.node) ?: prev.node
+                OoxmlEdit.insertAfter(anchor, run)
+            }
+            next != null && next.kind != PieceKind.PROTECTED -> {
+                val ref = OoxmlEdit.runOf(next.node)!!
+                run = OoxmlEdit.newRun(w, child(ref, "rPr"))
+                val startRun = if (next.kind == PieceKind.TEXT) OoxmlEdit.splitAtText(next.node, 0) ?: ref else OoxmlEdit.splitRunBefore(ref, next.node)
+                OoxmlEdit.insertBefore(startRun, run)
+            }
+            next != null -> {
+                run = OoxmlEdit.newRun(w, OoxmlEdit.runPropsFromMark(p))
+                OoxmlEdit.insertBefore(OoxmlEdit.runOf(next.node) ?: next.node, run)
+            }
+            else -> {
+                // Párrafo vacío: el texto toma el formato de la marca de párrafo, como Word.
+                run = OoxmlEdit.newRun(w, OoxmlEdit.runPropsFromMark(p))
+                p.addChild(run)
+            }
+        }
+        for (n in nodes) run.addChild(n)
+        for ((t, on) in format) applyToggle(p, run, t, on)
+        return RawPos(p, offset + length, pos.index)
+    }
+
+    /**
+     * Parte el párrafo en [pos] (Intro): la primera mitad pasa a un w:p nuevo delante, con
+     * una copia de w:pPr sin w:sectPr; el original conserva su marca (y su salto de sección),
+     * como en Word. Devuelve el principio del segundo párrafo.
+     */
+    private fun splitRaw(pos: RawPos): RawPos {
+        val p = pos.p
+        val src = view.scan(p)
+        val offset = pos.offset
+        // Primer nodo (hijo de p) que pasa al segundo párrafo; null = ninguno.
+        var firstSecond: XmlElement? = null
+        val inside = src.pieces.firstOrNull { it.kind == PieceKind.TEXT && it.start < offset && offset < it.end }
+        val next = src.pieces.firstOrNull { it.start >= offset }
+        if (inside != null) {
+            firstSecond = OoxmlEdit.splitAtText(inside.node, offset - inside.start)
+        } else if (next != null) {
+            val run = OoxmlEdit.runOf(next.node)
+            firstSecond = if (run != null) OoxmlEdit.splitRunBefore(run, next.node) else next.node
+        }
+        var node = firstSecond
+        while (node != null && node.parent !== p) {
+            val container = node.parent ?: break
+            if (container.localName in OoxmlEdit.SPLITTABLE && container.parent != null) {
+                val copy = XmlElement(container.name, container.attributes.toList())
+                val idx = container.indexOf(node)
+                for (n in container.children.drop(idx)) copy.addChild(n)
+                OoxmlEdit.insertAfter(container, copy)
+                node = copy
+            } else {
+                node = container
+            }
+        }
+        val first = OoxmlEdit.paragraphShell(p)
+        val pPr = child(p, "pPr")
+        val stop = node?.let { p.indexOf(it) } ?: p.children.size
+        for (n in p.children.subList(0, stop).toList()) if (n !== pPr) first.addChild(n)
+        OoxmlEdit.insertBefore(p, first)
+        // Intro al final de un título: el párrafo nuevo usa el "estilo siguiente" (w:next), como Word.
+        if (offset >= src.length && src.length > 0) {
+            val v = view
+            v.nextStyleId(p)?.let { next ->
+                val current = child(child(p, "pPr") ?: p, "pStyle")
+                if (current != null && current.attribute("${ns(p)}val") != next) {
+                    if (next == v.defaultParagraphStyleId) {
+                        child(p, "pPr")?.removeChild(current)
+                    } else {
+                        current.setAttribute("${ns(p)}val", next)
+                    }
+                }
+            }
+        }
+        return RawPos(p, 0, pos.index + 1)
+    }
+
+    // ------------------------------------------------------------ Formato de carácter (RF-007)
+
+    /**
+     * Activa o desactiva un formato como Word: con selección, en todo lo seleccionado (si ya
+     * estaba en todo, lo quita); sin selección dentro de una palabra, en la palabra; si no,
+     * en lo próximo que se escriba.
+     */
+    fun toggle(t: Toggle): Boolean {
+        val s = selection
+        var range = s
+        if (s.isCollapsed) {
+            val word = wordAt(s.focus)
+            if (word == null) {
+                val on = !isActive(t)
+                val p = pending.toMutableMap()
+                p[t] = on
+                if (on && t == Toggle.SUPERSCRIPT) p.remove(Toggle.SUBSCRIPT)
+                if (on && t == Toggle.SUBSCRIPT) p.remove(Toggle.SUPERSCRIPT)
+                pending = p
+                revision++
+                return true
+            }
+            range = word
+        }
+        val on = !allOn(range, t)
+        return edit(selectionElements(range)) {
+            for (i in range.start.paragraph..range.end.paragraph) {
+                val p = element(i)
+                val a = if (i == range.start.paragraph) range.start.offset else 0
+                val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
+                for (run in isolateRuns(p, a, b)) applyToggle(p, run, t, on)
+            }
+            s
+        }
+    }
+
+    private fun isOn(props: RunProps, t: Toggle): Boolean = when (t) {
+        Toggle.BOLD -> props.bold
+        Toggle.ITALIC -> props.italic
+        Toggle.UNDERLINE -> props.underline != Underline.NONE
+        Toggle.STRIKE -> props.strike
+        Toggle.SUPERSCRIPT -> props.verticalPosition == VerticalPosition.SUPERSCRIPT
+        Toggle.SUBSCRIPT -> props.verticalPosition == VerticalPosition.SUBSCRIPT
+    }
+
+    /** ¿Todo el texto del tramo tiene ya el formato? */
+    private fun allOn(range: Selection, t: Toggle): Boolean {
+        for (i in range.start.paragraph..range.end.paragraph) {
+            val para = paragraphs[i]
+            val a = if (i == range.start.paragraph) range.start.offset else 0
+            val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
+            var pos = 0
+            for (inline in para.inlines) {
+                val (len, props) = when (inline) {
+                    is com.procesadortexto.shared.model.TextRun -> inline.text.length to inline.props
+                    is com.procesadortexto.shared.model.TabChar -> 1 to inline.props
+                    is com.procesadortexto.shared.model.InlineImage -> 1 to inline.props
+                    else -> 1 to null
+                }
+                if (props != null && pos < b && pos + len > a && inline is com.procesadortexto.shared.model.TextRun && !isOn(props, t)) return false
+                pos += len
+            }
+        }
+        return true
+    }
+
+    /** Parte los runs para que [from, to) del párrafo quede en runs enteros, y los devuelve. */
+    private fun isolateRuns(p: XmlElement, from: Int, to: Int): List<XmlElement> {
+        if (to <= from) return emptyList()
+        boundary(p, to)
+        boundary(p, from)
+        val src = view.scan(p)
+        val runs = LinkedHashSet<XmlElement>()
+        for (piece in src.pieces) {
+            if (piece.kind == PieceKind.PROTECTED) continue
+            if (piece.start >= from && piece.end <= to) OoxmlEdit.runOf(piece.node)?.let { runs += it }
+        }
+        return runs.toList()
+    }
+
+    /** Asegura que en la posición [offset] termina un run y empieza otro. */
+    private fun boundary(p: XmlElement, offset: Int) {
+        val src = view.scan(p)
+        val inside = src.pieces.firstOrNull { it.kind == PieceKind.TEXT && it.start < offset && offset < it.end }
+        if (inside != null) {
+            OoxmlEdit.splitAtText(inside.node, offset - inside.start)
+            return
+        }
+        val prev: TextPiece? = src.pieces.lastOrNull { it.end == offset }
+        val next: TextPiece? = src.pieces.firstOrNull { it.start == offset }
+        if (prev != null && next != null) {
+            val run = OoxmlEdit.runOf(prev.node)
+            if (run != null && run === OoxmlEdit.runOf(next.node)) OoxmlEdit.splitRunAfter(run, prev.node)
+        }
+    }
+
+    /**
+     * Escribe el formato en el w:rPr del run con los elementos de Word: <w:b/><w:bCs/>,
+     * <w:i/><w:iCs/>, <w:u w:val="single"/>, <w:strike/>, <w:vertAlign w:val="superscript"/>.
+     * Al quitarlo, se borra el formato directo; si el estilo lo sigue aplicando, se anula
+     * con w:val="0" (o "none"), igual que Word.
+     */
+    private fun applyToggle(p: XmlElement, run: XmlElement, t: Toggle, on: Boolean) {
+        val w = ns(run)
+        val rPr = OoxmlEdit.ensureRPr(run)
+        fun set(name: String, vararg attrs: Pair<String, String>) =
+            OoxmlEdit.setOrdered(rPr, OoxmlEdit.element("$w$name", *attrs.map { "$w${it.first}" to it.second }.toTypedArray()), OoxmlEdit.RPR_ORDER)
+        fun remove(name: String) = OoxmlEdit.removeChild(rPr, name)
+        fun inherited(): RunProps = view.styleRunProps(p, run)
+        when (t) {
+            Toggle.BOLD, Toggle.ITALIC -> {
+                val (a, b) = if (t == Toggle.BOLD) "b" to "bCs" else "i" to "iCs"
+                if (on) {
+                    set(a)
+                    set(b)
+                } else {
+                    remove(a)
+                    remove(b)
+                    if (isOn(inherited(), t)) {
+                        set(a, "val" to "0")
+                        set(b, "val" to "0")
+                    }
+                }
+            }
+            Toggle.UNDERLINE -> if (on) {
+                set("u", "val" to "single")
+            } else {
+                remove("u")
+                if (isOn(inherited(), t)) set("u", "val" to "none")
+            }
+            Toggle.STRIKE -> if (on) {
+                set("strike")
+            } else {
+                remove("strike")
+                if (isOn(inherited(), t)) set("strike", "val" to "0")
+            }
+            Toggle.SUPERSCRIPT, Toggle.SUBSCRIPT -> if (on) {
+                set("vertAlign", "val" to if (t == Toggle.SUPERSCRIPT) "superscript" else "subscript")
+            } else {
+                remove("vertAlign")
+                if (isOn(inherited(), t)) set("vertAlign", "val" to "baseline")
+            }
+        }
+        if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+    }
+
+    // ------------------------------------------------------------ Formato de párrafo (RF-008)
+
+    /** Alineación de los párrafos seleccionados con w:jc, como Word (left, center, right, both). */
+    fun align(a: ParagraphAlign): Boolean {
+        val s = selection
+        return edit(selectionElements(s)) {
+            for (i in s.start.paragraph..s.end.paragraph) {
+                val p = element(i)
+                val inherited = view.styleParagraphProps(p).alignment
+                val target = when (a) {
+                    ParagraphAlign.LEFT -> Alignment.LEFT
+                    ParagraphAlign.CENTER -> Alignment.CENTER
+                    ParagraphAlign.RIGHT -> Alignment.RIGHT
+                    ParagraphAlign.JUSTIFY -> Alignment.JUSTIFY
+                }
+                val pPr = OoxmlEdit.ensurePPr(p)
+                if (inherited == target) {
+                    OoxmlEdit.removeChild(pPr, "jc")
+                    if (pPr.childElements.isEmpty()) p.removeChild(pPr)
+                } else {
+                    OoxmlEdit.setOrdered(pPr, OoxmlEdit.element("${ns(p)}jc", "${ns(p)}val" to a.ooxml), OoxmlEdit.PPR_ORDER)
+                }
+            }
+            s
+        }
+    }
+
+    // ------------------------------------------------------------ Movimiento por texto
+
+    private fun isSurrogatePairAt(text: String, i: Int) = i > 0 && i < text.length && text[i].isLowSurrogate() && text[i - 1].isHighSurrogate()
+
+    fun previousOffset(paragraph: Int, offset: Int): Int {
+        val text = source(paragraph).text
+        var o = (offset - 1).coerceAtLeast(0)
+        if (isSurrogatePairAt(text, o)) o--
+        return o
+    }
+
+    fun nextOffset(paragraph: Int, offset: Int): Int {
+        val text = source(paragraph).text
+        var o = (offset + 1).coerceAtMost(text.length)
+        if (isSurrogatePairAt(text, o)) o++
+        return o
+    }
+
+    /** Carácter siguiente o anterior, pasando de párrafo (flechas). */
+    fun step(pos: DocPos, forward: Boolean): DocPos = if (forward) {
+        if (pos.offset < paragraphLength(pos.paragraph)) DocPos(pos.paragraph, nextOffset(pos.paragraph, pos.offset))
+        else if (pos.paragraph + 1 < paragraphs.size) DocPos(pos.paragraph + 1, 0) else pos
+    } else {
+        if (pos.offset > 0) DocPos(pos.paragraph, previousOffset(pos.paragraph, pos.offset))
+        else if (pos.paragraph > 0) DocPos(pos.paragraph - 1, paragraphLength(pos.paragraph - 1)) else pos
+    }
+
+    /** Ctrl+→: principio de la palabra siguiente (como Word, salta también los espacios). */
+    fun wordRight(pos: DocPos): DocPos {
+        val text = source(pos.paragraph).text
+        if (pos.offset >= text.length) return step(pos, true)
+        var i = pos.offset
+        val kind = charClass(text[i])
+        if (kind != CharClass.SPACE) while (i < text.length && charClass(text[i]) == kind) i++
+        while (i < text.length && charClass(text[i]) == CharClass.SPACE) i++
+        return DocPos(pos.paragraph, i)
+    }
+
+    /** Ctrl+←: principio de la palabra actual o anterior. */
+    fun wordLeft(pos: DocPos): DocPos {
+        val text = source(pos.paragraph).text
+        if (pos.offset == 0) return step(pos, false)
+        var i = pos.offset
+        while (i > 0 && charClass(text[i - 1]) == CharClass.SPACE) i--
+        if (i > 0) {
+            val kind = charClass(text[i - 1])
+            while (i > 0 && charClass(text[i - 1]) == kind) i--
+        }
+        return DocPos(pos.paragraph, i)
+    }
+
+    /** Palabra que contiene la posición (sin incluir sus bordes), o null. Para el formato sin selección. */
+    fun wordAt(pos: DocPos): Selection? {
+        val text = source(pos.paragraph).text
+        val o = pos.offset
+        if (o <= 0 || o >= text.length) return null
+        if (charClass(text[o - 1]) != CharClass.WORD || charClass(text[o]) != CharClass.WORD) return null
+        var a = o
+        while (a > 0 && charClass(text[a - 1]) == CharClass.WORD) a--
+        var b = o
+        while (b < text.length && charClass(text[b]) == CharClass.WORD) b++
+        return Selection(DocPos(pos.paragraph, a), DocPos(pos.paragraph, b))
+    }
+
+    /** Doble clic: la palabra y sus espacios finales, como Word. */
+    fun wordSelection(pos: DocPos): Selection {
+        val text = source(pos.paragraph).text
+        if (text.isEmpty()) return Selection(pos)
+        var o = pos.offset.coerceAtMost(text.length - 1)
+        if (o > 0 && o == text.length) o--
+        val kind = charClass(text[o])
+        var a = o
+        while (a > 0 && charClass(text[a - 1]) == kind) a--
+        var b = o
+        while (b < text.length && charClass(text[b]) == kind) b++
+        if (kind == CharClass.WORD) while (b < text.length && text[b] == ' ') b++
+        return Selection(DocPos(pos.paragraph, a), DocPos(pos.paragraph, b))
+    }
+
+    /** Ctrl+clic: la frase, hasta el punto y los espacios que lo siguen, como Word. */
+    fun sentenceSelection(pos: DocPos): Selection {
+        val text = source(pos.paragraph).text
+        val enders = ".!?…"
+        var a = pos.offset.coerceAtMost(text.length)
+        while (a > 0) {
+            val c = text[a - 1]
+            if (c in enders || c == '\n') {
+                var k = a
+                while (k < text.length && text[k] == ' ') k++
+                if (k <= pos.offset) break
+            }
+            a--
+        }
+        while (a < text.length && text[a] == ' ' && a < pos.offset) a++
+        var b = pos.offset
+        while (b < text.length && text[b] !in enders && text[b] != '\n') b++
+        while (b < text.length && text[b] in enders) b++
+        while (b < text.length && text[b] == ' ') b++
+        return Selection(DocPos(pos.paragraph, a), DocPos(pos.paragraph, b))
+    }
+
+    /** Triple clic: el párrafo entero, incluida su marca (como Word: la selección llega al siguiente). */
+    fun paragraphSelection(pos: DocPos): Selection {
+        val end = if (pos.paragraph + 1 < paragraphs.size) DocPos(pos.paragraph + 1, 0) else DocPos(pos.paragraph, paragraphLength(pos.paragraph))
+        return Selection(DocPos(pos.paragraph, 0), end)
+    }
+
+    fun selectAll(): Selection = Selection(DocPos(0, 0), lastPosition())
+
+    private enum class CharClass { WORD, SPACE, PUNCT }
+
+    private fun charClass(c: Char): CharClass = when {
+        c == ' ' || c == '\t' || c == ' ' || c == '\n' -> CharClass.SPACE
+        c.isLetterOrDigit() || c == '_' || c == '\'' || c == '’' || c.isSurrogate() -> CharClass.WORD
+        else -> CharClass.PUNCT
+    }
+
+    // ------------------------------------------------------------ Recuento (RF-035)
+
+    /** Palabras del documento o de la selección: secuencias sin espacios, como cuenta Word. */
+    fun wordCount(selectionOnly: Boolean): Int {
+        if (selectionOnly) return countWords(selectedText())
+        return paragraphs.sumOf { countWords(it.source!!.text) }
+    }
+
+    private fun countWords(s: String): Int {
+        var n = 0
+        var inWord = false
+        for (c in s) {
+            val word = !(c.isWhitespace() || c == ' ' || c == '￼')
+            if (word && !inWord) n++
+            inWord = word
+        }
+        return n
+    }
+
+    companion object {
+        /** Pasos de deshacer que se guardan (RF-006 pide al menos 100). */
+        const val MAX_UNDO = 300
+    }
+}

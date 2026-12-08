@@ -1,0 +1,101 @@
+package com.procesadortexto.shared.editing
+
+import com.procesadortexto.shared.layout.CaretLine
+import com.procesadortexto.shared.layout.PageLayout
+import kotlin.math.abs
+
+/** Dónde está cada posición del texto en las páginas: cursor, flechas arriba/abajo y clics (RF-005). */
+class CaretMap(val pages: List<PageLayout>) {
+    class Placed(val page: Int, val line: CaretLine)
+
+    /** Todas las líneas en orden de lectura (párrafo y posición). */
+    val lines: List<Placed> = pages.flatMapIndexed { i, p -> p.lines.map { Placed(i, it) } }
+        .sortedWith(compareBy({ it.line.paragraph }, { it.line.start }))
+
+    private val byParagraph: Map<Int, List<Int>> = lines.indices.groupBy { lines[it].line.paragraph }
+
+    /** Línea donde se dibuja el cursor en [pos] (índice en [lines]), o -1. */
+    fun indexOf(pos: DocPos): Int {
+        val candidates = byParagraph[pos.paragraph] ?: return -1
+        for (k in candidates) if (lines[k].line.contains(pos.offset)) return k
+        return candidates.last()
+    }
+
+    fun find(pos: DocPos): Placed? = indexOf(pos).takeIf { it >= 0 }?.let { lines[it] }
+
+    /** x del cursor en [pos]. */
+    fun xOf(pos: DocPos): Float? = find(pos)?.line?.xOf(pos.offset)
+
+    /** Flecha arriba o abajo conservando la x deseada. */
+    fun vertical(pos: DocPos, x: Float, down: Boolean): DocPos {
+        val k = indexOf(pos)
+        if (k < 0) return pos
+        val target = if (down) k + 1 else k - 1
+        if (target !in lines.indices) return pos
+        val l = lines[target].line
+        return DocPos(l.paragraph, l.offsetAt(x))
+    }
+
+    /** Inicio de la línea (tecla Inicio). */
+    fun lineStart(pos: DocPos): DocPos = find(pos)?.line?.let { DocPos(it.paragraph, it.start) } ?: pos
+
+    /** Final de la línea (tecla Fin): antes del espacio o del salto con que acaba si la línea sigue. */
+    fun lineEnd(pos: DocPos): DocPos {
+        val l = find(pos)?.line ?: return pos
+        return DocPos(l.paragraph, if (l.lastOfParagraph || l.end <= l.start) l.end else l.end - 1)
+    }
+
+    /** La línea entera (clic en el margen izquierdo). */
+    fun lineSelection(pos: DocPos): Selection {
+        val l = find(pos)?.line ?: return Selection(pos)
+        return Selection(DocPos(l.paragraph, l.start), DocPos(l.paragraph, l.end))
+    }
+
+    /** Posición más cercana a un punto de la página [page] (en puntos). */
+    fun hit(page: Int, x: Float, y: Float): DocPos? {
+        var best: CaretLine? = null
+        var bestScore = Float.MAX_VALUE
+        for (l in pages.getOrNull(page)?.lines ?: return null) {
+            val dy = when {
+                y < l.top -> l.top - y
+                y >= l.top + l.height -> y - (l.top + l.height) + 0.01f
+                else -> 0f
+            }
+            val dx = when {
+                x < l.left - 4f -> l.left - x
+                x > l.right + 36f -> x - l.right
+                else -> 0f
+            }
+            val score = dy * 1000f + dx
+            if (score < bestScore) {
+                bestScore = score
+                best = l
+            }
+        }
+        val l = best ?: return null
+        return DocPos(l.paragraph, l.offsetAt(x))
+    }
+
+    /** Rectángulos de la selección en la página [page]: (x, y, ancho, alto) en puntos. */
+    fun selectionRects(page: Int, s: Selection): List<FloatArray> {
+        if (s.isCollapsed) return emptyList()
+        val a = s.start
+        val b = s.end
+        val out = ArrayList<FloatArray>()
+        for (l in pages.getOrNull(page)?.lines ?: return out) {
+            if (l.paragraph < a.paragraph || l.paragraph > b.paragraph) continue
+            val from = if (l.paragraph == a.paragraph) maxOf(a.offset, l.start) else l.start
+            val includesMark = l.lastOfParagraph && (l.paragraph < b.paragraph)
+            val to = if (l.paragraph == b.paragraph) minOf(b.offset, l.end) else l.end
+            if (to < from || (to == from && !includesMark)) continue
+            if (l.paragraph == a.paragraph && a.offset > l.end) continue
+            if (l.paragraph == b.paragraph && b.offset < l.start) continue
+            val x1 = l.xOf(from)
+            var x2 = l.xOf(to)
+            // La marca de párrafo seleccionada se ve como un hueco del ancho de un espacio, como en Word.
+            if (includesMark) x2 += 4f
+            if (x2 - x1 > 0.01f) out += floatArrayOf(x1, l.top, abs(x2 - x1), l.height)
+        }
+        return out
+    }
+}

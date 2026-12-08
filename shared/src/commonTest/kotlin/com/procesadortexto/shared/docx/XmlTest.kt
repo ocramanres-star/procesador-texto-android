@@ -62,7 +62,7 @@ class XmlTest {
         (b.children.single() as XmlText).text = "x<y"
         assertEquals("<a><b>x&lt;y</b></a>", doc.toXmlString())
         b.addChild(XmlElement("c"))
-        assertEquals("<a><b>x&lt;y<c></c></b></a>", doc.toXmlString())
+        assertEquals("<a><b>x&lt;y<c/></b></a>", doc.toXmlString())
     }
 
     @Test

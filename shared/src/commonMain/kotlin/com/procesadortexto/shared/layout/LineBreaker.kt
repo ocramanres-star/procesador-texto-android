@@ -46,7 +46,17 @@ internal class Token(
     /** Se puede partir la línea justo después de esta pieza. */
     var breakAfter: Boolean = false,
     val image: InlineImage? = null,
+    /** Posición en el texto del párrafo (ParagraphSource) del primer carácter; -1 = no es texto del párrafo (número de lista). */
+    val srcStart: Int = -1,
+    /**
+     * Para texto y espacios: x acumulada (desde el inicio de la pieza) de cada frontera entre
+     * caracteres del texto original, incluidos los invisibles; tamaño = caracteres + 1.
+     */
+    val adv: FloatArray? = null,
 ) {
+    /** Cuántas posiciones del texto del párrafo ocupa la pieza. */
+    val srcLen: Int get() = adv?.let { it.size - 1 } ?: if (srcStart >= 0) 1 else 0
+
     val ascent: Float get() = if (kind == TokenKind.IMAGE) image!!.height + style.raise else style.ascent
     val descent: Float get() = if (kind == TokenKind.IMAGE) 0f else style.descent
 }
@@ -64,6 +74,15 @@ internal class LineBox(
     /** Distancia desde la parte superior de la línea hasta la línea base. */
     val baseline: Float,
     val end: LineEnd,
+    /** Número del párrafo (ParagraphSource.index) y tramo de su texto que ocupa la línea (para el cursor). */
+    val paragraph: Int = -1,
+    val srcFrom: Int = 0,
+    val srcTo: Int = 0,
+    /** Alto del texto por encima y por debajo de la línea base (alto del cursor). */
+    val ascent: Float = 0f,
+    val descent: Float = 0f,
+    /** x del cursor en una línea vacía (con sangría y alineación), relativa al área de texto. */
+    val emptyX: Float = 0f,
 )
 
 /**
@@ -106,39 +125,52 @@ internal class LineBreaker(
                 ListSuffix.NOTHING -> {}
             }
         }
+        // Posición en el texto del párrafo: la misma cuenta que ParagraphSource (cada pieza no textual vale 1).
+        var pos = 0
         for (inline in p.inlines) {
             when (inline) {
-                is TextRun -> addText(inline.text, inline.props, out)
+                is TextRun -> {
+                    addText(inline.text, inline.props, out, pos)
+                    pos += inline.text.length
+                }
                 is TabChar -> {
                     out.lastOrNull()?.breakAfter = true
-                    out += Token(TokenKind.TAB, "", styleFor(inline.props), 0f, breakAfter = true)
+                    out += Token(TokenKind.TAB, "", styleFor(inline.props), 0f, breakAfter = true, srcStart = pos++)
                 }
-                is LineBreak -> out += Token(TokenKind.LINE_BREAK, "", styleFor(inline.props), 0f)
+                is LineBreak -> out += Token(TokenKind.LINE_BREAK, "", styleFor(inline.props), 0f, srcStart = pos++)
                 // [SUP-L2] Mientras no haya columnas (RF-030), el salto de columna actúa como salto de página.
-                is PageBreak -> out += Token(TokenKind.PAGE_BREAK, "", styleFor(inline.props), 0f)
-                is ColumnBreak -> out += Token(TokenKind.PAGE_BREAK, "", styleFor(inline.props), 0f)
+                is PageBreak -> out += Token(TokenKind.PAGE_BREAK, "", styleFor(inline.props), 0f, srcStart = pos++)
+                is ColumnBreak -> out += Token(TokenKind.PAGE_BREAK, "", styleFor(inline.props), 0f, srcStart = pos++)
                 is InlineImage -> {
                     out.lastOrNull()?.breakAfter = true
-                    out += Token(TokenKind.IMAGE, "", styleFor(inline.props), inline.width, breakAfter = true, image = inline)
+                    out += Token(TokenKind.IMAGE, "", styleFor(inline.props), inline.width, breakAfter = true, image = inline, srcStart = pos++)
                 }
             }
         }
         return out
     }
 
-    private fun addText(text: String, props: RunProps, out: MutableList<Token>) {
+    /** [srcBase] = posición del texto en el párrafo, o -1 si no forma parte de él (número de lista). */
+    private fun addText(text: String, props: RunProps, out: MutableList<Token>, srcBase: Int = -1) {
         val baseFace = faceFor(props)
         val baseStyle = styleFor(props, baseFace)
         val sb = StringBuilder()
         var width = 0f
         var style: TextStyle? = null
         var kind = TokenKind.TEXT
+        var tokenStart = 0
+        val adv = ArrayList<Float>()
 
         fun flush(breakAfter: Boolean) {
             val s = style ?: return
             if (sb.isEmpty()) return
-            out += Token(kind, sb.toString(), s, width, breakAfter || kind == TokenKind.SPACE)
+            out += Token(
+                kind, sb.toString(), s, width, breakAfter || kind == TokenKind.SPACE,
+                srcStart = if (srcBase < 0) -1 else srcBase + tokenStart,
+                adv = if (srcBase < 0) null else adv.toFloatArray(),
+            )
             sb.clear()
+            adv.clear()
             width = 0f
         }
 
@@ -146,11 +178,17 @@ internal class LineBreaker(
         while (i < text.length) {
             val cp = codePointAt(text, i)
             val len = if (cp > 0xFFFF) 2 else 1
+            val at = i
             i += len
-            if (cp == 0xAD) continue // guion opcional: invisible si no se parte ahí
-            if (cp == 0x200B) { // espacio de anchura cero: solo marca un posible corte
-                out.lastOrNull()?.breakAfter = true
-                flush(true)
+            if (cp == 0xAD || cp == 0x200B) {
+                // Guion opcional (invisible si no se parte ahí) y espacio de anchura cero (solo
+                // marca un posible corte): no se dibujan, pero ocupan una posición del cursor.
+                val zwsp = cp == 0x200B
+                if (zwsp) out.lastOrNull()?.breakAfter = true
+                flush(zwsp)
+                if (srcBase >= 0) {
+                    out += Token(TokenKind.TEXT, "", style ?: baseStyle, 0f, zwsp, srcStart = srcBase + at, adv = FloatArray(len + 1))
+                }
                 continue
             }
             var shown = cp
@@ -172,10 +210,19 @@ internal class LineBreaker(
             if (style != null && (k != kind || s != style)) flush(false)
             style = s
             kind = k
-            sb.append(codePointToString(shown))
+            if (sb.isEmpty()) {
+                tokenStart = at
+                adv.add(0f)
+            }
+            val shownText = codePointToString(shown)
+            // Si cambiar a mayúsculas alterase la longitud, se deja el carácter original para no descuadrar el cursor.
+            sb.append(if (shownText.length == len) shownText else codePointToString(cp))
             // El espacio duro mide lo mismo que el espacio normal si la fuente no lo trae.
             val measured = if (cp == 0xA0 && !s.face.font.hasGlyph(0xA0)) 0x20 else shown
+            val before = width
             width += s.face.font.advancePt(measured, s.size) + props.charSpacing
+            if (len == 2) adv.add(before)
+            adv.add(width)
             // Se puede partir después de un guion (Word lo hace con "-", "‐", "–" y "—").
             if (k == TokenKind.TEXT && (cp == 0x2D || cp == 0x2010 || cp == 0x2013 || cp == 0x2014)) flush(true)
         }
@@ -196,6 +243,8 @@ internal class LineBreaker(
         val right = areaWidth - props.indentRight
 
         var first = true
+        // Posición del texto del párrafo donde empieza la línea en curso.
+        var srcCursor = 0
         var lineStart = props.indentLeft + props.indentFirstLine
         var x = lineStart
         var placed = ArrayList<Placed>()
@@ -204,7 +253,12 @@ internal class LineBreaker(
         var lineRight = right
 
         fun finish(end: LineEnd) {
-            lines += buildLine(p, placed, end, lineStart, right, markStyle, isLast = end == LineEnd.PARAGRAPH_END)
+            val withSrc = placed.filter { it.token.srcStart >= 0 }
+            val from = withSrc.firstOrNull()?.token?.srcStart ?: srcCursor
+            var to = withSrc.lastOrNull()?.token?.let { it.srcStart + it.srcLen } ?: from
+            if (end == LineEnd.PARAGRAPH_END) to = maxOf(to, p.source?.length ?: to)
+            srcCursor = to
+            lines += buildLine(p, placed, end, lineStart, right, markStyle, isLast = end == LineEnd.PARAGRAPH_END, srcFrom = from, srcTo = to)
             first = false
             lineStart = props.indentLeft
             x = lineStart
@@ -292,6 +346,7 @@ internal class LineBreaker(
 
     /** Parte una pieza para que su primera parte quepa en [room]. */
     private fun split(t: Token, room: Float, mustTakeOne: Boolean): Pair<Token?, Token?> {
+        if (t.kind == TokenKind.TEXT && t.text.isEmpty()) return t to null
         if (t.kind != TokenKind.TEXT) return (if (mustTakeOne) t else null) to (if (mustTakeOne) null else t)
         var w = 0f
         var cut = 0
@@ -307,8 +362,17 @@ internal class LineBreaker(
         }
         if (cut == 0) return null to t
         if (cut >= t.text.length) return t to null
-        val head = Token(TokenKind.TEXT, t.text.substring(0, cut), t.style, w, breakAfter = true)
-        val tail = Token(TokenKind.TEXT, t.text.substring(cut), t.style, t.width - w, t.breakAfter)
+        // En las piezas de texto, cada carácter dibujado es un carácter del original (ver addText).
+        val adv = t.adv
+        val head = Token(
+            TokenKind.TEXT, t.text.substring(0, cut), t.style, w, breakAfter = true,
+            srcStart = t.srcStart, adv = adv?.copyOfRange(0, cut + 1),
+        )
+        val tail = Token(
+            TokenKind.TEXT, t.text.substring(cut), t.style, t.width - w, t.breakAfter,
+            srcStart = if (t.srcStart < 0) -1 else t.srcStart + cut,
+            adv = adv?.let { a -> FloatArray(a.size - cut) { a[cut + it] - a[cut] } },
+        )
         return head to tail
     }
 
@@ -369,6 +433,8 @@ internal class LineBreaker(
         right: Float,
         markStyle: TextStyle,
         isLast: Boolean,
+        srcFrom: Int,
+        srcTo: Int,
     ): LineBox {
         val props = p.props
         var ascent = 0f
@@ -399,6 +465,11 @@ internal class LineBreaker(
         val contentEnd = if (lastContent >= 0) placed[lastContent].let { it.x + it.width } else lineStart
         val free = right - contentEnd
         val alignment = props.alignment
+        val emptyX = lineStart + when (alignment) {
+            Alignment.CENTER -> free / 2
+            Alignment.RIGHT -> free
+            else -> 0f
+        }
         val justify = (alignment == Alignment.JUSTIFY && end != LineEnd.PARAGRAPH_END && end != LineEnd.PAGE_BREAK) ||
             alignment == Alignment.DISTRIBUTE
         if (free > EPS || alignment == Alignment.CENTER || alignment == Alignment.RIGHT) {
@@ -428,7 +499,7 @@ internal class LineBreaker(
                 }
             }
         }
-        return LineBox(placed, height, baseline, end)
+        return LineBox(placed, height, baseline, end, p.source?.index ?: -1, srcFrom, srcTo, ascent, descent, emptyX)
     }
 
     private companion object {

@@ -55,6 +55,8 @@ class Paragraph(
     val listLabel: ListLabel? = null,
     /** Si el párrafo cierra una sección, su configuración (w:pPr/w:sectPr). */
     val sectionEnd: SectionSetup? = null,
+    /** De qué w:p sale y qué texto tiene, para editarlo (Fase 3). */
+    val source: ParagraphSource? = null,
 ) : Block
 
 class Table(

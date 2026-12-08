@@ -33,6 +33,19 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     private var anchoredDrawings = 0
     private var vmlObjects = 0
     private var equations = 0
+    private var paragraphCounter = 0
+
+    /** Texto visible del párrafo que se está leyendo y de qué elementos sale (para editar). */
+    private class SourceBuilder {
+        val pieces = ArrayList<TextPiece>()
+        val text = StringBuilder()
+
+        fun add(s: String, node: XmlElement, kind: PieceKind) {
+            if (s.isEmpty()) return
+            pieces += TextPiece(text.length, s.length, node, kind)
+            text.append(s)
+        }
+    }
 
     init {
         val theme = partByRelType("/theme")?.let { readTheme(it) } ?: ThemeFonts()
@@ -150,10 +163,12 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
 
         val inlines = ArrayList<Inline>()
         val fieldState = FieldState()
-        collectInlines(p, paragraphRun, inlines, fieldState)
+        val src = SourceBuilder()
+        collectInlines(p, paragraphRun, inlines, fieldState, src)
 
         val sectionEnd = pPr?.child("sectPr")?.let { section(it) }
-        return Paragraph(props, inlines, markProps, label, sectionEnd)
+        val source = ParagraphSource(p, paragraphCounter++, src.pieces, src.text.toString())
+        return Paragraph(props, inlines, markProps, label, sectionEnd, source)
     }
 
     /** Estado de los campos complejos (w:fldChar): se muestra el resultado, no la instrucción. */
@@ -163,81 +178,104 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val inInstruction: Boolean get() = stack.any { it }
     }
 
-    private fun collectInlines(container: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState) {
+    private fun collectInlines(container: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState, src: SourceBuilder) {
         for (e in container.childElements) {
             when (e.localName) {
-                "r" -> run(e, paragraphRun, out, fields)
+                "r" -> run(e, paragraphRun, out, fields, src)
                 "hyperlink", "smartTag", "customXml", "fldSimple", "ins", "moveTo", "dir", "bdo" ->
-                    collectInlines(e, paragraphRun, out, fields)
-                "sdt" -> e.child("sdtContent")?.let { collectInlines(it, paragraphRun, out, fields) }
-                "AlternateContent" -> (e.child("Choice") ?: e.child("Fallback"))?.let { collectInlines(it, paragraphRun, out, fields) }
-                "oMath", "oMathPara" -> equation(e, paragraphRun, out)
+                    collectInlines(e, paragraphRun, out, fields, src)
+                "sdt" -> e.child("sdtContent")?.let { collectInlines(it, paragraphRun, out, fields, src) }
+                "AlternateContent" -> (e.child("Choice") ?: e.child("Fallback"))?.let { collectInlines(it, paragraphRun, out, fields, src) }
+                "oMath", "oMathPara" -> equation(e, paragraphRun, out, src)
                 // del, moveFrom: texto borrado con control de cambios; se muestra el resultado final (DOCX-010).
             }
         }
     }
 
-    private fun equation(e: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>) {
+    private fun equation(e: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, src: SourceBuilder) {
         equations++
         // [SUP-F6] Provisional hasta el editor de ecuaciones (RF-019): texto de la ecuación en cursiva.
         val text = e.descendantsAndSelf().filter { it.localName == "t" }.joinToString("") { it.textContent }
-        if (text.isNotEmpty()) out += TextRun(text, paragraphRun.copy(fontName = "Cambria", italic = true))
+        if (text.isNotEmpty()) {
+            out += TextRun(text, paragraphRun.copy(fontName = "Cambria", italic = true))
+            src.add(text, e, PieceKind.PROTECTED)
+        }
     }
 
-    private fun run(r: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState) {
+    /** Formato efectivo de un w:r dentro de un párrafo con el formato heredado [paragraphRun]. */
+    private fun runProps(r: XmlElement, paragraphRun: RunProps): RunProps {
         val rPr = r.child("rPr")
         var props = paragraphRun
         rPr?.child("rStyle")?.value?.let { id -> for (s in styles.chain(id)) props = styles.applyRunProps(props, s.rPr) }
-        props = styles.applyRunProps(props, rPr)
+        return styles.applyRunProps(props, rPr)
+    }
+
+    private fun run(r: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState, src: SourceBuilder) {
+        val props = runProps(r, paragraphRun)
         if (props.hidden) return
 
-        fun text(s: String) {
+        fun text(s: String, node: XmlElement, kind: PieceKind) {
             if (fields.inInstruction || s.isEmpty()) return
             val last = out.lastOrNull()
             if (last is TextRun && last.props == props) out[out.size - 1] = TextRun(last.text + s, props) else out += TextRun(s, props)
+            src.add(s, node, kind)
         }
 
         for (c in r.childElements) {
             when (c.localName) {
-                "t" -> text(c.textContent)
-                "tab", "ptab" -> if (!fields.inInstruction) out += TabChar(props)
-                "br" -> if (!fields.inInstruction) out += when (c.attr("type")) {
-                    "page" -> PageBreak(props)
-                    "column" -> ColumnBreak(props)
-                    else -> LineBreak(props)
+                "t" -> text(c.textContent, c, PieceKind.TEXT)
+                "tab", "ptab" -> if (!fields.inInstruction) {
+                    out += TabChar(props)
+                    src.add("\t", c, PieceKind.ATOM)
                 }
-                "cr" -> if (!fields.inInstruction) out += LineBreak(props)
-                "noBreakHyphen" -> text("‑")
+                "br" -> if (!fields.inInstruction) {
+                    out += when (c.attr("type")) {
+                        "page" -> PageBreak(props)
+                        "column" -> ColumnBreak(props)
+                        else -> LineBreak(props)
+                    }
+                    src.add("\n", c, PieceKind.ATOM)
+                }
+                "cr" -> if (!fields.inInstruction) {
+                    out += LineBreak(props)
+                    src.add("\n", c, PieceKind.ATOM)
+                }
+                "noBreakHyphen" -> text("‑", c, PieceKind.ATOM)
                 "sym" -> c.attr("char")?.toIntOrNull(16)?.let { code ->
-                    text(Numbering.bulletText(code.toChar().toString()))
+                    text(Numbering.bulletText(code.toChar().toString()), c, PieceKind.ATOM)
                 }
                 "fldChar" -> when (c.attr("fldCharType")) {
                     "begin" -> fields.stack += true
                     "separate" -> if (fields.stack.isNotEmpty()) fields.stack[fields.stack.size - 1] = false
                     "end" -> fields.stack.removeLastOrNull()
                 }
-                "footnoteReference" -> if (c.attr("customMarkFollows") == null) text((++footnoteCounter).toString())
-                "endnoteReference" -> if (c.attr("customMarkFollows") == null) text(Numbering.format(++endnoteCounter, "lowerRoman"))
-                "drawing" -> drawing(c, props, out)
+                "footnoteReference" -> if (c.attr("customMarkFollows") == null) text((++footnoteCounter).toString(), c, PieceKind.PROTECTED)
+                "endnoteReference" -> if (c.attr("customMarkFollows") == null) text(Numbering.format(++endnoteCounter, "lowerRoman"), c, PieceKind.PROTECTED)
+                "drawing" -> if (drawing(c, props, out)) src.add("\uFFFC", c, PieceKind.ATOM)
                 "pict", "object" -> vmlObjects++
                 "AlternateContent" -> {
                     val choice = c.child("Choice")
                     val drawing = choice?.child("drawing")
-                    if (drawing != null) drawing(drawing, props, out) else if (c.child("Fallback")?.child("pict") != null) vmlObjects++
+                    if (drawing != null) {
+                        if (drawing(drawing, props, out)) src.add("\uFFFC", c, PieceKind.ATOM)
+                    } else if (c.child("Fallback")?.child("pict") != null) {
+                        vmlObjects++
+                    }
                 }
             }
         }
     }
 
-    private fun drawing(d: XmlElement, props: RunProps, out: MutableList<Inline>) {
+    /** Devuelve true si ha añadido una imagen en línea. */
+    private fun drawing(d: XmlElement, props: RunProps, out: MutableList<Inline>): Boolean {
         val inline = d.child("inline")
         if (inline == null) {
             if (d.child("anchor") != null) anchoredDrawings++
-            return
+            return false
         }
         val extent = inline.child("extent")
-        val width = Ooxml.emu(extent?.attr("cx")) ?: return
-        val height = Ooxml.emu(extent?.attr("cy")) ?: return
+        val width = Ooxml.emu(extent?.attr("cx")) ?: return false
+        val height = Ooxml.emu(extent?.attr("cy")) ?: return false
         val description = inline.child("docPr")?.attr("descr") ?: ""
         val blip = inline.descendantsAndSelf().firstOrNull { it.localName == "blip" }
         val embed = blip?.attr("embed")
@@ -247,6 +285,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             }
         }
         out += InlineImage(width, height, data, props, description)
+        return true
     }
 
     // ---------------------------------------------------------------- Secciones
@@ -374,8 +413,57 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         )
     }
 
+    // ---------------------------------------------------------------- Edición (Fase 3)
+
+    /** Formato heredado por el texto de un párrafo: valores por omisión + estilo de párrafo. */
+    private fun paragraphRunProps(p: XmlElement): RunProps {
+        val styleId = p.child("pPr")?.child("pStyle")?.value ?: styles.defaultParagraphStyleId
+        var props = styles.baseRunProps()
+        for (s in styles.chain(styleId)) props = styles.applyRunProps(props, s.rPr)
+        return props
+    }
+
+    /** Herramientas que necesita el editor para consultar estilos sin volver a leer todo. */
+    inner class EditingView {
+        /** Texto visible y trozos de un w:p, igual que al dibujarlo. */
+        fun scan(p: XmlElement): ParagraphSource {
+            val src = SourceBuilder()
+            collectInlines(p, paragraphRunProps(p), ArrayList(), FieldState(), src)
+            return ParagraphSource(p, -1, src.pieces, src.text.toString())
+        }
+
+        /** Formato efectivo de un w:r del párrafo [p] (estilos + formato directo). */
+        fun runProps(p: XmlElement, r: XmlElement): RunProps = this@DocxModelReader.runProps(r, paragraphRunProps(p))
+
+        /** Formato que tendría [r] sin su formato directo (solo estilos): para saber si "quitar" basta. */
+        fun styleRunProps(p: XmlElement, r: XmlElement): RunProps {
+            var props = paragraphRunProps(p)
+            r.child("rPr")?.child("rStyle")?.value?.let { id -> for (s in styles.chain(id)) props = styles.applyRunProps(props, s.rPr) }
+            return props
+        }
+
+        /** Propiedades de párrafo que vienen del estilo (sin formato directo). */
+        fun styleParagraphProps(p: XmlElement): ParagraphProps {
+            val styleId = p.child("pPr")?.child("pStyle")?.value ?: styles.defaultParagraphStyleId
+            var props = styles.baseParagraphProps()
+            for (s in styles.chain(styleId)) props = styles.applyParagraphProps(props, s.pPr)
+            return props
+        }
+
+        /** Estilo del párrafo siguiente al pulsar Intro al final (w:next), como en Word. */
+        fun nextStyleId(p: XmlElement): String? {
+            val styleId = p.child("pPr")?.child("pStyle")?.value ?: return null
+            return styles.style(styleId)?.next
+        }
+
+        val defaultParagraphStyleId: String? get() = styles.defaultParagraphStyleId
+    }
+
     companion object {
         /** Lee el contenido de un documento para dibujarlo. */
         fun read(doc: DocxDocument): DocumentModel = DocxModelReader(doc).read()
+
+        /** Consultas de estilos para el editor (RF-005, RF-007). */
+        fun editingView(doc: DocxDocument): EditingView = DocxModelReader(doc).EditingView()
     }
 }

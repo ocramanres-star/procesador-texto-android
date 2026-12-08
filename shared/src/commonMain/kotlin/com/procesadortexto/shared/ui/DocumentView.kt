@@ -33,6 +33,16 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.positionChanged
+import com.procesadortexto.shared.editing.CaretMap
+import com.procesadortexto.shared.editing.Selection
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -45,6 +55,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.procesadortexto.shared.layout.CaretLine
 import com.procesadortexto.shared.layout.ImageItem
 import com.procesadortexto.shared.layout.LineItem
 import com.procesadortexto.shared.layout.LineStyle
@@ -68,11 +79,39 @@ const val MAX_ZOOM = 5f
 
 /** Color de fondo alrededor de las páginas, como en Word. */
 private val DESK_COLOR = Color(0xFFE6E6E6)
+private val DESK_COLOR_DARK = Color(0xFF3A3A3A)
+
+/** Evento de ratón o dedo sobre una página, en puntos desde su esquina superior izquierda. */
+class PagePointer(
+    val page: Int,
+    val x: Float,
+    val y: Float,
+    val kind: Kind,
+    /** 1 = clic, 2 = doble clic, 3 = triple clic. */
+    val clicks: Int,
+    val shift: Boolean,
+    val ctrl: Boolean,
+    /** Separación entre páginas en puntos, para seguir una selección que pasa de página. */
+    val gapPt: Float,
+    /** Posición en la vista (para el menú contextual), en dp. */
+    val viewX: Float = 0f,
+    val viewY: Float = 0f,
+) {
+    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP }
+}
+
+/** Lo que se dibuja encima de las páginas: selección y cursor (no se imprimen, RF-014). */
+class Overlay(
+    val caretMap: CaretMap?,
+    val selection: Selection?,
+    val caretOn: Boolean,
+)
 
 /**
  * Vista de diseño de página (RF-014): las páginas una debajo de otra, siempre en blanco
  * aunque la interfaz esté en modo oscuro (RF-045). El zoom (RF-036) solo cambia la escala
- * del dibujo; la maquetación no cambia.
+ * del dibujo; la maquetación no cambia. Con ratón se coloca el cursor y se selecciona como
+ * en Word; con el dedo, un toque coloca el cursor y arrastrar desplaza (RF-005, RF-048).
  */
 @Composable
 fun DocumentView(
@@ -82,13 +121,17 @@ fun DocumentView(
     listState: LazyListState,
     modifier: Modifier = Modifier,
     onViewportWidth: (Float) -> Unit = {},
+    overlay: Overlay = Overlay(null, null, false),
+    onPointer: (PagePointer) -> Unit = {},
+    dark: Boolean = false,
 ) {
     val families = rememberDocumentFontFamilies()
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val currentZoom = rememberUpdatedState(zoom)
+    val pointer = rememberUpdatedState(onPointer)
     BoxWithConstraints(
         modifier = modifier
-            .background(DESK_COLOR)
+            .background(if (dark) DESK_COLOR_DARK else DESK_COLOR)
             // Ctrl + rueda del ratón: zoom, como en Word (RF-036).
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -114,15 +157,18 @@ fun DocumentView(
             state = listState,
             modifier = Modifier.fillMaxHeight().horizontalScroll(rememberScrollState()).width(contentWidth.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(PAGE_GAP_DP.dp),
             contentPadding = PaddingValues(vertical = 24.dp),
         ) {
-            itemsIndexed(pages) { _, page ->
-                PageCanvas(page, families, measurer, zoom)
+            itemsIndexed(pages) { index, page ->
+                PageCanvas(page, index, families, measurer, zoom, overlay) { pointer.value(it) }
             }
         }
     }
 }
+
+/** Separación vertical entre páginas, en dp. */
+const val PAGE_GAP_DP = 16f
 
 /** Ajuste "ancho de página": zoom para que la página ocupe el ancho visible. */
 fun fitWidthZoom(page: PageLayout?, viewportDp: Float): Float =
@@ -137,7 +183,15 @@ fun fitPageZoom(page: PageLayout?, viewportWidthDp: Float, viewportHeightDp: Flo
 }
 
 @Composable
-private fun PageCanvas(page: PageLayout, families: Map<String, FontFamily>, measurer: TextMeasurer, zoom: Float) {
+private fun PageCanvas(
+    page: PageLayout,
+    index: Int,
+    families: Map<String, FontFamily>,
+    measurer: TextMeasurer,
+    zoom: Float,
+    overlay: Overlay,
+    onPointer: (PagePointer) -> Unit,
+) {
     val texts = remember(page, families) {
         val map = HashMap<TextItem, TextLayoutResult>()
         for (item in page.items) {
@@ -168,7 +222,11 @@ private fun PageCanvas(page: PageLayout, families: Map<String, FontFamily>, meas
     }
     val w = page.width * zoom * PT_TO_DP
     val h = page.height * zoom * PT_TO_DP
-    Canvas(Modifier.size(w.dp, h.dp).shadow(2.dp).background(Color.White)) {
+    val currentPage = rememberUpdatedState(page)
+    val pointerModifier = Modifier
+        .pointerHoverIcon(PointerIcon.Text)
+        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, onPointer) }
+    Canvas(Modifier.size(w.dp, h.dp).shadow(2.dp).background(Color.White).then(pointerModifier)) {
         val s = size.width / page.width // píxeles por punto
         for (item in page.items) {
             when (item) {
@@ -176,6 +234,93 @@ private fun PageCanvas(page: PageLayout, families: Map<String, FontFamily>, meas
                 is LineItem -> drawLineItem(item, s)
                 is TextItem -> texts[item]?.let { drawTextItem(item, it, s) }
                 is ImageItem -> drawImageItem(item, images[item], s)
+                is CaretLine -> {}
+            }
+        }
+        drawOverlay(overlay, index, s)
+    }
+}
+
+private val SELECTION_COLOR = Color(0x553399FF)
+
+/** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
+private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, s: Float) {
+    val map = overlay.caretMap ?: return
+    val sel = overlay.selection ?: return
+    for (r in map.selectionRects(page, sel)) {
+        drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
+    }
+    if (overlay.caretOn && sel.isCollapsed) {
+        val placed = map.find(sel.focus) ?: return
+        if (placed.page != page) return
+        val l = placed.line
+        val x = l.xOf(sel.focus.offset) * s
+        val top = (l.baseline - l.ascent) * s
+        val bottom = (l.baseline + l.descent) * s
+        drawLine(Color.Black, Offset(x, top), Offset(x, bottom), maxOf(1.5f, 0.75f * s))
+    }
+}
+
+/**
+ * Ratón: pulsar coloca el cursor (doble y triple clic cuentan), arrastrar selecciona,
+ * botón derecho abre el menú contextual. Dedo: un toque sin desplazamiento coloca el cursor;
+ * arrastrar se deja a la lista para desplazar las páginas.
+ */
+private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> PageLayout, onPointer: (PagePointer) -> Unit) {
+    var lastPressTime = 0L
+    var lastPressPos = Offset.Zero
+    var clicks = 0
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull() ?: continue
+            val pt = size.width / page().width // píxeles por punto
+            fun make(kind: PagePointer.Kind, pos: Offset, n: Int) = PagePointer(
+                index, pos.x / pt, pos.y / pt, kind, n,
+                event.keyboardModifiers.isShiftPressed, event.keyboardModifiers.isCtrlPressed,
+                PAGE_GAP_DP.dp.toPx() / pt, pos.x / density, pos.y / density,
+            )
+            if (event.type != PointerEventType.Press) continue
+            if (change.type == PointerType.Mouse || change.type == PointerType.Stylus) {
+                if (event.buttons.isSecondaryPressed) {
+                    change.consume()
+                    onPointer(make(PagePointer.Kind.SECONDARY, change.position, 1))
+                    continue
+                }
+                if (!event.buttons.isPrimaryPressed) continue
+                val now = change.uptimeMillis
+                clicks = if (now - lastPressTime < 500 && (change.position - lastPressPos).getDistance() < 8f) clicks % 3 + 1 else 1
+                lastPressTime = now
+                lastPressPos = change.position
+                change.consume()
+                onPointer(make(PagePointer.Kind.PRESS, change.position, clicks))
+                // Arrastrar para seleccionar, hasta soltar el botón.
+                while (true) {
+                    val e = awaitPointerEvent()
+                    val c = e.changes.firstOrNull { it.id == change.id } ?: break
+                    if (!c.pressed) {
+                        c.consume()
+                        onPointer(make(PagePointer.Kind.RELEASE, c.position, clicks))
+                        break
+                    }
+                    if (c.positionChanged()) {
+                        c.consume()
+                        onPointer(make(PagePointer.Kind.DRAG, c.position, clicks))
+                    }
+                }
+            } else {
+                // Dedo: se espera a levantarlo; si no se ha movido, es un toque.
+                val down = change.position
+                var moved = false
+                while (true) {
+                    val e = awaitPointerEvent()
+                    val c = e.changes.firstOrNull { it.id == change.id } ?: break
+                    if ((c.position - down).getDistance() > viewConfiguration.touchSlop || c.isConsumed) moved = true
+                    if (!c.pressed) {
+                        if (!moved) onPointer(make(PagePointer.Kind.TAP, c.position, 1))
+                        break
+                    }
+                }
             }
         }
     }
