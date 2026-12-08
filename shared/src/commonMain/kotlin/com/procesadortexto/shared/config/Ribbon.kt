@@ -7,11 +7,35 @@ class RibbonGroup(val name: String, val commands: List<String>)
 class RibbonTab(val name: String, val groups: List<RibbonGroup>, val context: String? = null)
 
 /** cinta.json: pestañas, grupos y botones; los botones solo nombran comandos (RF-015, RNF-012). */
-class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>) {
+class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val version: Int = CURRENT_VERSION) {
+    /**
+     * Añade a un cinta.json de una versión anterior los botones que han aparecido después, en su
+     * grupo (si el archivo lo tiene y no los usa ya en otro sitio). Para no recibirlos, basta con
+     * poner "version" al número actual en el archivo.
+     */
+    fun withNewButtons(): RibbonConfig {
+        if (version >= CURRENT_VERSION) return this
+        val used = allCommands().toMutableSet()
+        var newTabs = tabs
+        for ((since, tabName, groupName, command, before) in NEW_BUTTONS) {
+            if (version >= since || command in used) continue
+            newTabs = newTabs.map { t ->
+                if (t.name != tabName) t else RibbonTab(t.name, t.groups.map { g ->
+                    if (g.name != groupName) g else {
+                        val i = before?.let { g.commands.indexOf(it) } ?: -1
+                        RibbonGroup(g.name, if (i >= 0) g.commands.take(i) + command + g.commands.drop(i) else g.commands + command)
+                    }
+                }, t.context)
+            }
+            used += command
+        }
+        return RibbonConfig(quickAccess, newTabs, CURRENT_VERSION)
+    }
+
     /** Añade las pestañas de contexto de [defaults] que este archivo no define (un cinta.json antiguo). */
     fun withMissingContextTabs(defaults: RibbonConfig): RibbonConfig {
         val missing = defaults.tabs.filter { d -> d.context != null && tabs.none { it.context == d.context } }
-        return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing)
+        return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing, version)
     }
 
     fun allCommands(): Set<String> = (quickAccess + tabs.flatMap { t -> t.groups.flatMap { it.commands } }).toSet()
@@ -36,8 +60,22 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>) {
                 )
             }
             if (tabs.none { it.context == null }) throw ConfigException("debe haber al menos una pestaña")
-            return RibbonConfig(quick, tabs)
+            val version = root["version"]?.let { (it as? Double)?.toInt() ?: throw ConfigException("\"version\" debe ser un número") } ?: 1
+            return RibbonConfig(quick, tabs, version)
         }
+
+        /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
+        const val CURRENT_VERSION = 2
+
+        /** Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final). */
+        private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?)
+
+        private val NEW_BUTTONS = listOf(
+            NewButton(2, "Tabla", "Bordes", "estiloBorde", "bordesTabla"),
+            NewButton(2, "Tabla", "Bordes", "grosorBorde", "bordesTabla"),
+            NewButton(2, "Tabla", "Bordes", "colorBorde", "bordesTabla"),
+            NewButton(2, "Vista", "Mostrar", "regla", null),
+        )
 
         /** Contextos de las pestañas que solo aparecen a veces. */
         val CONTEXTS = listOf("tabla")
@@ -59,6 +97,8 @@ data class UiConfig(
     val touchMode: Boolean = false,
     /** Versiones del historial que se conservan por documento (RF-032, llegará en otra fase). */
     val historyVersions: Int = 50,
+    /** Regla sobre el documento (RF-054, Vista > Mostrar > Regla). */
+    val ruler: Boolean = false,
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -69,6 +109,7 @@ data class UiConfig(
             "tema" to if (dark) "oscuro" else "claro",
             "modoTactil" to touchMode,
             "versionesHistorial" to historyVersions,
+            "regla" to ruler,
         ),
     )
 
@@ -92,6 +133,7 @@ data class UiConfig(
                 dark = tema == "oscuro",
                 touchMode = (o["modoTactil"] ?: false) as? Boolean ?: throw ConfigException("\"modoTactil\" debe ser true o false"),
                 historyVersions = num("versionesHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
+                ruler = (o["regla"] ?: false) as? Boolean ?: throw ConfigException("\"regla\" debe ser true o false"),
             )
         }
     }
