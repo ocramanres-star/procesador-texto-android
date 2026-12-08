@@ -75,6 +75,13 @@ class SeleccionTablasTest {
             .filterIsInstance<com.procesadortexto.shared.model.TextRun>().all { it.props.bold }
         assertTrue(bold(0, 1) && bold(2, 1))
         assertTrue(!bold(0, 2) && !bold(1, 0), "Las celdas de fuera de la columna no cambian")
+        // Pulsar otra vez N con la misma columna la quita (antes se volvía a poner).
+        e.select(e.columnSelection(cell(0, 1))!!)
+        assertTrue(e.toggle(Toggle.BOLD))
+        val t2 = e.table()
+        fun bold2(r: Int, c: Int) = (t2.rows[r].cells[c].blocks.first() as Paragraph).inlines
+            .filterIsInstance<com.procesadortexto.shared.model.TextRun>().all { it.props.bold }
+        assertTrue(!bold2(0, 1) && !bold2(2, 1), "Se quita la negrita de la columna")
         // Supr vacía las celdas seleccionadas y nada más.
         e.select(e.columnSelection(cell(0, 1))!!)
         assertTrue(e.deleteSelection())

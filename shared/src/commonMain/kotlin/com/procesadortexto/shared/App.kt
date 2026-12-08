@@ -231,6 +231,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
     }
     // El cursor siempre a la vista.
     LaunchedEffect(state.version) {
+        if (state.consumeKeepView()) return@LaunchedEffect
         val e = state.editor ?: return@LaunchedEffect
         val placed = state.caretMap?.find(e.selection.focus) ?: return@LaunchedEffect
         val pxPerPt = state.zoom * PT_TO_DP * density.density

@@ -877,6 +877,15 @@ class AppState(
 
     private fun tableAt(page: Int, x: Float, y: Float): Int? = tableAtPoint(boxes(page), x, y)
 
+    /**
+     * Seleccionar con el icono de la tabla o los selectores de fila y columna no mueve la vista,
+     * como en Word (el cursor queda en la última celda, que puede estar fuera de la pantalla).
+     */
+    private var keepView = false
+
+    /** true una sola vez tras una selección que no debe desplazar el documento. */
+    fun consumeKeepView(): Boolean = keepView.also { keepView = false }
+
     /** Tabla cuyo icono de selección se ve: la del ratón o, si no, la del cursor (en modo táctil no hay ratón). */
     fun handleTable(): Int? = hoverTable ?: version.let { editor?.focusTableKey() }
 
@@ -891,6 +900,7 @@ class AppState(
             is TableZone.Handle -> null
         } ?: return true
         e.select(sel)
+        keepView = true
         changed()
         return true
     }
@@ -924,6 +934,7 @@ class AppState(
                 contextMenuAt = null
                 tableDrag = zone
                 e.select(sel)
+                keepView = true
                 changed()
                 return
             }
