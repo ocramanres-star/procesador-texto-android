@@ -5,7 +5,7 @@ compose-multiplatform = "1.13.0"
 androidx-activity = "1.11.0"
 kotlinx-coroutines = "1.11.0"
 android-minSdk = "26"        # RNF-004 / SUP-8: Android 8.0
-android-compileSdk = "37"  # material3 1.13 exige compilar contra API 37
+android-compileSdk = "37"  # Compose 1.13 exige compilar contra API 37.1+ (androidApp usa 37.2)
 android-targetSdk = "36"
 
 [libraries]

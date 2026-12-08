@@ -8,7 +8,12 @@ plugins {
 
 android {
     namespace = "com.procesadortexto.app"
-    compileSdk = libs.versions.android.compileSdk.get().toInt()
+    // Compose 1.13 exige compilar contra la API 37.1 o superior; se usa 37.2.
+    compileSdk {
+        version = release(libs.versions.android.compileSdk.get().toInt()) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.procesadortexto.app"
