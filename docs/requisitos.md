@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.15): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.16): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -60,7 +60,7 @@ Hay 54 requisitos funcionales: 53 confirmados por Ocram y 1 descartado por ahora
 | RF-008 | Formato de párrafo: alineación, sangrías, interlineado, espaciado antes y después | Debe | Confirmado | Los valores coinciden con Word al 0,1 pt |
 | RF-009 | Estilos del documento definidos y editables a mano en estilos.json, con la configuración inicial de Estilos iniciales | Debe | Confirmado | Cambiar un valor en estilos.json cambia todos los párrafos con ese estilo; el estilo se guarda como estilo nativo de Word |
 | RF-010 | Listas numeradas de 9 niveles; cada nivel con sangría, interlineado y espacio entre párrafos configurables de forma independiente en estilos.json. Se pueden definir varios estilos de lista numerada, cada uno con su nombre, que aparecen en la galería de estilos; el primero es el del botón Lista numerada. Cada nivel elige su tipo de número (1, a, A, i, I) y el texto que lo rodea (p. ej. "A)" o "(i)"), y puede repetir los números de los niveles superiores para numerar en cadena (1.1, 1.1.1) | Debe | Confirmado | Cambiar la sangría del nivel 2 en el archivo solo afecta al nivel 2; la numeración coincide con Word; con un estilo de niveles 1., 1.1. y 1.1.1. los párrafos se numeran 1., 1.1., 1.1.1. y 2. igual que en Word, y un segundo estilo A), B) se aplica desde la galería a otra lista del mismo documento sin cambiar la primera |
-| RF-011 | Crear y editar tablas básicas desde una pestaña propia de la cinta | Debe | Confirmado | Ver pestaña Tabla y DOCX-005 |
+| RF-011 | Crear y editar tablas básicas desde una pestaña propia de la cinta | Debe | Confirmado | Ver pestaña Tabla, selección y movimiento en tablas, y DOCX-005 |
 | RF-012 | Insertar imágenes de tres formas: botón de la cinta, arrastrar desde otra app y pegar (Ctrl+V) | Debe | Confirmado | Las tres vías insertan la imagen como imagen nativa del .docx (DOCX-006) |
 | RF-013 | Buscar (Ctrl+F) y buscar y reemplazar (Ctrl+H) | Debe | Confirmado | Encuentra coincidencias en cuerpo, tablas, encabezados y pies |
 | RF-014 | Vista de diseño de página WYSIWYG: lo que se ve es lo que se imprime o exporta a PDF | Debe | Confirmado | Una captura de la página en pantalla y el PDF exportado coinciden; saltos de página como en Word (RNF-001) |
@@ -172,6 +172,15 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 | Bordes | Estilo, grosor y color; aplicar a toda la tabla, a la selección o quitar |
 | Tamaño | Ancho de columnas, alto de filas, distribuir uniformemente, ajustar al contenido |
 | Tabla | Alineación en la página, sangría, fila de encabezado repetida en cada página |
+
+**Selección y movimiento en tablas (RF-011):** como en Word.
+
+- Al pasar el ratón por la tabla aparece un icono en su esquina superior izquierda; al pulsarlo se selecciona toda la tabla.
+- Con el ratón a la izquierda de una fila, el puntero cambia a una flecha y al pulsar se selecciona la fila entera. Arrastrando se seleccionan varias filas.
+- Con el ratón justo encima del borde superior de una columna, el puntero cambia a una flecha hacia abajo y al pulsar se selecciona la columna entera. Arrastrando se seleccionan varias columnas.
+- Una selección que abarca varias celdas se muestra y se trata como un rectángulo de celdas completas, no como texto seguido.
+- Las flechas arriba y abajo del teclado mueven el cursor a la celda de arriba o de abajo de la misma columna al salir de la primera o la última línea de la celda. Desde la primera fila, la flecha arriba sale de la tabla hacia el párrafo anterior; desde la última, la flecha abajo sale hacia el siguiente.
+- Criterio de aceptación: con una tabla de 3 × 3, pulsar el icono de la esquina, el lado izquierdo de la fila 2 y el borde superior de la columna 3 selecciona exactamente la tabla, la fila y la columna; Combinar celdas sobre la columna seleccionada la deja en una sola celda; y desde la celda central las flechas llevan a la celda de arriba y a la de abajo.
 
 **Pestaña Imagen (RF-027):** aparece al seleccionar una imagen.
 
@@ -355,6 +364,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-08 | 0.16 | RF-011 ampliado: selección y movimiento en tablas (icono para seleccionar la tabla, selectores de fila y columna, selección rectangular de celdas, flechas arriba y abajo entre celdas) |
 | 2026-12-08 | 0.15 | RF-010 ampliado: varios estilos de lista numerada con nombre en la galería y numeración en cadena (1.1, 1.1.1) |
 | 2026-12-08 | 0.14 | Añadidos RF-053 (desplazar la cinta con la rueda y el botón central del ratón) y RF-054 (regla horizontal con marcadores de sangría como en Word) |
 | 2026-12-08 | 0.13 | Añadido RF-052 (zoom con pellizco en modo táctil, mismos límites que RF-036). RF-048 detallado: selección táctil como en Android (pulsación larga, arrastrar para ampliar, tiradores) |
