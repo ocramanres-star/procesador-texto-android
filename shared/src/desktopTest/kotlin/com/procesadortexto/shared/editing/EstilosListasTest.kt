@@ -265,7 +265,8 @@ class EstilosListasTest {
     @Test
     fun estilosJsonSeLeeYAvisaDeErrores() {
         val c = StylesConfig.DEFAULT
-        assertEquals(9, c.styles.size)
+        assertEquals(10, c.styles.size)
+        assertEquals("Esquema numerado", c.styles[9].name)
         assertEquals("Título 1", c.byWordName("heading 1")!!.name)
         assertEquals("5A5A5A", c.byWordName("Subtitle")!!.color)
         assertEquals(listOf("1.", "a.", "i."), c.numbered.take(3).map { it.pattern })
@@ -296,5 +297,73 @@ class EstilosListasTest {
         // Al volver a abrirlo, la lista sigue ahí.
         val model = DocxModelReader.read(DocxDocument.open(saved))
         assertEquals("1.", (model.blocks[0] as Paragraph).listLabel?.text)
+    }
+
+    @Test
+    fun esquemaNumeradoEnCadena() {
+        val e = blank()
+        e.type("Uno\nUno.uno\nUno.uno.uno\nDos")
+        e.range(0, 0, 3, 3)
+        assertTrue(e.applyStyle("Esquema numerado"))
+        e.at(1, 0)
+        e.tab(shift = false)
+        e.at(2, 0)
+        e.tab(shift = false)
+        e.tab(shift = false)
+        assertEquals(listOf("1.", "1.1.", "1.1.1.", "2."), e.labels())
+        assertTrue(e.isList(bullet = false))
+        val numbering = e.part("/word/numbering.xml")
+        assertTrue("<w:lvlText w:val=\"%1.%2.%3.\"/>" in numbering, numbering)
+        val styles = e.part("/word/styles.xml")
+        assertTrue("w:styleId=\"Esquemanumerado\"><w:name w:val=\"Esquema numerado\"/>" in styles, styles)
+        assertEquals("Esquema numerado", e.currentStyleWordName())
+        // Quitar la lista devuelve el párrafo a Normal.
+        e.at(3, 0)
+        e.toggleList(bullet = false)
+        assertNull(e.labels()[3])
+        assertEquals("Normal", e.currentStyleWordName())
+    }
+
+    @Test
+    fun dosEstilosDeListaNoSeMezclan() {
+        @Suppress("UNCHECKED_CAST")
+        val json = Json.parse(Defaults.ESTILOS) as MutableMap<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val lists = (json["listasNumeradas"] as List<Map<String, Any?>>)
+        @Suppress("UNCHECKED_CAST")
+        val letras = mapOf(
+            "nombre" to "Letras",
+            "niveles" to (lists[0]["niveles"] as List<Map<String, Any?>>).map { it + ("numero" to "A)") },
+        )
+        json["listasNumeradas"] = lists + letras
+        val config = StylesConfig.parse(json)
+        assertEquals(listOf("Lista numerada", "Esquema numerado", "Letras"), config.numberedLists.map { it.name })
+        assertEquals("Letras", config.styles[10].name)
+        val e = blank(config)
+        e.type("Uno\nDos\nOtro\nTres")
+        e.range(0, 0, 1, 3)
+        e.toggleList(bullet = false)
+        e.at(2, 0)
+        e.applyStyle("Letras")
+        e.at(3, 0)
+        e.toggleList(bullet = false)
+        assertEquals(listOf("1.", "2.", "A)", "3."), e.labels())
+    }
+
+    @Test
+    fun formatosDeNumero() {
+        assertEquals("decimal" to "%1.%2.", StyleDefinitions.numberFormat("1.1.", 1))
+        assertEquals("lowerLetter" to "%1.%2", StyleDefinitions.numberFormat("1.a", 1))
+        assertEquals("lowerLetter" to "%1-%2", StyleDefinitions.numberFormat("%1-%2", 1, 'a'))
+        assertFailsWith<ConfigException> {
+            StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"numero\": \"1.1.\"", "\"numero\": \"1.1.1.\"")))
+        }
+        // El formato anterior ("listaNumerada", una sola lista) sigue valiendo.
+        val viejo = Defaults.ESTILOS.substringBefore("\"listasNumeradas\"") + "\"listaNumerada\": " +
+            Defaults.ESTILOS.substringAfter("\"niveles\": ").substringBefore("]") + "],\n" +
+            Defaults.ESTILOS.substring(Defaults.ESTILOS.indexOf("\"listaVinetas\""))
+        val c = StylesConfig.parse(Json.parse(viejo))
+        assertEquals(1, c.numberedLists.size)
+        assertEquals("1.", c.numbered[0].pattern)
     }
 }

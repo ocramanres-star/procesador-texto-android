@@ -87,16 +87,17 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         val root = stylesRoot(create = true) ?: return null
         val w = prefix(root)
         val used = root.childElements.mapNotNull { attr(it, "styleId") }.toSet()
-        var id = SPANISH_IDS[spec.wordName] ?: spec.wordName.replace(" ", "")
+        // Como Word: el styleId es el nombre sin espacios ni letras que no sean ASCII.
+        var id = SPANISH_IDS[spec.wordName] ?: spec.wordName.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.ifEmpty { "Estilo" }
         if (id in used) {
             var k = 1
             while ("$id$k" in used) k++
             id = "$id$k"
         }
-        val numId = when (spec.wordName) {
-            "List Bullet" -> createList(bullet = true)
-            "List Number" -> createList(bullet = false)
-            else -> null
+        val numId = if (spec.wordName == "List Bullet") {
+            createList(bullet = true)
+        } else {
+            config.numberedListFor(spec.wordName)?.let { createList(bullet = false, levels = it.levels) }
         }
         val normalId = findStyleId("Normal")
         val normal = config.byWordName("Normal")
@@ -122,12 +123,12 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
     }
 
     /** Crea una lista nueva (w:abstractNum con los 9 niveles de estilos.json + w:num) y devuelve su numId. */
-    fun createList(bullet: Boolean): String? {
+    fun createList(bullet: Boolean, levels: List<ListLevelSpec>? = null): String? {
         val root = numberingRoot(create = true) ?: return null
         val w = prefix(root)
         val abstractId = (root.childElements.filter { it.localName == "abstractNum" }.mapNotNull { attr(it, "abstractNumId")?.toIntOrNull() }.maxOrNull() ?: -1) + 1
         val numId = (root.childElements.filter { it.localName == "num" }.mapNotNull { attr(it, "numId")?.toIntOrNull() }.maxOrNull() ?: 0) + 1
-        val abstractNum = abstractNumElement(w, abstractId, if (bullet) config.bullets else config.numbered, bullet)
+        val abstractNum = abstractNumElement(w, abstractId, levels ?: if (bullet) config.bullets else config.numbered, bullet)
         // Orden del esquema: todos los w:abstractNum antes que los w:num.
         val lastAbstract = root.childElements.lastOrNull { it.localName == "abstractNum" }
         val firstNum = root.childElements.firstOrNull { it.localName == "num" }
@@ -184,9 +185,10 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
             s.setAttribute("${w}styleId", id)
             s.addChild(el("${w}name", "${w}val" to spec.wordName))
             if (!isNormal && normalId != null) s.addChild(el("${w}basedOn", "${w}val" to normalId))
-            if (!isNormal && normalId != null && spec.wordName != "Quote" && !spec.wordName.startsWith("List")) s.addChild(el("${w}next", "${w}val" to normalId))
-            UI_PRIORITY.getValue(spec.wordName).takeIf { it > 0 }?.let { s.addChild(el("${w}uiPriority", "${w}val" to it.toString())) }
-            if (spec.wordName.startsWith("List")) s.addChild(el("${w}unhideWhenUsed"))
+            val isList = numId != null || spec.wordName.startsWith("List ")
+            if (!isNormal && normalId != null && spec.wordName != "Quote" && !isList) s.addChild(el("${w}next", "${w}val" to normalId))
+            (UI_PRIORITY[spec.wordName] ?: 99).takeIf { it > 0 }?.let { s.addChild(el("${w}uiPriority", "${w}val" to it.toString())) }
+            if (spec.wordName in UI_PRIORITY && isList) s.addChild(el("${w}unhideWhenUsed"))
             s.addChild(el("${w}qFormat"))
             val base = normal ?: StyleSpec("", "", "", 0f, alignment = "", lineSpacing = -1f, spaceBeforePt = -1f, spaceAfterPt = -1f)
 
@@ -240,17 +242,28 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
             "Quote" to 29, "List Bullet" to 99, "List Number" to 99,
         )
 
-        /** Formato de Word (w:numFmt) y w:lvlText de un "numero" de estilos.json ("1." → decimal, "%1."). */
-        fun numberFormat(pattern: String, level: Int): Pair<String, String> {
-            val k = pattern.indexOfFirst { it in StylesConfig.NUMBER_KINDS }
-            val fmt = when (pattern[k]) {
-                'a' -> "lowerLetter"
-                'A' -> "upperLetter"
-                'i' -> "lowerRoman"
-                'I' -> "upperRoman"
-                else -> "decimal"
+        private fun numFmt(kind: Char): String = when (kind) {
+            'a' -> "lowerLetter"
+            'A' -> "upperLetter"
+            'i' -> "lowerRoman"
+            'I' -> "upperRoman"
+            else -> "decimal"
+        }
+
+        /**
+         * Formato de Word (w:numFmt) y w:lvlText de un "numero" de estilos.json: "1." → decimal,
+         * "%1."; "1.1." en el nivel 2 → "%1.%2." (numeración en cadena). La forma de Word con %
+         * se copia tal cual y el tipo sale de [kind].
+         */
+        fun numberFormat(pattern: String, level: Int, kind: Char = '1'): Pair<String, String> {
+            if ('%' in pattern) return numFmt(kind) to pattern
+            val n = pattern.count { it in StylesConfig.NUMBER_KINDS }
+            var next = level + 2 - n
+            val own = pattern.last { it in StylesConfig.NUMBER_KINDS }
+            val text = buildString {
+                for (c in pattern) if (c in StylesConfig.NUMBER_KINDS) append("%${next++}") else append(c)
             }
-            return fmt to pattern.substring(0, k) + "%${level + 1}" + pattern.substring(k + 1)
+            return numFmt(own) to text
         }
 
         /** Viñetas de Word: • y ▪ son caracteres de las fuentes Symbol y Wingdings; o, de Courier New. */
@@ -277,7 +290,7 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
                     lvl.addChild(el("${w}lvlText", "${w}val" to glyph))
                 } else {
                     font = null
-                    val (fmt, text) = numberFormat(spec.pattern, k)
+                    val (fmt, text) = numberFormat(spec.pattern, k, spec.kind)
                     lvl.addChild(el("${w}numFmt", "${w}val" to fmt))
                     lvl.addChild(el("${w}lvlText", "${w}val" to text))
                 }

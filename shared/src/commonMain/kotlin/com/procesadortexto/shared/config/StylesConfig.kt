@@ -29,15 +29,29 @@ data class ListLevelSpec(
     val lineSpacing: Float,
     val spaceBeforePt: Float,
     val spaceAfterPt: Float,
+    /** Con "numero" en la forma de Word (%1.%2.), el tipo de número del nivel: 1, a, A, i o I. */
+    val kind: Char = '1',
 )
 
-/** estilos.json: los estilos del documento y los niveles de las listas (RF-009, RF-010). */
+/** Un estilo de lista numerada (RF-010): su estilo de párrafo y sus 9 niveles. */
+data class NumberedListSpec(val name: String, val wordName: String, val levels: List<ListLevelSpec>)
+
+/**
+ * estilos.json: los estilos del documento y los niveles de las listas (RF-009, RF-010).
+ * [styles] incluye un estilo de párrafo por cada lista numerada, para la galería.
+ */
 data class StylesConfig(
     val styles: List<StyleSpec>,
-    val numbered: List<ListLevelSpec>,
+    val numberedLists: List<NumberedListSpec>,
     val bullets: List<ListLevelSpec>,
 ) {
+    /** Niveles de la primera lista numerada, la del botón Lista numerada. */
+    val numbered: List<ListLevelSpec> get() = numberedLists.first().levels
+
     fun byWordName(wordName: String): StyleSpec? = styles.firstOrNull { it.wordName.equals(wordName, ignoreCase = true) }
+
+    /** Lista numerada que lleva el estilo con ese nombre de Word, o null. */
+    fun numberedListFor(wordName: String): NumberedListSpec? = numberedLists.firstOrNull { it.wordName.equals(wordName, ignoreCase = true) }
 
     companion object {
         val DEFAULT: StylesConfig by lazy { parse(Json.parse(Defaults.ESTILOS)) }
@@ -79,11 +93,33 @@ data class StylesConfig(
                 )
             }
             if (styles.none { it.wordName == "Normal" }) throw ConfigException("falta el estilo Normal (\"word\": \"Normal\")")
-            return StylesConfig(styles, levels(o, "listaNumerada", bullet = false), levels(o, "listaVinetas", bullet = true))
+            val listStyle = styles.firstOrNull { it.wordName == "List Number" } ?: styles.first { it.wordName == "Normal" }
+            val lists = if (o.containsKey("listasNumeradas")) {
+                val all = o["listasNumeradas"].asList("\"listasNumeradas\"")
+                if (all.isEmpty()) throw ConfigException("\"listasNumeradas\" necesita al menos una lista")
+                all.mapIndexed { k, item ->
+                    val e = item.asObject("\"listasNumeradas\", lista ${k + 1}")
+                    val name = e["nombre"].asText("En \"listasNumeradas\", lista ${k + 1}, \"nombre\"")
+                    // La primera es la de Word ("List Number"); las demás son estilos propios con su nombre.
+                    val word = if (k == 0) "List Number" else name
+                    NumberedListSpec(name, word, levels(e["niveles"], "listasNumeradas\", lista ${k + 1}, \"niveles", bullet = false))
+                }
+            } else {
+                listOf(NumberedListSpec(listStyle.name, "List Number", levels(o["listaNumerada"], "listaNumerada", bullet = false)))
+            }
+            val names = HashSet<String>()
+            for (l in lists) if (!names.add(l.wordName.lowercase()) || (l.wordName != "List Number" && styles.any { it.wordName.equals(l.wordName, ignoreCase = true) })) {
+                throw ConfigException("hay dos estilos que se llaman \"${l.name}\"")
+            }
+            // Cada lista numerada extra es un estilo de párrafo más, con el formato de "Lista numerada".
+            val extra = lists.drop(1).map { listStyle.copy(name = it.name, wordName = it.wordName) }
+            val at = styles.indexOfFirst { it.wordName == "List Number" }.let { if (it < 0) styles.size else it + 1 }
+            val allStyles = styles.take(at) + extra + styles.drop(at)
+            return StylesConfig(allStyles, lists, levels(o["listaVinetas"], "listaVinetas", bullet = true))
         }
 
-        private fun levels(o: Map<String, Any?>, key: String, bullet: Boolean): List<ListLevelSpec> {
-            val list = o[key].asList("\"$key\"")
+        private fun levels(value: Any?, key: String, bullet: Boolean): List<ListLevelSpec> {
+            val list = value.asList("\"$key\"")
             if (list.size != 9) throw ConfigException("\"$key\" debe tener 9 niveles, como Word")
             return list.mapIndexed { k, item ->
                 val e = item.asObject("\"$key\", nivel ${k + 1}")
@@ -92,7 +128,14 @@ data class StylesConfig(
                     e["vineta"].asText("$what, \"vineta\"").also { if (it.isEmpty()) throw ConfigException("$what, \"vineta\" está vacía") }
                 } else {
                     e["numero"].asText("$what, \"numero\"").also {
-                        if (it.none { c -> c in NUMBER_KINDS }) throw ConfigException("$what, \"numero\" debe contener 1, a, A, i o I (p. ej. \"1.\" o \"a)\")")
+                        if ('%' in it) {
+                            if (!Regex("%[1-9]").containsMatchIn(it)) throw ConfigException("$what, \"numero\" con % necesita %1, %2… como en Word")
+                            if (Regex("%([1-9])").findAll(it).any { m -> m.groupValues[1].toInt() > k + 1 }) throw ConfigException("$what, \"numero\" no puede usar niveles inferiores")
+                        } else {
+                            val n = it.count { c -> c in NUMBER_KINDS }
+                            if (n == 0) throw ConfigException("$what, \"numero\" debe contener 1, a, A, i o I (p. ej. \"1.\", \"a)\" o \"1.1.\")")
+                            if (n > k + 1) throw ConfigException("$what, \"numero\" tiene más números que niveles hay por encima")
+                        }
                     }
                 }
                 val number = number(e, "posicionNumero", what, 0f..55f)
@@ -104,11 +147,18 @@ data class StylesConfig(
                     lineSpacing = number(e, "interlineado", what, 0.06f..132f),
                     spaceBeforePt = number(e, "espacioAntes", what, 0f..1584f),
                     spaceAfterPt = number(e, "espacioDespues", what, 0f..1584f),
+                    kind = (e["formato"] ?: "1").asText("$what, \"formato\"").let {
+                        if (it.length != 1 || it[0] !in NUMBER_KINDS) throw ConfigException("$what, \"formato\" debe ser 1, a, A, i o I")
+                        it[0]
+                    },
                 )
             }
         }
 
-        /** Letras que indican el tipo de número en "numero": 1 → 1, 2, 3; a → a, b, c; i → i, ii, iii… */
+        /**
+         * Letras que indican el tipo de número en "numero": 1 → 1, 2, 3; a → a, b, c; i → i, ii, iii…
+         * Si hay varias ("1.1."), las anteriores repiten los números de los niveles de encima.
+         */
         const val NUMBER_KINDS = "1aAiI"
 
         private fun number(e: Map<String, Any?>, key: String, what: String, range: ClosedFloatingPointRange<Float>): Float {
