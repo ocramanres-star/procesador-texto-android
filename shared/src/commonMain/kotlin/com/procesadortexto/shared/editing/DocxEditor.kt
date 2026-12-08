@@ -1,5 +1,6 @@
 package com.procesadortexto.shared.editing
 
+import com.procesadortexto.shared.config.StylesConfig
 import com.procesadortexto.shared.docx.DocxDocument
 import com.procesadortexto.shared.docx.xml.XmlElement
 import com.procesadortexto.shared.docx.xml.XmlNode
@@ -65,6 +66,29 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     /** Número de cambio: aumenta con cada edición, deshacer o rehacer (para refrescar la vista). */
     var revision: Int = 0
         private set
+
+    /** estilos.json: de aquí salen los estilos y listas que el documento aún no tiene (RF-009, RF-010). */
+    var stylesConfig: StylesConfig = StylesConfig.DEFAULT
+
+    private val extraParts = LinkedHashSet<String>()
+
+    /**
+     * Partes del paquete (nombres del ZIP) que pueden cambiar al guardar: el documento principal
+     * si se ha editado, y styles.xml, numbering.xml y sus registros si se añadieron estilos o listas.
+     */
+    val touchedParts: Set<String>
+        get() = (if (everEdited) setOf(document.mainPart.name.removePrefix("/")) else emptySet()) + extraParts
+
+    private fun definitions(): StyleDefinitions = StyleDefinitions(document, stylesConfig)
+
+    private fun <T> withDefinitions(block: (StyleDefinitions) -> T): T {
+        val d = definitions()
+        try {
+            return block(d)
+        } finally {
+            extraParts += d.touchedParts
+        }
+    }
 
     private val undoStack = ArrayDeque<UndoRecord>()
     private val redoStack = ArrayDeque<UndoRecord>()
@@ -327,8 +351,18 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return ok
     }
 
-    /** Intro: parte el párrafo (RF-005). */
-    fun newParagraph(): Boolean = type("\n")
+    /**
+     * Intro: parte el párrafo (RF-005). En un elemento de lista vacío, como Word, sube un nivel
+     * o, en el primer nivel, termina la lista (RF-010).
+     */
+    fun newParagraph(): Boolean {
+        val s = selection
+        val para = paragraphs.getOrNull(s.focus.paragraph)
+        if (s.isCollapsed && para != null && para.props.listNumId != null && paragraphLength(s.focus.paragraph) == 0) {
+            return if (para.props.listLevel > 0) changeListLevel(-1) else removeList()
+        }
+        return type("\n")
+    }
 
     /** Ctrl+Intro: salto de página nativo (w:br w:type="page") y párrafo nuevo, como Word (RF-029). */
     fun insertPageBreak(): Boolean {
@@ -359,6 +393,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val s = selection
         if (!s.isCollapsed) return deleteSelection()
         val pos = s.focus
+        // Al principio de un elemento de lista, Retroceso quita el número o la viñeta (RF-010).
+        if (pos.offset == 0 && paragraphs.getOrNull(pos.paragraph)?.props?.listNumId != null) return removeList()
         if (pos.offset == 0) {
             if (pos.paragraph == 0) return false
             return mergeParagraphs(pos.paragraph - 1)
@@ -638,7 +674,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 val current = child(child(p, "pPr") ?: p, "pStyle")
                 if (current != null && current.attribute("${ns(p)}val") != next) {
                     if (next == v.defaultParagraphStyleId) {
-                        child(p, "pPr")?.removeChild(current)
+                        child(p, "pPr")?.let { pPr ->
+                            pPr.removeChild(current)
+                            if (pPr.childElements.isEmpty() && pPr.attributes.isEmpty()) p.removeChild(pPr)
+                        }
                     } else {
                         current.setAttribute("${ns(p)}val", next)
                     }
@@ -925,6 +964,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * siguiente (o anterior) posición de tabulación por omisión. Se escribe en w:ind w:left.
      */
     fun indent(increase: Boolean): Boolean {
+        // En una lista, como Word, aumentar o disminuir sangría cambia de nivel (RF-010).
+        if (selectedParagraphs().all { it.props.listNumId != null }) return changeListLevel(if (increase) 1 else -1)
         val step = model.defaultTabStop.takeIf { it > 1f } ?: 36f
         return forParagraphs { p, para ->
             val current = para.props.indentLeft
@@ -950,6 +991,141 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     /** Interlineado del párrafo del cursor si es múltiple, para marcar la opción en el menú. */
     fun currentLineSpacing(): Float? = paragraphs.getOrNull(selection.focus.paragraph)?.props
         ?.takeIf { it.lineRule == com.procesadortexto.shared.model.LineRule.AUTO }?.lineValue
+
+    // ------------------------------------------------------------ Estilos y listas (RF-009, RF-010)
+
+    private fun selectedParagraphs(): List<Paragraph> {
+        val s = selection
+        return (s.start.paragraph..s.end.paragraph).mapNotNull { paragraphs.getOrNull(it) }
+    }
+
+    /** Nombre interno de Word ("heading 1") del estilo del párrafo del cursor, para marcarlo en la galería. */
+    fun currentStyleWordName(): String? {
+        val p = paragraphs.getOrNull(selection.focus.paragraph) ?: return null
+        return definitions().wordNameOf(p.props.styleId)
+    }
+
+    /**
+     * Aplica un estilo de párrafo de la galería con w:pStyle, como Word (RF-009). Si el documento
+     * no lo tiene, se añade a styles.xml desde estilos.json; si ya lo tiene (p. ej. un .docx de
+     * Word), se usa el suyo. Los estilos de lista llevan su propia numeración (RF-010).
+     */
+    fun applyStyle(wordName: String): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val s = selection
+        val (id, styleNum, oldNums) = withDefinitions { d ->
+            val id = d.ensureStyle(wordName)
+            Triple(id, id?.let { d.numIdOfStyle(it) }, selectedParagraphs().map { d.numIdOfStyle(it.props.styleId) })
+        }
+        if (id == null) {
+            notice = "El estilo $wordName no está en estilos.json."
+            return false
+        }
+        val defaultId = view.defaultParagraphStyleId
+        val before = selectedParagraphs()
+        return edit(selectionElements(s)) {
+            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+                val p = element(i)
+                val w = ns(p)
+                val pPr = OoxmlEdit.ensurePPr(p)
+                if (id == defaultId && child(pPr, "pStyle") != null) {
+                    OoxmlEdit.removeChild(pPr, "pStyle")
+                } else if (id != defaultId) {
+                    OoxmlEdit.setOrdered(pPr, OoxmlEdit.element("${w}pStyle", "${w}val" to id), OoxmlEdit.PPR_ORDER)
+                }
+                // La lista que venía del estilo anterior o de un estilo de lista deja paso a la del estilo nuevo.
+                if (oldNums[k] != null || styleNum != null) OoxmlEdit.removeChild(pPr, "numPr")
+                // Al cambiar de viñetas a números (o al revés) se conserva el nivel, como Word.
+                val level = before[k].props.listLevel
+                if (styleNum != null && before[k].props.listNumId != null && level > 0) {
+                    OoxmlEdit.setOrdered(pPr, numPr(w, level, styleNum), OoxmlEdit.PPR_ORDER)
+                }
+                if (pPr.childElements.isEmpty() && pPr.attributes.isEmpty()) p.removeChild(pPr)
+            }
+            s
+        }
+    }
+
+    private fun numPr(w: String, ilvl: Int, numId: String): XmlElement = XmlElement("${w}numPr").apply {
+        addChild(OoxmlEdit.element("${w}ilvl", "${w}val" to ilvl.toString()))
+        addChild(OoxmlEdit.element("${w}numId", "${w}val" to numId))
+    }
+
+    /** Los párrafos seleccionados son todos de una lista de viñetas ([bullet]) o numerada. */
+    fun isList(bullet: Boolean): Boolean {
+        val sel = selectedParagraphs()
+        return sel.isNotEmpty() && sel.all { it.props.listNumId != null && it.props.listBullet == bullet }
+    }
+
+    /**
+     * Botones Viñetas y Lista numerada (RF-010): si todo lo seleccionado ya es una lista de ese
+     * tipo, la quita; si no, aplica el estilo "Lista con viñetas" o "Lista numerada".
+     */
+    fun toggleList(bullet: Boolean): Boolean =
+        if (isList(bullet)) removeList() else applyStyle(if (bullet) "List Bullet" else "List Number")
+
+    /**
+     * Quita la lista de los párrafos seleccionados: fuera el w:numPr directo y, si la lista venía
+     * de un estilo de lista, vuelven al estilo Normal; si venía de otro estilo (p. ej. títulos
+     * numerados), se anula con numId 0, como hace Word.
+     */
+    fun removeList(): Boolean {
+        val s = selection
+        val sel = selectedParagraphs()
+        if (sel.none { it.props.listNumId != null }) return false
+        val info = withDefinitions { d -> sel.map { d.numIdOfStyle(it.props.styleId) to d.wordNameOf(it.props.styleId) } }
+        return edit(selectionElements(s)) {
+            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+                if (sel[k].props.listNumId == null) continue
+                val p = element(i)
+                val w = ns(p)
+                val pPr = OoxmlEdit.ensurePPr(p)
+                OoxmlEdit.removeChild(pPr, "numPr")
+                val (styleNum, styleName) = info[k]
+                if (styleNum != null) {
+                    if (styleName == "List Bullet" || styleName == "List Number") {
+                        OoxmlEdit.removeChild(pPr, "pStyle")
+                    } else {
+                        OoxmlEdit.setOrdered(pPr, numPr(w, 0, "0"), OoxmlEdit.PPR_ORDER)
+                    }
+                }
+                if (pPr.childElements.isEmpty() && pPr.attributes.isEmpty()) p.removeChild(pPr)
+            }
+            s
+        }
+    }
+
+    /**
+     * Cambia el nivel (w:ilvl, de 1 a 9) de los elementos de lista seleccionados (RF-010), como
+     * Tab y Mayús+Tab en Word. Se escribe un w:numPr directo con la misma lista.
+     */
+    fun changeListLevel(delta: Int): Boolean {
+        val s = selection
+        val sel = selectedParagraphs()
+        val targets = sel.map { p -> p.props.listNumId?.let { (p.props.listLevel + delta).coerceIn(0, 8) } }
+        if (sel.indices.none { targets[it] != null && targets[it] != sel[it].props.listLevel }) return false
+        return edit(selectionElements(s)) {
+            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+                val level = targets[k] ?: continue
+                val p = element(i)
+                OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(p), numPr(ns(p), level, sel[k].props.listNumId!!), OoxmlEdit.PPR_ORDER)
+            }
+            s
+        }
+    }
+
+    /**
+     * Tecla Tab: al principio de un elemento de lista (o con varios párrafos de lista
+     * seleccionados) cambia de nivel, como Word; si no, escribe una tabulación.
+     */
+    fun tab(shift: Boolean): Boolean {
+        val s = selection
+        val inList = selectedParagraphs().let { it.isNotEmpty() && it.all { p -> p.props.listNumId != null } }
+        if (inList && ((s.isCollapsed && s.focus.offset == 0) || s.start.paragraph != s.end.paragraph)) {
+            return changeListLevel(if (shift) -1 else 1)
+        }
+        return if (shift) false else type("\t")
+    }
 
     // ------------------------------------------------------------ Movimiento por texto
 

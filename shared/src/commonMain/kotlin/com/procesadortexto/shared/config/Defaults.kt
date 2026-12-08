@@ -2,6 +2,58 @@ package com.procesadortexto.shared.config
 
 /** Contenido inicial de los archivos de configuración; se escriben en la carpeta si no existen. */
 internal object Defaults {
+    /**
+     * Estilos iniciales de la especificación (RF-009) y los 9 niveles de las listas (RF-010):
+     * número a 0,63 cm y texto a 1,25 cm en el nivel 1, y 1,25 cm más por cada nivel.
+     */
+    val ESTILOS = """
+{
+  // Estilos del documento (RF-009). Se usan en los documentos nuevos y cuando se aplica un
+  // estilo que el documento no tiene. "word" es el nombre interno del estilo en Word.
+  // Tamaño y espacios en puntos; "interlineado" en líneas (1.15 = 1,15); "color": "automatico" o RRGGBB.
+  // "alineacion": izquierda, centro, derecha o justificada.
+  "estilos": [
+    { "nombre": "Normal", "word": "Normal", "fuente": "Calibri", "tamano": 11, "negrita": false, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 8 },
+    { "nombre": "Título", "word": "Title", "fuente": "Calibri Light", "tamano": 28, "negrita": true, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1, "espacioAntes": 0, "espacioDespues": 12 },
+    { "nombre": "Subtítulo", "word": "Subtitle", "fuente": "Calibri", "tamano": 14, "negrita": false, "cursiva": false, "color": "5A5A5A", "alineacion": "izquierda", "interlineado": 1, "espacioAntes": 0, "espacioDespues": 10 },
+    { "nombre": "Título 1", "word": "heading 1", "fuente": "Calibri Light", "tamano": 18, "negrita": true, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1, "espacioAntes": 12, "espacioDespues": 6 },
+    { "nombre": "Título 2", "word": "heading 2", "fuente": "Calibri Light", "tamano": 14, "negrita": true, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1, "espacioAntes": 10, "espacioDespues": 4 },
+    { "nombre": "Título 3", "word": "heading 3", "fuente": "Calibri Light", "tamano": 12, "negrita": true, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1, "espacioAntes": 8, "espacioDespues": 4 },
+    { "nombre": "Cita", "word": "Quote", "fuente": "Calibri", "tamano": 11, "negrita": false, "cursiva": true, "color": "automatico", "alineacion": "izquierda", "interlineado": 1.15, "espacioAntes": 6, "espacioDespues": 6 },
+    { "nombre": "Lista con viñetas", "word": "List Bullet", "fuente": "Calibri", "tamano": 11, "negrita": false, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },
+    { "nombre": "Lista numerada", "word": "List Number", "fuente": "Calibri", "tamano": 11, "negrita": false, "cursiva": false, "color": "automatico", "alineacion": "izquierda", "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 }
+  ],
+
+  // Lista numerada (RF-010): 9 niveles, como Word. "numero": 1 = 1, 2, 3; a = a, b, c; A = A, B, C;
+  // i = i, ii, iii; I = I, II, III, con el texto que lo rodea (p. ej. "1." o "a)").
+  // Posiciones en cm desde el margen izquierdo: dónde empieza el número y dónde el texto.
+  "listaNumerada": [
+    { "numero": "1.", "posicionNumero": 0.63, "posicionTexto": 1.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 1
+    { "numero": "a.", "posicionNumero": 1.88, "posicionTexto": 2.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 2
+    { "numero": "i.", "posicionNumero": 3.13, "posicionTexto": 3.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 3
+    { "numero": "1.", "posicionNumero": 4.38, "posicionTexto": 5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 4
+    { "numero": "a.", "posicionNumero": 5.63, "posicionTexto": 6.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 5
+    { "numero": "i.", "posicionNumero": 6.88, "posicionTexto": 7.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 6
+    { "numero": "1.", "posicionNumero": 8.13, "posicionTexto": 8.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 7
+    { "numero": "a.", "posicionNumero": 9.38, "posicionTexto": 10, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 8
+    { "numero": "i.", "posicionNumero": 10.63, "posicionTexto": 11.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 }  // nivel 9
+  ],
+
+  // Lista con viñetas: mismos datos, con el carácter de la viñeta (•, o, ▪ son las de Word).
+  "listaVinetas": [
+    { "vineta": "•", "posicionNumero": 0.63, "posicionTexto": 1.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 1
+    { "vineta": "o", "posicionNumero": 1.88, "posicionTexto": 2.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 2
+    { "vineta": "▪", "posicionNumero": 3.13, "posicionTexto": 3.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 3
+    { "vineta": "•", "posicionNumero": 4.38, "posicionTexto": 5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 4
+    { "vineta": "o", "posicionNumero": 5.63, "posicionTexto": 6.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 5
+    { "vineta": "▪", "posicionNumero": 6.88, "posicionTexto": 7.5, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 6
+    { "vineta": "•", "posicionNumero": 8.13, "posicionTexto": 8.75, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 7
+    { "vineta": "o", "posicionNumero": 9.38, "posicionTexto": 10, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 },  // nivel 8
+    { "vineta": "▪", "posicionNumero": 10.63, "posicionTexto": 11.25, "interlineado": 1.15, "espacioAntes": 0, "espacioDespues": 4 }  // nivel 9
+  ]
+}
+""".trimStart()
+
     /** Atajos de la especificación (sección "Atajos de teclado") más los habituales de Word. */
     val ATAJOS = """
 {

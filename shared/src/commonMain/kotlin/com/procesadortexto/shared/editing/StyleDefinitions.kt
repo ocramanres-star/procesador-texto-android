@@ -1,0 +1,354 @@
+package com.procesadortexto.shared.editing
+
+import com.procesadortexto.shared.config.ListLevelSpec
+import com.procesadortexto.shared.config.StyleSpec
+import com.procesadortexto.shared.config.StylesConfig
+import com.procesadortexto.shared.docx.DocxDocument
+import com.procesadortexto.shared.docx.xml.XmlElement
+import kotlin.math.roundToInt
+
+/**
+ * Escribe los estilos de estilos.json y las listas como los escribe Word (RF-009, RF-010,
+ * DOCX-003, DOCX-004): w:style con su nombre interno ("heading 1") en styles.xml, y
+ * w:abstractNum + w:num en numbering.xml. Nunca cambia lo que ya hay en el documento: solo
+ * añade lo que falta, así que un .docx de Word conserva sus propios estilos.
+ */
+internal class StyleDefinitions(private val doc: DocxDocument, private val config: StylesConfig) {
+
+    private val mainName get() = doc.mainPart.name
+
+    /** Partes que se han creado o cambiado aquí (nombres del ZIP), para la comprobación al guardar. */
+    val touchedParts = LinkedHashSet<String>()
+
+    // ------------------------------------------------------------ styles.xml
+
+    private fun partFor(relSuffix: String): com.procesadortexto.shared.docx.opc.OpcPart? {
+        val rel = doc.pkg.relationships(mainName).firstOrNull { it.type.endsWith(relSuffix) && !it.isExternal } ?: return null
+        return rel.targetPartName?.let { doc.pkg.part(it) }
+    }
+
+    private fun stylesRoot(create: Boolean): XmlElement? {
+        partFor("/styles")?.let { part ->
+            val root = part.xml?.root ?: return null
+            if (create) touchedParts += part.name.removePrefix("/")
+            return root
+        }
+        if (!create) return null
+        val part = doc.pkg.addPart(
+            "/word/styles.xml", STYLES_TYPE,
+            (HEADER + "<w:styles xmlns:w=\"$W\"></w:styles>").encodeToByteArray(), mainName, "$REL/styles",
+        )
+        touchNew(part.name)
+        return part.xml?.root
+    }
+
+    private fun touchNew(name: String) {
+        touchedParts += name.removePrefix("/")
+        touchedParts += "[Content_Types].xml"
+        touchedParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(mainName).removePrefix("/")
+    }
+
+    /** styleId del estilo de párrafo con ese nombre interno de Word, o null si el documento no lo tiene. */
+    fun findStyleId(wordName: String): String? {
+        val root = stylesRoot(create = false) ?: return null
+        return root.childElements.firstOrNull { s ->
+            s.localName == "style" && attr(s, "type") == "paragraph" &&
+                s.childElements.firstOrNull { it.localName == "name" }?.let { attr(it, "val") }.equals(wordName, ignoreCase = true)
+        }?.let { attr(it, "styleId") }
+    }
+
+    private fun styleById(id: String?): XmlElement? {
+        if (id == null) return null
+        return stylesRoot(create = false)?.childElements?.firstOrNull { it.localName == "style" && attr(it, "styleId") == id }
+    }
+
+    /** Nombre interno de Word del estilo ("heading 1"), o su styleId si no tiene nombre. */
+    fun wordNameOf(styleId: String?): String? {
+        val s = styleById(styleId) ?: return styleId
+        return s.childElements.firstOrNull { it.localName == "name" }?.let { attr(it, "val") } ?: styleId
+    }
+
+    /** numId de la lista que lleva el estilo (o el estilo en que se basa), o null si no lleva lista. */
+    fun numIdOfStyle(styleId: String?): String? {
+        var s = styleById(styleId)
+        val seen = HashSet<String>()
+        while (s != null && seen.add(attr(s, "styleId") ?: "")) {
+            s.childElements.firstOrNull { it.localName == "pPr" }?.childElements?.firstOrNull { it.localName == "numPr" }
+                ?.childElements?.firstOrNull { it.localName == "numId" }?.let { return attr(it, "val") }
+            s = styleById(s.childElements.firstOrNull { it.localName == "basedOn" }?.let { attr(it, "val") })
+        }
+        return null
+    }
+
+    /** styleId del estilo; si el documento no lo tiene, lo añade desde estilos.json. Null si no se puede. */
+    fun ensureStyle(wordName: String): String? {
+        findStyleId(wordName)?.let { return it }
+        val spec = config.byWordName(wordName) ?: return null
+        val root = stylesRoot(create = true) ?: return null
+        val w = prefix(root)
+        val used = root.childElements.mapNotNull { attr(it, "styleId") }.toSet()
+        var id = SPANISH_IDS[spec.wordName] ?: spec.wordName.replace(" ", "")
+        if (id in used) {
+            var k = 1
+            while ("$id$k" in used) k++
+            id = "$id$k"
+        }
+        val numId = when (spec.wordName) {
+            "List Bullet" -> createList(bullet = true)
+            "List Number" -> createList(bullet = false)
+            else -> null
+        }
+        val normalId = findStyleId("Normal")
+        val normal = config.byWordName("Normal")
+        root.addChild(styleElement(w, id, spec, normal.takeIf { normalId != null }, normalId, numId))
+        return id
+    }
+
+    // ------------------------------------------------------------ numbering.xml
+
+    private fun numberingRoot(create: Boolean): XmlElement? {
+        partFor("/numbering")?.let { part ->
+            val root = part.xml?.root ?: return null
+            if (create) touchedParts += part.name.removePrefix("/")
+            return root
+        }
+        if (!create) return null
+        val part = doc.pkg.addPart(
+            "/word/numbering.xml", NUMBERING_TYPE,
+            (HEADER + "<w:numbering xmlns:w=\"$W\"></w:numbering>").encodeToByteArray(), mainName, "$REL/numbering",
+        )
+        touchNew(part.name)
+        return part.xml?.root
+    }
+
+    /** Crea una lista nueva (w:abstractNum con los 9 niveles de estilos.json + w:num) y devuelve su numId. */
+    fun createList(bullet: Boolean): String? {
+        val root = numberingRoot(create = true) ?: return null
+        val w = prefix(root)
+        val abstractId = (root.childElements.filter { it.localName == "abstractNum" }.mapNotNull { attr(it, "abstractNumId")?.toIntOrNull() }.maxOrNull() ?: -1) + 1
+        val numId = (root.childElements.filter { it.localName == "num" }.mapNotNull { attr(it, "numId")?.toIntOrNull() }.maxOrNull() ?: 0) + 1
+        val abstractNum = abstractNumElement(w, abstractId, if (bullet) config.bullets else config.numbered, bullet)
+        // Orden del esquema: todos los w:abstractNum antes que los w:num.
+        val lastAbstract = root.childElements.lastOrNull { it.localName == "abstractNum" }
+        val firstNum = root.childElements.firstOrNull { it.localName == "num" }
+        when {
+            lastAbstract != null -> OoxmlEdit.insertAfter(lastAbstract, abstractNum)
+            firstNum != null -> OoxmlEdit.insertBefore(firstNum, abstractNum)
+            else -> root.addChild(abstractNum, root.childElements.indexOfFirst { it.localName == "numIdMacAtCleanup" }.let { if (it < 0) root.children.size else root.indexOf(root.childElements[it]) })
+        }
+        val num = XmlElement("${w}num").apply {
+            setAttribute("${w}numId", numId.toString())
+            addChild(OoxmlEdit.element("${w}abstractNumId", "${w}val" to abstractId.toString()))
+        }
+        val lastNum = root.childElements.lastOrNull { it.localName == "num" }
+        if (lastNum != null) OoxmlEdit.insertAfter(lastNum, num) else OoxmlEdit.insertAfter(abstractNum, num)
+        return numId.toString()
+    }
+
+    companion object {
+        const val W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        private const val REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        private const val HEADER = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        const val STYLES_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"
+        const val NUMBERING_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"
+
+        /** Los styleId que usa Word en español para estos estilos. */
+        val SPANISH_IDS = mapOf(
+            "Normal" to "Normal", "Title" to "Ttulo", "Subtitle" to "Subttulo", "heading 1" to "Ttulo1",
+            "heading 2" to "Ttulo2", "heading 3" to "Ttulo3", "Quote" to "Cita", "List Bullet" to "Listaconvietas",
+            "List Number" to "Listaconnmeros",
+        )
+
+        private fun attr(e: XmlElement, local: String): String? = e.attributes.firstOrNull { it.localName == local }?.value
+
+        private fun prefix(e: XmlElement) = OoxmlEdit.ns(e)
+
+        fun twipsFromCm(cm: Float): Int = (cm * 1440f / 2.54f).roundToInt()
+
+        private fun twipsFromPt(pt: Float): Int = (pt * 20f).roundToInt()
+
+        private fun line(multiple: Float): Int = (multiple * 240f).roundToInt()
+
+        private fun el(name: String, vararg attrs: Pair<String, String>) = OoxmlEdit.element(name, *attrs)
+
+        /**
+         * w:style de un estilo de estilos.json. Si se basa en Normal ([normal] no es null), solo
+         * se escribe lo que cambia respecto a Normal, como Word.
+         */
+        fun styleElement(w: String, id: String, spec: StyleSpec, normal: StyleSpec?, normalId: String?, numId: String?): XmlElement {
+            val isNormal = spec.wordName == "Normal"
+            val heading = spec.wordName.startsWith("heading ")
+            val s = XmlElement("${w}style")
+            s.setAttribute("${w}type", "paragraph")
+            if (isNormal) s.setAttribute("${w}default", "1")
+            s.setAttribute("${w}styleId", id)
+            s.addChild(el("${w}name", "${w}val" to spec.wordName))
+            if (!isNormal && normalId != null) s.addChild(el("${w}basedOn", "${w}val" to normalId))
+            if (!isNormal && normalId != null && spec.wordName != "Quote" && !spec.wordName.startsWith("List")) s.addChild(el("${w}next", "${w}val" to normalId))
+            UI_PRIORITY.getValue(spec.wordName).takeIf { it > 0 }?.let { s.addChild(el("${w}uiPriority", "${w}val" to it.toString())) }
+            if (spec.wordName.startsWith("List")) s.addChild(el("${w}unhideWhenUsed"))
+            s.addChild(el("${w}qFormat"))
+            val base = normal ?: StyleSpec("", "", "", 0f, alignment = "", lineSpacing = -1f, spaceBeforePt = -1f, spaceAfterPt = -1f)
+
+            val pPr = XmlElement("${w}pPr")
+            if (heading) {
+                pPr.addChild(el("${w}keepNext"))
+                pPr.addChild(el("${w}keepLines"))
+            }
+            if (numId != null) {
+                pPr.addChild(XmlElement("${w}numPr").apply { addChild(el("${w}numId", "${w}val" to numId)) })
+            }
+            if (spec.spaceBeforePt != base.spaceBeforePt || spec.spaceAfterPt != base.spaceAfterPt || spec.lineSpacing != base.lineSpacing) {
+                pPr.addChild(
+                    el(
+                        "${w}spacing",
+                        "${w}before" to twipsFromPt(spec.spaceBeforePt).toString(),
+                        "${w}after" to twipsFromPt(spec.spaceAfterPt).toString(),
+                        "${w}line" to line(spec.lineSpacing).toString(),
+                        "${w}lineRule" to "auto",
+                    ),
+                )
+            }
+            if (spec.alignment != base.alignment && !(normal == null && spec.alignment == "left")) pPr.addChild(el("${w}jc", "${w}val" to spec.alignment))
+            if (heading) pPr.addChild(el("${w}outlineLvl", "${w}val" to (spec.wordName.last() - '1').toString()))
+            if (pPr.childElements.isNotEmpty()) s.addChild(pPr)
+
+            val rPr = XmlElement("${w}rPr")
+            if (spec.font != base.font) {
+                rPr.addChild(el("${w}rFonts", "${w}ascii" to spec.font, "${w}eastAsia" to spec.font, "${w}hAnsi" to spec.font, "${w}cs" to spec.font))
+            }
+            if (spec.bold != base.bold || (normal == null && spec.bold)) {
+                rPr.addChild(if (spec.bold) el("${w}b") else el("${w}b", "${w}val" to "0"))
+                rPr.addChild(if (spec.bold) el("${w}bCs") else el("${w}bCs", "${w}val" to "0"))
+            }
+            if (spec.italic != base.italic || (normal == null && spec.italic)) {
+                rPr.addChild(if (spec.italic) el("${w}i") else el("${w}i", "${w}val" to "0"))
+                rPr.addChild(if (spec.italic) el("${w}iCs") else el("${w}iCs", "${w}val" to "0"))
+            }
+            if (spec.color != base.color && (spec.color != null || normal != null)) rPr.addChild(el("${w}color", "${w}val" to (spec.color ?: "auto")))
+            if (spec.sizePt != base.sizePt) {
+                val half = (spec.sizePt * 2).roundToInt().toString()
+                rPr.addChild(el("${w}sz", "${w}val" to half))
+                rPr.addChild(el("${w}szCs", "${w}val" to half))
+            }
+            if (rPr.childElements.isNotEmpty()) s.addChild(rPr)
+            return s
+        }
+
+        private val UI_PRIORITY = mapOf(
+            "Normal" to 0, "Title" to 10, "Subtitle" to 11, "heading 1" to 9, "heading 2" to 9, "heading 3" to 9,
+            "Quote" to 29, "List Bullet" to 99, "List Number" to 99,
+        )
+
+        /** Formato de Word (w:numFmt) y w:lvlText de un "numero" de estilos.json ("1." → decimal, "%1."). */
+        fun numberFormat(pattern: String, level: Int): Pair<String, String> {
+            val k = pattern.indexOfFirst { it in StylesConfig.NUMBER_KINDS }
+            val fmt = when (pattern[k]) {
+                'a' -> "lowerLetter"
+                'A' -> "upperLetter"
+                'i' -> "lowerRoman"
+                'I' -> "upperRoman"
+                else -> "decimal"
+            }
+            return fmt to pattern.substring(0, k) + "%${level + 1}" + pattern.substring(k + 1)
+        }
+
+        /** Viñetas de Word: • y ▪ son caracteres de las fuentes Symbol y Wingdings; o, de Courier New. */
+        fun bulletGlyph(pattern: String): Pair<String, String?> = when (pattern) {
+            "•" -> "" to "Symbol"
+            "▪" -> "" to "Wingdings"
+            "o" -> "o" to "Courier New"
+            else -> pattern to null
+        }
+
+        fun abstractNumElement(w: String, abstractId: Int, levels: List<ListLevelSpec>, bullet: Boolean): XmlElement {
+            val a = XmlElement("${w}abstractNum")
+            a.setAttribute("${w}abstractNumId", abstractId.toString())
+            a.addChild(el("${w}multiLevelType", "${w}val" to "hybridMultilevel"))
+            levels.forEachIndexed { k, spec ->
+                val lvl = XmlElement("${w}lvl")
+                lvl.setAttribute("${w}ilvl", k.toString())
+                lvl.addChild(el("${w}start", "${w}val" to "1"))
+                val font: String?
+                if (bullet) {
+                    val (glyph, f) = bulletGlyph(spec.pattern)
+                    font = f
+                    lvl.addChild(el("${w}numFmt", "${w}val" to "bullet"))
+                    lvl.addChild(el("${w}lvlText", "${w}val" to glyph))
+                } else {
+                    font = null
+                    val (fmt, text) = numberFormat(spec.pattern, k)
+                    lvl.addChild(el("${w}numFmt", "${w}val" to fmt))
+                    lvl.addChild(el("${w}lvlText", "${w}val" to text))
+                }
+                lvl.addChild(el("${w}lvlJc", "${w}val" to "left"))
+                val left = twipsFromCm(spec.textCm)
+                val number = twipsFromCm(spec.numberCm)
+                val pPr = XmlElement("${w}pPr")
+                pPr.addChild(
+                    el(
+                        "${w}spacing",
+                        "${w}before" to twipsFromPt(spec.spaceBeforePt).toString(),
+                        "${w}after" to twipsFromPt(spec.spaceAfterPt).toString(),
+                        "${w}line" to line(spec.lineSpacing).toString(),
+                        "${w}lineRule" to "auto",
+                    ),
+                )
+                pPr.addChild(
+                    if (left >= number) el("${w}ind", "${w}left" to left.toString(), "${w}hanging" to (left - number).toString())
+                    else el("${w}ind", "${w}left" to left.toString(), "${w}firstLine" to (number - left).toString()),
+                )
+                lvl.addChild(pPr)
+                if (font != null) {
+                    lvl.addChild(XmlElement("${w}rPr").apply { addChild(el("${w}rFonts", "${w}ascii" to font, "${w}hAnsi" to font, "${w}hint" to "default")) })
+                }
+                a.addChild(lvl)
+            }
+            return a
+        }
+
+        /**
+         * styles.xml de un documento nuevo (RF-001, RF-009): el estilo Normal va en los valores
+         * por omisión del documento (w:docDefaults), como en Word, y los demás estilos de
+         * estilos.json se añaden cuando se usan por primera vez.
+         */
+        fun blankStylesXml(config: StylesConfig): String {
+            val n = config.byWordName("Normal")!!
+            val font = n.font
+            val sb = StringBuilder(HEADER)
+            sb.append("<w:styles xmlns:w=\"$W\">")
+            sb.append("<w:docDefaults><w:rPrDefault><w:rPr>")
+            sb.append("<w:rFonts w:ascii=\"$font\" w:eastAsia=\"$font\" w:hAnsi=\"$font\" w:cs=\"Times New Roman\"/>")
+            val half = (n.sizePt * 2).roundToInt()
+            sb.append("<w:sz w:val=\"$half\"/><w:szCs w:val=\"$half\"/><w:lang w:val=\"es-ES\" w:eastAsia=\"en-US\" w:bidi=\"ar-SA\"/>")
+            sb.append("</w:rPr></w:rPrDefault>")
+            sb.append("<w:pPrDefault><w:pPr><w:spacing ")
+            if (n.spaceBeforePt != 0f) sb.append("w:before=\"${twipsFromPt(n.spaceBeforePt)}\" ")
+            sb.append("w:after=\"${twipsFromPt(n.spaceAfterPt)}\" w:line=\"${line(n.lineSpacing)}\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault>")
+            sb.append("</w:docDefaults>")
+            // Lo que Normal tenga además (negrita, color, alineación…) va en el propio estilo.
+            val normal = styleElement("w:", "Normal", n, null, null, null)
+            normal.childElements.firstOrNull { it.localName == "pPr" }?.let { p ->
+                p.childElements.filter { it.localName == "spacing" }.forEach { p.removeChild(it) }
+                if (p.childElements.isEmpty()) normal.removeChild(p)
+            }
+            normal.childElements.firstOrNull { it.localName == "rPr" }?.let { r ->
+                r.childElements.filter { it.localName in setOf("rFonts", "sz", "szCs") }.forEach { r.removeChild(it) }
+                if (r.childElements.isEmpty()) normal.removeChild(r)
+            }
+            sb.append(normal.toXmlString())
+            sb.append(
+                "<w:style w:type=\"character\" w:default=\"1\" w:styleId=\"Fuentedeprrafopredeter\"><w:name w:val=\"Default Paragraph Font\"/>" +
+                    "<w:uiPriority w:val=\"1\"/><w:semiHidden/><w:unhideWhenUsed/></w:style>" +
+                    "<w:style w:type=\"table\" w:default=\"1\" w:styleId=\"Tablanormal\"><w:name w:val=\"Normal Table\"/>" +
+                    "<w:uiPriority w:val=\"99\"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w=\"0\" w:type=\"dxa\"/>" +
+                    "<w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/>" +
+                    "<w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>" +
+                    "<w:style w:type=\"numbering\" w:default=\"1\" w:styleId=\"Sinlista\"><w:name w:val=\"No List\"/>" +
+                    "<w:uiPriority w:val=\"99\"/><w:semiHidden/><w:unhideWhenUsed/></w:style>",
+            )
+            sb.append("</w:styles>")
+            return sb.toString()
+        }
+    }
+}
