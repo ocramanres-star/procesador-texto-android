@@ -155,6 +155,9 @@ class TablasTest {
         }
         assertEquals(emptyList(), unexpected)
         val model = DocxModelReader.read(DocxDocument.open(saved))
+        // El estilo Tabla con cuadrícula llega guardado al archivo, no solo a la memoria (DOCX-005).
+        val styles = DocxDocument.open(saved).pkg.part("/word/styles.xml")!!.xml!!.toXmlString()
+        assertTrue("w:styleId=\"Tablaconcuadrcula\"><w:name w:val=\"Table Grid\"/>" in styles, styles)
         assertEquals(3, model.blocks.filterIsInstance<Table>().single().rows.size)
     }
 
