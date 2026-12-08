@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.9 · 2026-12-08 · Ocram
+Versión 0.10 · 2026-12-08 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.9): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.10): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -83,7 +83,7 @@ Hay 49 requisitos funcionales: 48 confirmados por Ocram y 1 descartado por ahora
 | RF-031 | Mostrar u ocultar marcas de formato para depurar el documento: saltos de página, de sección y de columna, marcas de párrafo, tabulaciones y espacios, como "Mostrar todo" de Word | Debe | Confirmado | Cada tipo de salto se muestra con su etiqueta (p. ej. "Salto de sección (continuo)"); las marcas no se imprimen ni salen en el PDF |
 | RF-032 | Historial de versiones: cada guardado crea una copia en el almacenamiento privado de la app; un panel lista las versiones con fecha y hora, permite previsualizarlas y restaurarlas (restaurar crea una versión nueva). Se conservan las 50 últimas por documento (configurable) | Debe | Confirmado | Tras guardar 3 veces, se restaura la primera versión y el archivo es idéntico byte a byte al guardado entonces |
 | RF-033 | Encabezados y pies de página con número de página; primera página distinta y pares/impares | Debe | Confirmado | Ver DOCX-007 |
-| RF-034 | Corrector ortográfico en español que subraya errores y sugiere correcciones con clic derecho; funciona sin conexión | Debe | Confirmado | Una palabra mal escrita se subraya en rojo; el subrayado no se imprime ni se guarda en el .docx |
+| RF-034 | Revisor ortográfico y gramatical en español, sin conexión, como en Word: subraya en rojo (ondulado) las faltas de ortografía y en azul (doble línea) los posibles fallos de gramática, puntuación y espaciado redundante (espacios dobles, espacio antes de coma o punto, signos repetidos, palabra repetida, falta de ¿ o ¡, mayúscula tras punto). Clic derecho muestra sugerencias, Omitir y Agregar al diccionario | Debe | Confirmado | "Hola  mundo ,esto es es una prueva" marca en azul el espacio doble, el espacio antes de la coma y la palabra repetida, y en rojo "prueva"; los subrayados no se imprimen ni se guardan en el .docx |
 | RF-035 | Contador de palabras y de páginas en la barra inferior (página actual / total; palabras de la selección si la hay) | Debe | Confirmado | El recuento coincide con Word en el corpus de prueba ±1 % |
 | RF-036 | Zoom del documento con Ctrl+rueda del ratón, control deslizante en la barra inferior y ajustes "ancho de página" y "página completa" | Debe | Confirmado | Zoom de 10 % a 500 %; el zoom no altera la paginación |
 | RF-037 | Hipervínculos: insertar y editar (Ctrl+K), abrir con Ctrl+clic como Word | Debe | Confirmado | Ver DOCX-008 |
@@ -350,6 +350,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-08 | 0.10 | RF-034 ampliado: ortografía en rojo y gramática, puntuación y espaciado en azul |
 | 2026-12-08 | 0.9 | Añadido RF-049 (Imprimir a PDF eligiendo carpeta y Exportar a PDF junto al .docx) |
 | 2026-12-08 | 0.8 | Añadido RF-048 (modo táctil conmutable, con prioridad del modo ratón y teclado) |
 | 2026-12-08 | 0.7 | DT-002 a DT-005 decididas (uso privado); añadido RF-047 (fuentes externas del usuario) |
