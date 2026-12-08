@@ -1,5 +1,6 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
@@ -58,6 +59,7 @@ import com.procesadortexto.shared.editing.FormattingMarks
 import com.procesadortexto.shared.resources.Res
 import com.procesadortexto.shared.resources.allFontResources
 import com.procesadortexto.shared.ui.AppState
+import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.DocumentView
 import com.procesadortexto.shared.ui.MAX_ZOOM
 import com.procesadortexto.shared.ui.MIN_ZOOM
@@ -285,6 +287,13 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 overlay = Overlay(
                     state.caretMap, e.selection, caretOn && focused,
                     marks = if (state.showMarks) { page -> FormattingMarks.forPage(e, page) } else null,
+                    cellSelection = e.selectedCellParagraphs(),
+                    tableHandle = state.handleTable(),
+                    pointerIcon = when (state.hoverZone) {
+                        is TableZone.Handle -> PointerIcon.Hand
+                        is TableZone.Row, is TableZone.Column -> PointerIcon.Default
+                        null -> PointerIcon.Text
+                    },
                 ),
                 onPointer = {
                     runCatching { focus.requestFocus() }

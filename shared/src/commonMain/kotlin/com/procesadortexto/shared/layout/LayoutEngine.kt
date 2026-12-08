@@ -466,7 +466,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     val copy = ArrayList<PageItem>()
                     emitRow(t, h, left + t.offsetX, y, copy, t.rows[h].height, null)
                     // La copia no lleva cursor: se edita en la primera página, como en Word.
-                    copy.filterTo(items) { it !is CaretLine }
+                    copy.filterTo(items) { it !is CaretLine && it !is CellBox }
                     y += t.rows[h].height
                 }
             }
@@ -560,8 +560,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
             val p = t.table.props
             val lastRow = r == t.rows.size - 1
             val whole = progress == null && take == null
+            val tableKey = firstParagraphIn(t.table.rows.flatMap { it.cells }.flatMap { it.blocks })
             for ((ci, c) in row.cells.withIndex()) {
                 val cx = tableX + c.x
+                val first = firstParagraphIn(c.cell.blocks)
+                if (first >= 0) out += CellBox(cx, top, c.width, height, tableKey, r, first, lastParagraphIn(c.cell.blocks))
                 val fill = c.cell.fill ?: if (c.cell.verticalMerge == VerticalMerge.CONTINUE) restartAbove(t, r, c.gridStart)?.cell?.fill else null
                 fill?.let { out += RectItem(cx, top, c.width, height, it) }
                 // Contenido.
@@ -602,6 +605,30 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 border(leftBorder, cx, top, cx, top + height, out)
                 border(rightBorder, cx + c.width, top, cx + c.width, top + height, out)
             }
+        }
+
+        private fun firstParagraphIn(blocks: List<Block>): Int {
+            for (b in blocks) {
+                val k = when (b) {
+                    is Paragraph -> b.source?.index ?: -1
+                    is Table -> firstParagraphIn(b.rows.flatMap { it.cells }.flatMap { it.blocks })
+                    else -> -1
+                }
+                if (k >= 0) return k
+            }
+            return -1
+        }
+
+        private fun lastParagraphIn(blocks: List<Block>): Int {
+            for (b in blocks.asReversed()) {
+                val k = when (b) {
+                    is Paragraph -> b.source?.index ?: -1
+                    is Table -> lastParagraphIn(b.rows.flatMap { it.cells }.flatMap { it.blocks })
+                    else -> -1
+                }
+                if (k >= 0) return k
+            }
+            return -1
         }
 
         private fun restartAbove(t: MTable, r: Int, gridStart: Int): MCell? {

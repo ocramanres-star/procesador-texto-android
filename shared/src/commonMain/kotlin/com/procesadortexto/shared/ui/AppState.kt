@@ -16,6 +16,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import com.procesadortexto.shared.layout.CellBox
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
@@ -718,7 +719,12 @@ class AppState(
                 } else if (map != null) {
                     val x = desiredX ?: map.xOf(focus) ?: 0f
                     desiredX = x
-                    move(map.vertical(focus, x, down), keepX = true)
+                    var to = map.vertical(focus, x, down)
+                    // En una tabla, al salir de la celda se pasa a la de abajo o la de arriba (RF-011).
+                    e.verticalCellTarget(focus.paragraph, to.paragraph, down)?.let { p ->
+                        map.inParagraph(p, x, first = down)?.let { to = it }
+                    }
+                    move(to, keepX = true)
                 }
                 return true
             }
@@ -844,8 +850,86 @@ class AppState(
     private var dragMode = 1
     private var dragAnchor: Selection? = null
 
+    /** Zona de tabla bajo el ratón (para el puntero) y tabla sobre la que está (para su icono). */
+    var hoverZone by mutableStateOf<TableZone?>(null)
+    var hoverTable by mutableStateOf<Int?>(null)
+    private var tableDrag: TableZone? = null
+
+    /** Página y y del puntero, siguiendo a otras páginas si se sale de la suya. */
+    private fun pageOf(p: PagePointer): Pair<Int, Float> {
+        val e = editor ?: return p.page to p.y
+        var page = p.page
+        var y = p.y
+        while (y < 0 && page > 0) {
+            page--
+            y += e.pages[page].height + p.gapPt
+        }
+        while (page < e.pages.size - 1 && y > e.pages[page].height) {
+            y -= e.pages[page].height + p.gapPt
+            page++
+        }
+        return page to y
+    }
+
+    private fun boxes(page: Int): List<CellBox> = editor?.pages?.getOrNull(page)?.items?.filterIsInstance<CellBox>().orEmpty()
+
+    private fun tableZone(page: Int, x: Float, y: Float): TableZone? = tableZoneAt(boxes(page), x, y)
+
+    private fun tableAt(page: Int, x: Float, y: Float): Int? = tableAtPoint(boxes(page), x, y)
+
+    /** Tabla cuyo icono de selección se ve: la del ratón o, si no, la del cursor (en modo táctil no hay ratón). */
+    fun handleTable(): Int? = hoverTable ?: version.let { editor?.focusTableKey() }
+
+    /** Se arrastra desde un selector de fila o de columna: amplía por filas o columnas, como Word. */
+    private fun dragTable(zone: TableZone, p: PagePointer): Boolean {
+        val e = editor ?: return false
+        val (page, y) = pageOf(p)
+        val bs = boxes(page).filter { cellTable(it, zone) }
+        val sel = when (zone) {
+            is TableZone.Row -> bs.firstOrNull { y >= it.y && y < it.y + it.height }?.let { e.rowSelection(zone.paragraph, it.firstParagraph) }
+            is TableZone.Column -> bs.firstOrNull { p.x >= it.x && p.x < it.x + it.width }?.let { e.columnSelection(zone.paragraph, it.firstParagraph) }
+            is TableZone.Handle -> null
+        } ?: return true
+        e.select(sel)
+        changed()
+        return true
+    }
+
+    private fun cellTable(box: CellBox, zone: TableZone): Boolean {
+        val e = editor ?: return false
+        return e.tableKeyOf(box.firstParagraph) == e.tableKeyOf(zone.paragraph)
+    }
+
     fun onPointer(p: PagePointer) {
         val e = editor ?: return
+        if (p.kind == PagePointer.Kind.HOVER) {
+            val (page, y) = pageOf(p)
+            hoverZone = tableZone(page, p.x, y)
+            hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
+            return
+        }
+        if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP) {
+            tableDrag = null
+            val (page, y) = pageOf(p)
+            val zone = if (p.shift) null else tableZone(page, p.x, y)
+            val sel = when (zone) {
+                is TableZone.Handle -> e.tableSelection(zone.paragraph)
+                is TableZone.Row -> e.rowSelection(zone.paragraph)
+                is TableZone.Column -> e.columnSelection(zone.paragraph)
+                null -> null
+            }
+            if (sel != null) {
+                composer.reset()
+                desiredX = null
+                contextMenuAt = null
+                tableDrag = zone
+                e.select(sel)
+                changed()
+                return
+            }
+        }
+        if (p.kind == PagePointer.Kind.DRAG) tableDrag?.let { if (dragTable(it, p)) return }
+        if (p.kind == PagePointer.Kind.RELEASE) tableDrag = null
         val pos = hit(p) ?: return
         composer.reset()
         desiredX = null

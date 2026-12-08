@@ -36,6 +36,13 @@ class CaretMap(val pages: List<PageLayout>) {
         return DocPos(l.paragraph, l.offsetAt(x))
     }
 
+    /** Posición más cercana a [x] en la primera (o última) línea del párrafo [paragraph]. */
+    fun inParagraph(paragraph: Int, x: Float, first: Boolean): DocPos? {
+        val ks = byParagraph[paragraph] ?: return null
+        val l = lines[if (first) ks.first() else ks.last()].line
+        return DocPos(paragraph, l.offsetAt(x))
+    }
+
     /** Inicio de la línea (tecla Inicio). */
     fun lineStart(pos: DocPos): DocPos = find(pos)?.line?.let { DocPos(it.paragraph, it.start) } ?: pos
 

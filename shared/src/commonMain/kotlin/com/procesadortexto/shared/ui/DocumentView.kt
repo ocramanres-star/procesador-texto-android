@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.procesadortexto.shared.layout.CellBox
 import com.procesadortexto.shared.layout.CaretLine
 import com.procesadortexto.shared.layout.ImageItem
 import com.procesadortexto.shared.layout.LineItem
@@ -98,7 +99,7 @@ class PagePointer(
     val viewX: Float = 0f,
     val viewY: Float = 0f,
 ) {
-    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP }
+    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER }
 }
 
 /** Lo que se dibuja encima de las páginas: selección y cursor (no se imprimen, RF-014). */
@@ -108,6 +109,12 @@ class Overlay(
     val caretOn: Boolean,
     /** Mostrar todo (RF-031): marcas de formato de cada página; null si están ocultas. */
     val marks: ((PageLayout) -> List<FormattingMark>)? = null,
+    /** Párrafos de las celdas seleccionadas, si la selección es de celdas (RF-011): se sombrean enteras. */
+    val cellSelection: Set<Int>? = null,
+    /** Tabla (su primer párrafo) que muestra el icono para seleccionarla entera (RF-011). */
+    val tableHandle: Int? = null,
+    /** Puntero del ratón: flecha sobre los selectores de fila y columna, mano sobre el icono. */
+    val pointerIcon: PointerIcon = PointerIcon.Text,
 )
 
 /**
@@ -243,7 +250,7 @@ private fun PageCanvas(
     val h = page.height * zoom * PT_TO_DP
     val currentPage = rememberUpdatedState(page)
     val pointerModifier = Modifier
-        .pointerHoverIcon(PointerIcon.Text)
+        .pointerHoverIcon(overlay.pointerIcon)
         .pointerInput(index) { pagePointerInput(index, { currentPage.value }, onPointer) }
     Canvas(Modifier.size(w.dp, h.dp).shadow(2.dp).background(Color.White).then(pointerModifier)) {
         val s = size.width / page.width // píxeles por punto
@@ -253,11 +260,11 @@ private fun PageCanvas(
                 is LineItem -> drawLineItem(item, s)
                 is TextItem -> texts[item]?.let { drawTextItem(item, it, s) }
                 is ImageItem -> drawImageItem(item, images[item], s)
-                is CaretLine -> {}
+                is CaretLine, is CellBox -> {}
             }
         }
         for ((mark, layout) in marks) drawMark(mark, layout, s)
-        drawOverlay(overlay, index, s)
+        drawOverlay(overlay, index, page, s)
     }
 }
 
@@ -294,11 +301,20 @@ private fun DrawScope.drawMark(mark: FormattingMark, layout: TextLayoutResult, s
 private val SELECTION_COLOR = Color(0x553399FF)
 
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
-private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, s: Float) {
+private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
+    overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
     val map = overlay.caretMap ?: return
     val sel = overlay.selection ?: return
-    for (r in map.selectionRects(page, sel)) {
-        drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
+    val cells = overlay.cellSelection
+    if (cells != null) {
+        // Selección de celdas: cada celda entera, como en Word.
+        for (b in layout.items) {
+            if (b is CellBox && b.firstParagraph in cells) drawRect(SELECTION_COLOR, Offset(b.x * s, b.y * s), Size(b.width * s, b.height * s))
+        }
+    } else {
+        for (r in map.selectionRects(page, sel)) {
+            drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
+        }
     }
     if (overlay.caretOn && sel.isCollapsed) {
         val placed = map.find(sel.focus) ?: return
@@ -309,6 +325,27 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, s: Float) {
         val bottom = (l.baseline + l.descent) * s
         drawLine(Color.Black, Offset(x, top), Offset(x, bottom), maxOf(1.5f, 0.75f * s))
     }
+}
+
+private val HANDLE_COLOR = Color(0xFF5B6B7F)
+
+/** Icono de la esquina superior izquierda de la tabla (RF-011): un cuadrito con una cruz, como en Word. */
+private fun DrawScope.drawTableHandle(layout: PageLayout, key: Int, s: Float) {
+    val boxes = layout.items.filterIsInstance<CellBox>().filter { it.table == key && it.row == 0 }
+    if (boxes.isEmpty()) return
+    val left = boxes.minOf { it.x }
+    val top = boxes.minOf { it.y }
+    val side = 8f * s
+    val x = left * s - side - 2f * s
+    val y = top * s - side - 2f * s
+    val stroke = maxOf(1f, 0.6f * s)
+    drawRect(Color.White, Offset(x, y), Size(side, side))
+    drawRect(HANDLE_COLOR, Offset(x, y), Size(side, side), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+    val cx = x + side / 2
+    val cy = y + side / 2
+    val arm = side * 0.32f
+    drawLine(HANDLE_COLOR, Offset(cx - arm, cy), Offset(cx + arm, cy), stroke)
+    drawLine(HANDLE_COLOR, Offset(cx, cy - arm), Offset(cx, cy + arm), stroke)
 }
 
 /**
@@ -330,6 +367,10 @@ private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> P
                 event.keyboardModifiers.isShiftPressed, event.keyboardModifiers.isCtrlPressed,
                 PAGE_GAP_DP.dp.toPx() / pt, pos.x / density, pos.y / density,
             )
+            if (event.type == PointerEventType.Move && change.type == PointerType.Mouse && !event.buttons.isPrimaryPressed) {
+                onPointer(make(PagePointer.Kind.HOVER, change.position, 0))
+                continue
+            }
             if (event.type != PointerEventType.Press) continue
             if (change.type == PointerType.Mouse || change.type == PointerType.Stylus) {
                 if (event.buttons.isSecondaryPressed) {

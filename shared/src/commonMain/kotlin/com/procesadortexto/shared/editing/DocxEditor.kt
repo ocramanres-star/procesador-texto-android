@@ -146,15 +146,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun selectedText(): String {
         val s = selection
         if (s.isCollapsed || paragraphs.isEmpty()) return ""
-        val sb = StringBuilder()
-        for (i in s.start.paragraph..s.end.paragraph) {
+        val segs = segments(s)
+        return segs.joinToString("\n") { (i, a, b) ->
             val text = source(i).text
-            val a = if (i == s.start.paragraph) s.start.offset else 0
-            val b = if (i == s.end.paragraph) s.end.offset else text.length
-            sb.append(text.substring(a.coerceAtMost(text.length), b.coerceIn(a, text.length)).replace("￼", ""))
-            if (i != s.end.paragraph) sb.append('\n')
+            text.substring(a.coerceAtMost(text.length), b.coerceIn(a, text.length)).replace("￼", "")
         }
-        return sb.toString()
     }
 
     /** Formato del carácter anterior al cursor (o del primero seleccionado), para el estado de los botones. */
@@ -333,7 +329,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     private fun element(i: Int): XmlElement = source(i).element
 
-    private fun selectionElements(s: Selection): List<XmlElement> = (s.start.paragraph..s.end.paragraph).map { element(it) }
+    private fun selectionElements(s: Selection): List<XmlElement> = selectedIndices(s).map { element(it) }
 
     /** Escribe [text] en el cursor (sustituye la selección). Admite tabulaciones y varias líneas (pegar). */
     fun type(text: String): Boolean {
@@ -484,6 +480,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      */
     private fun deleteSelectionRaw(s: Selection): RawPos? {
         if (s.isCollapsed) return raw(s.start)
+        cellSelection(s)?.let { return clearCells(it) }
         val a = s.start
         val b = s.end
         if (a.paragraph == b.paragraph) {
@@ -733,11 +730,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun clearFormatting(): Boolean {
         val s = selection
         val range = if (s.isCollapsed) wordAt(s.focus) ?: s else s
+        val segs = segments(range)
         return edit(selectionElements(range)) {
-            for (i in range.start.paragraph..range.end.paragraph) {
+            for ((i, a, b) in segs) {
                 val p = element(i)
-                val a = if (i == range.start.paragraph) range.start.offset else 0
-                val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
                 for (run in isolateRuns(p, a, b)) applyChange(p, run, RunChange.Clear)
                 child(p, "pPr")?.let { pPr ->
                     for (name in listOf("pStyle", "jc", "ind", "spacing", "contextualSpacing")) OoxmlEdit.removeChild(pPr, name)
@@ -766,11 +762,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             }
             range = word
         }
+        val segs = segments(range)
         return edit(selectionElements(range)) {
-            for (i in range.start.paragraph..range.end.paragraph) {
+            for ((i, a, b) in segs) {
                 val p = element(i)
-                val a = if (i == range.start.paragraph) range.start.offset else 0
-                val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
                 for (run in isolateRuns(p, a, b)) applyChange(p, run, change)
             }
             s
@@ -935,7 +930,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun align(a: ParagraphAlign): Boolean {
         val s = selection
         return edit(selectionElements(s)) {
-            for (i in s.start.paragraph..s.end.paragraph) {
+            for (i in selectedIndices(s)) {
                 val p = element(i)
                 val inherited = view.styleParagraphProps(p).alignment
                 val target = when (a) {
@@ -960,7 +955,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun forParagraphs(block: (XmlElement, Paragraph) -> Unit): Boolean {
         val s = selection
         return edit(selectionElements(s)) {
-            for (i in s.start.paragraph..s.end.paragraph) block(element(i), paragraphs[i])
+            for (i in selectedIndices(s)) block(element(i), paragraphs[i])
             s
         }
     }
@@ -1002,7 +997,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     private fun selectedParagraphs(): List<Paragraph> {
         val s = selection
-        return (s.start.paragraph..s.end.paragraph).mapNotNull { paragraphs.getOrNull(it) }
+        return selectedIndices(s).mapNotNull { paragraphs.getOrNull(it) }
     }
 
     /** Nombre interno de Word ("heading 1") del estilo del párrafo del cursor, para marcarlo en la galería. */
@@ -1030,7 +1025,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val defaultId = view.defaultParagraphStyleId
         val before = selectedParagraphs()
         return edit(selectionElements(s)) {
-            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+            for ((k, i) in selectedIndices(s).withIndex()) {
                 val p = element(i)
                 val w = ns(p)
                 val pPr = OoxmlEdit.ensurePPr(p)
@@ -1081,7 +1076,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (sel.none { it.props.listNumId != null }) return false
         val info = withDefinitions { d -> sel.map { d.numIdOfStyle(it.props.styleId) to d.wordNameOf(it.props.styleId) } }
         return edit(selectionElements(s)) {
-            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+            for ((k, i) in selectedIndices(s).withIndex()) {
                 if (sel[k].props.listNumId == null) continue
                 val p = element(i)
                 val w = ns(p)
@@ -1111,7 +1106,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val targets = sel.map { p -> p.props.listNumId?.let { (p.props.listLevel + delta).coerceIn(0, 8) } }
         if (sel.indices.none { targets[it] != null && targets[it] != sel[it].props.listLevel }) return false
         return edit(selectionElements(s)) {
-            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+            for ((k, i) in selectedIndices(s).withIndex()) {
                 val level = targets[k] ?: continue
                 val p = element(i)
                 OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(p), numPr(ns(p), level, sel[k].props.listNumId!!), OoxmlEdit.PPR_ORDER)
@@ -1505,31 +1500,167 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         fun cells(): List<XmlElement> = (r0..r1).flatMap { r -> cellsOf(rows[r]).filter(::inRange) }
     }
 
-    private fun selectedCells(): CellRange? {
-        val (tc, tr, tbl) = focusRowAndTable() ?: return null
-        val other = paragraphs.getOrNull(selection.anchor.paragraph)?.let { cellIn(it.source!!.element, tbl) } ?: tc
+    /** Tabla más interna en la que están [a] y [b], cada uno en una de sus celdas. */
+    private fun commonTable(a: XmlElement, b: XmlElement): XmlElement? {
+        var x = b.parent
+        while (x != null) {
+            if (x.localName == "tbl" && cellIn(a, x) != null && cellIn(b, x) != null) return x
+            x = x.parent
+        }
+        return null
+    }
+
+    /** Rectángulo de celdas entre [ca] y [cb] de [tbl], ampliado a las combinadas que cruzan sus bordes. */
+    private fun rangeOf(tbl: XmlElement, ca: XmlElement, cb: XmlElement): CellRange? {
         val rows = rowsOf(tbl)
-        val ra = rows.indexOf(other.parent)
-        val rb = rows.indexOf(tr)
+        val ra = rows.indexOf(ca.parent)
+        val rb = rows.indexOf(cb.parent)
         if (ra < 0 || rb < 0) return null
         val r0 = minOf(ra, rb)
         val r1 = maxOf(ra, rb)
-        var c0 = minOf(gridColumn(tc), gridColumn(other))
-        var c1 = maxOf(gridColumn(tc) + span(tc) - 1, gridColumn(other) + span(other) - 1)
+        var c0 = minOf(gridColumn(ca), gridColumn(cb))
+        var c1 = maxOf(gridColumn(ca) + span(ca) - 1, gridColumn(cb) + span(cb) - 1)
         // Como en Word, la selección se amplía a las celdas combinadas que cruzan sus bordes.
         var changed = true
         while (changed) {
             changed = false
             for (r in r0..r1) for (c in cellsOf(rows[r])) {
-                val s = gridColumn(c)
-                val e = s + span(c) - 1
-                if (e >= c0 && s <= c1) {
-                    if (s < c0) { c0 = s; changed = true }
+                val st = gridColumn(c)
+                val e = st + span(c) - 1
+                if (e >= c0 && st <= c1) {
+                    if (st < c0) { c0 = st; changed = true }
                     if (e > c1) { c1 = e; changed = true }
                 }
             }
         }
         return CellRange(tbl, rows, r0, r1, c0, c1)
+    }
+
+    /**
+     * Selección de celdas (RF-011): si los extremos de [s] están en celdas distintas de una misma
+     * tabla, como en Word se seleccionan celdas enteras en rectángulo, no el texto seguido.
+     */
+    private fun cellSelection(s: Selection): CellRange? {
+        if (s.isCollapsed) return null
+        val a = paragraphs.getOrNull(s.anchor.paragraph)?.source?.element ?: return null
+        val b = paragraphs.getOrNull(s.focus.paragraph)?.source?.element ?: return null
+        val tbl = commonTable(a, b) ?: return null
+        val ca = cellIn(a, tbl) ?: return null
+        val cb = cellIn(b, tbl) ?: return null
+        if (ca === cb) return null
+        return rangeOf(tbl, ca, cb)
+    }
+
+    /** Párrafos de las celdas seleccionadas, si la selección es de celdas (para dibujarlas enteras). */
+    fun selectedCellParagraphs(): Set<Int>? = cellSelection(selection)?.cells()?.flatMap { paragraphsIn(it) }?.toSet()
+
+    private fun selectedCells(): CellRange? {
+        cellSelection(selection)?.let { return it }
+        val (tc, _, tbl) = focusRowAndTable() ?: return null
+        return rangeOf(tbl, tc, tc)
+    }
+
+    /** Tramos seleccionados (párrafo, desde, hasta); en una selección de celdas, sus párrafos enteros. */
+    private fun segments(s: Selection): List<Triple<Int, Int, Int>> {
+        cellSelection(s)?.let { r -> return r.cells().flatMap { paragraphsIn(it) }.sorted().map { Triple(it, 0, paragraphLength(it)) } }
+        return (s.start.paragraph..s.end.paragraph).map { i ->
+            Triple(i, if (i == s.start.paragraph) s.start.offset else 0, if (i == s.end.paragraph) s.end.offset else paragraphLength(i))
+        }
+    }
+
+    private fun selectedIndices(s: Selection = selection): List<Int> = segments(s).map { it.first }
+
+    /** Vacía las celdas de una selección de celdas (Supr, Retroceso o escribir encima), como Word. */
+    private fun clearCells(r: CellRange): RawPos {
+        var first: XmlElement? = null
+        var firstIndex = 0
+        for (tc in r.cells()) {
+            val kids = tc.childElements.filter { it.localName != "tcPr" }
+            val keep = kids.firstOrNull { it.localName == "p" }
+            if (first == null && keep != null) {
+                val removedBefore = kids.takeWhile { it !== keep }.sumOf { paragraphsIn(it).size }
+                firstIndex = paragraphs.indexOfFirst { it.source!!.element === keep } - removedBefore
+            }
+            for (k in kids) if (k !== keep) tc.removeChild(k)
+            val p = keep ?: XmlElement("${ns(tc)}p").also { tc.addChild(it) }
+            deleteInParagraph(p, 0, view.scan(p).length)
+            if (first == null) first = p
+        }
+        return RawPos(first!!, 0, firstIndex)
+    }
+
+    /** Celda, fila y tabla (las más internas) del párrafo [i]. */
+    private fun cellOfParagraph(i: Int): Triple<XmlElement, XmlElement, XmlElement>? {
+        val p = paragraphs.getOrNull(i)?.source?.element ?: return null
+        val tc = ancestor(p, "tc") ?: return null
+        val tr = tc.parent?.takeIf { it.localName == "tr" } ?: return null
+        val tbl = tr.parent?.takeIf { it.localName == "tbl" } ?: return null
+        return Triple(tc, tr, tbl)
+    }
+
+    private fun cellStart(tc: XmlElement) = DocPos(paragraphsIn(tc).first(), 0)
+
+    private fun cellEnd(tc: XmlElement) = paragraphsIn(tc).last().let { DocPos(it, paragraphLength(it)) }
+
+    /** Primer párrafo de la tabla (la más interna) del párrafo [paragraph]: la reconoce en la maquetación. */
+    fun tableKeyOf(paragraph: Int): Int? = cellOfParagraph(paragraph)?.third?.let { paragraphsIn(it).firstOrNull() }
+
+    /** La de la tabla del cursor. */
+    fun focusTableKey(): Int? = tableKeyOf(selection.focus.paragraph)
+
+    /** Toda la tabla del párrafo [paragraph] (icono de la esquina de la tabla, RF-011). */
+    fun tableSelection(paragraph: Int): Selection? {
+        val (_, _, tbl) = cellOfParagraph(paragraph) ?: return null
+        val cells = rowsOf(tbl).flatMap { cellsOf(it) }
+        return Selection(cellStart(cells.first()), cellEnd(cells.last()))
+    }
+
+    /** Filas enteras desde la del párrafo [from] hasta la de [to] (selector de fila, RF-011). */
+    fun rowSelection(from: Int, to: Int = from): Selection? {
+        val (_, trA, tbl) = cellOfParagraph(from) ?: return null
+        val trB = cellOfParagraph(to)?.takeIf { it.third === tbl }?.second ?: trA
+        val rows = rowsOf(tbl)
+        val ra = rows.indexOf(trA)
+        val rb = rows.indexOf(trB)
+        val a = cellsOf(rows[ra])
+        val b = cellsOf(rows[rb])
+        return if (rb >= ra) Selection(cellStart(a.first()), cellEnd(b.last())) else Selection(cellEnd(a.last()), cellStart(b.first()))
+    }
+
+    /** Columnas enteras desde la del párrafo [from] hasta la de [to] (selector de columna, RF-011). */
+    fun columnSelection(from: Int, to: Int = from): Selection? {
+        val (tcA, _, tbl) = cellOfParagraph(from) ?: return null
+        val tcB = cellOfParagraph(to)?.takeIf { it.third === tbl }?.first ?: tcA
+        val rows = rowsOf(tbl)
+        val top = cellAt(rows.first(), gridColumn(tcA)) ?: cellsOf(rows.first()).last()
+        val bottom = cellAt(rows.last(), gridColumn(tcB)) ?: cellsOf(rows.last()).last()
+        return Selection(cellStart(top), cellEnd(bottom))
+    }
+
+    /**
+     * Flecha arriba o abajo dentro de una tabla (RF-011): si el cursor iba a salir de la celda
+     * del párrafo [from] hacia [to], devuelve el párrafo de la celda de abajo (el primero) o de
+     * arriba (el último) en la misma columna; fuera de la tabla, el párrafo de antes o de después.
+     */
+    fun verticalCellTarget(from: Int, to: Int, down: Boolean): Int? {
+        val (tc, tr, tbl) = cellOfParagraph(from) ?: return null
+        val toEl = paragraphs.getOrNull(to)?.source?.element ?: return null
+        if (to == from || isInside(toEl, tc)) return null
+        val rows = rowsOf(tbl)
+        val col = gridColumn(tc)
+        val r = if (down) rows.indexOf(tr) + verticalExtent(tc, tr, tbl) else rows.indexOf(tr) - 1
+        val inTable = paragraphsIn(tbl)
+        if (r < 0) return (inTable.first() - 1).takeIf { it >= 0 }
+        if (r >= rows.size) return (inTable.last() + 1).takeIf { it < paragraphs.size }
+        var k = r
+        var target = cellAt(rows[k], col) ?: cellsOf(rows[k]).lastOrNull() ?: return null
+        // Al subir a una celda combinada verticalmente, se va a su principio.
+        while (!down && vMergeOf(target) == "continue" && k > 0) {
+            k--
+            target = cellAt(rows[k], gridColumn(target)) ?: break
+        }
+        val ps = paragraphsIn(target)
+        return if (down) ps.first() else ps.last()
     }
 
     private fun isEmptyCell(tc: XmlElement): Boolean =
