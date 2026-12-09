@@ -85,6 +85,8 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (f in UI_FONTS) FilterChip(selected = ui.font == f, onClick = { preview(ui.copy(font = f)) }, label = { Text(f, maxLines = 1, softWrap = false) })
                 }
+                Text("Tamaño de la cinta: ${ui.ribbonScale.roundToInt()} %")
+                Slider(ui.ribbonScale, { preview(ui.copy(ribbonScale = (it / 5f).roundToInt() * 5f)) }, valueRange = 50f..200f)
                 Text("Tamaño del texto de la cinta: ${ui.textSize.roundToInt()}")
                 Slider(ui.textSize, { preview(ui.copy(textSize = it.roundToInt().toFloat())) }, valueRange = 8f..28f)
                 Text("Tamaño de los botones: ${ui.buttonSize.roundToInt()}")

@@ -145,6 +145,12 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
             Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
                 val doc = state.doc
                 val title = doc?.let { (if (it.editor.modified) "• " else "") + it.name } ?: AppInfo.NAME
+                // Tamaño de la cinta (Opciones > Apariencia): escala toda la cinta, botones, textos y márgenes.
+                val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+                val scale = ui.ribbonScale / 100f
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * scale, baseDensity.fontScale),
+                ) {
                 Ribbon(
                     ribbon = state.config.ribbon,
                     shortcuts = state.config.shortcuts,
@@ -156,6 +162,7 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                     onCommand = state::run,
                     contexts = if (state.version.let { state.editor?.inTable() == true }) setOf("tabla") else emptySet(),
                 )
+                }
                 if (state.findOpen) FindBar(state)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {

@@ -902,6 +902,8 @@ class AppState(
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
         m["regla"] = CommandHandler(checked = { ui.ruler }) { saveUi(ui.copy(ruler = !ui.ruler)) }
+        // Botón a la derecha de las pestañas (RF-060): pantalla completa o con las barras del sistema.
+        m["pantallaCompleta"] = CommandHandler(checked = { ui.fullScreen }) { saveUi(ui.copy(fullScreen = !ui.fullScreen)) }
         // Panel de navegación (RF-017) e Insertar símbolo (RF-042).
         m["panelNavegacion"] = CommandHandler(checked = { ui.navigationPane }) { saveUi(ui.copy(navigationPane = !ui.navigationPane)) }
         m["simbolo"] = CommandHandler(enabled = { canEdit() }) { symbolDialogOpen = true }

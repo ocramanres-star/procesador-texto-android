@@ -135,7 +135,7 @@ internal object Defaults {
     {
       "nombre": "Insertar",
       "grupos": [
-        { "nombre": "Páginas", "botones": ["saltoPagina", "indice"] },
+        { "nombre": "Páginas", "botones": ["saltoPagina"] },
         { "nombre": "Tablas e ilustraciones", "botones": ["tabla", "imagen"] },
         { "nombre": "Vínculos", "botones": ["hipervinculo"] },
         { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
