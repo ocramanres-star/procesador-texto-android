@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.20 · 2026-12-09 · Ocram
+Versión 0.21 · 2026-12-09 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.20): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.21): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -80,7 +80,7 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-028 | Control de cambios editable (activar seguimiento, aceptar y rechazar) | No ahora | Descartado por ahora | Las revisiones que ya traiga un archivo de Word se conservan intactas (DOCX-010) |
 | RF-029 | Insertar salto de página (Ctrl+Enter, como Word) | Debe | Confirmado | El salto se guarda como salto de página nativo y en Word cae en el mismo sitio |
 | RF-030 | Poner partes del texto en 2 columnas (y volver a 1), mediante saltos de sección continuos y salto de columna, como en Word. Un salto de sección se borra con Suprimir o Retroceso, y al volver a una columna se quitan los saltos que sobran | Debe | Confirmado | Un fragmento a 2 columnas en mitad de una página se ve igual en Word |
-| RF-031 | Mostrar u ocultar marcas de formato para depurar el documento: saltos de página, de sección y de columna, marcas de párrafo, tabulaciones y espacios, como "Mostrar todo" de Word | Debe | Confirmado | Cada tipo de salto se muestra con su etiqueta (p. ej. "Salto de sección (continuo)"); las marcas no se imprimen ni salen en el PDF |
+| RF-031 | Mostrar u ocultar marcas de formato para depurar el documento: saltos de página, de sección y de columna, marcas de párrafo, tabulaciones y espacios, como "Mostrar todo" de Word | Debe | Confirmado | Cada tipo de salto se muestra con su etiqueta (p. ej. "Salto de sección (continuo)"), que llega hasta el borde de su columna y no de la página; las marcas no se imprimen ni salen en el PDF |
 | RF-032 | Historial de versiones: cada guardado crea una copia en el almacenamiento privado de la app; un panel lista las versiones con fecha y hora, permite previsualizarlas y restaurarlas (restaurar crea una versión nueva). Se conservan las 50 últimas por documento (configurable) | Debe | Confirmado | Tras guardar 3 veces, se restaura la primera versión y el archivo es idéntico byte a byte al guardado entonces |
 | RF-033 | Encabezados y pies de página con número de página; primera página distinta y pares/impares | Debe | Confirmado | Ver DOCX-007 |
 | RF-034 | Revisor ortográfico y gramatical en español, sin conexión, como en Word: subraya en rojo (ondulado) las faltas de ortografía y en azul (doble línea) los posibles fallos de gramática, puntuación y espaciado redundante (espacios dobles, espacio antes de coma o punto, signos repetidos, palabra repetida, falta de ¿ o ¡, mayúscula tras punto). Clic derecho muestra sugerencias, Omitir y Agregar al diccionario | Debe | Confirmado | "Hola  mundo ,esto es es una prueva" marca en azul el espacio doble, el espacio antes de la coma y la palabra repetida, y en rojo "prueva"; los subrayados no se imprimen ni se guardan en el .docx |
@@ -108,7 +108,7 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-056 | Todo cuadro o panel emergente (Símbolo, Párrafo, Insertar tabla, cuadros de números, Opciones, guardar cambios, salir…) se mueve arrastrando su barra superior, para ver otras partes del documento. Su contenido desplazable (como la lista de símbolos) se desplaza con el dedo, con la rueda del ratón y arrastrando con el botón central. Intro equivale a Aceptar (o al botón principal del cuadro) | Debe | Confirmado | Con el cuadro Símbolo abierto, arrastrar su título lo mueve y la rueda desplaza la lista de símbolos |
 | RF-057 | Botón Atrás del sistema y Esc: si hay algo a medias (Copiar formato, Copiar estilo, menú contextual, barra Buscar), Atrás o Esc solo lo cancela, sin salir de la app. Si Atrás o Esc fueran a cerrar la app, antes se pide confirmación; si el documento tiene cambios sin guardar, el cuadro lo dice y ofrece Guardar y salir, Salir sin guardar y Cancelar | Debe | Confirmado | Con la brocha activa, Esc o Atrás la cancelan y la app sigue abierta; sin nada a medias, Atrás muestra "¿Salir de la app?" y Cancelar deja la app como estaba |
 | RF-058 | Los avisos (guardado, etc.) desaparecen solos a los 5 segundos; el tiempo se cambia en Opciones (0 = no desaparecen). Los errores se quedan hasta cerrarlos | Debe | Confirmado | Tras guardar, el aviso se va solo a los 5 s; con 10 s en Opciones, a los 10 s |
-| RF-059 | Cuadro Opciones organizado en pestañas; cada cambio se aplica al momento siempre que sea posible, Cancelar lo revierte, y hay un botón para restaurar las opciones predeterminadas | Debe | Confirmado | Mover el tamaño de los botones cambia la cinta al momento; Cancelar la deja como estaba |
+| RF-059 | Cuadro Opciones organizado en pestañas; cada cambio se aplica al momento siempre que sea posible, Cancelar lo revierte, y hay un botón para restaurar las opciones predeterminadas. En Apariencia, además del tamaño del texto, los botones y los iconos, un control para el tamaño de toda la cinta | Debe | Confirmado | Mover el tamaño de los botones cambia la cinta al momento; Cancelar la deja como estaba |
 | RF-060 | Por defecto la app respeta las barras del sistema (estado y navegación) y nada queda debajo de ellas; en Opciones hay un interruptor de pantalla completa que oculta las barras del sistema, que reaparecen al deslizar desde el borde | Debe | Confirmado | En la tablet la cinta no queda bajo la hora ni las notificaciones; con pantalla completa no se ven las barras y aparecen al deslizar desde arriba |
 | RF-061 | Cada botón de la cinta tiene un icono, definido en cinta.json; en Opciones se elige cómo se muestran los botones: solo texto, icono y texto, o solo icono. Cuando no se ve el nombre del botón, aparece como información emergente al pasar el ratón o mantener pulsado | Podría | Confirmado | Con "solo icono" la cinta muestra iconos y, al pasar el ratón por uno, sale su nombre; cambiar el modo en Opciones cambia la cinta al momento |
 | RF-062 | Cuadro Estilos para crear, modificar y eliminar estilos de párrafo y de carácter desde la app, como en Word: nombre, tipo, basado en, estilo del párrafo siguiente, fuente, párrafo y bordes. Incluye "Actualizar estilo para que coincida con la selección" y la opción de guardar el cambio también en estilos.json, para documentos nuevos (como "Documentos nuevos basados en esta plantilla" de Word) | Debe | Confirmado | Modificar Título 1 cambia todos sus párrafos y Word muestra el estilo cambiado; con la opción marcada, un documento nuevo ya trae el estilo cambiado |
@@ -138,7 +138,7 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 
 | Grupo | Herramientas |
 | --- | --- |
-| Páginas | Salto de página, Índice (RF-018) |
+| Páginas | Salto de página |
 | Tablas e ilustraciones | Tabla, Imagen |
 | Vínculos | Hipervínculo (RF-037) |
 | Encabezado y pie | Encabezado, pie de página, número de página (RF-033) |
@@ -373,6 +373,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-09 | 0.21 | Tras probar la 0.14.0: RF-031 (la etiqueta de un salto llega solo hasta el borde de su columna), RF-059 (tamaño de toda la cinta en Opciones); Índice se queda solo en Referencias |
 | 2026-12-09 | 0.20 | Añadidos RF-061 (iconos en los botones de la cinta y modo de visualización en Opciones, prioridad baja) y RF-062 (cuadro Estilos para crear, modificar y eliminar estilos) |
 | 2026-12-09 | 0.19 | Tras probar la 0.13.0: RF-030 (borrar saltos de sección y quitar los que sobran), RF-056 (Intro = Aceptar), RF-018 (Actualizar índice con clic derecho), la pestaña Inicio ya no repite el grupo Insertar (Índice pasa a Insertar > Páginas); añadidos RF-058 (avisos que se van solos), RF-059 (Opciones en pestañas, cambios al momento) y RF-060 (barras del sistema y pantalla completa) |
 | 2026-12-09 | 0.18 | RF-013: el foco va siempre a Buscar y Tab pasa a Reemplazar con; RF-056 se aplica a todo cuadro emergente; añadido RF-057 (Atrás y Esc cancelan lo que esté a medias y piden confirmación antes de salir de la app) |
