@@ -12,11 +12,13 @@ Los archivos se han copiado sin modificar (solo se ha cambiado el nombre del arc
 | Liberation Sans | Arial | Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. |
 | Liberation Serif | Times New Roman | (igual que Liberation Sans) |
 | Liberation Mono | Courier New | (igual que Liberation Sans) |
+| STIX Two Math | Cambria Math (ecuaciones) | Copyright 2001-2021 The STIX Fonts Project Authors (https://github.com/stipub/stixfonts). |
 
 Origen: paquetes de Debian fonts-crosextra-carlito (20230309), fonts-crosextra-caladea
 (20200211) y fonts-liberation (2.1.5), que distribuyen los archivos originales de
 https://github.com/googlefonts/carlito, https://github.com/huertatipografica/Caladea y
-https://github.com/liberationfonts/liberation-fonts.
+https://github.com/liberationfonts/liberation-fonts. STIX Two Math 2.12 viene del paquete npm
+@expo-google-fonts/stix-two-math, que distribuye el archivo de Google Fonts (https://github.com/stipub/stixfonts).
 
 ---
 
