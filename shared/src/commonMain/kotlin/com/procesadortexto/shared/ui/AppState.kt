@@ -331,6 +331,90 @@ class AppState(
 
     private fun canEdit(): Boolean = editor?.readOnly == false
 
+    // ---------------------------------------------------------- Buscar y reemplazar (RF-013)
+
+    /** Barra de búsqueda abierta; [findReplace] = también la fila de reemplazar (Ctrl+H). */
+    var findOpen by mutableStateOf(false)
+    var findReplace by mutableStateOf(false)
+    var findQuery by mutableStateOf("")
+    var replaceText by mutableStateOf("")
+    var findMatchCase by mutableStateOf(false)
+    var findWholeWord by mutableStateOf(false)
+    var findFocusRequests by mutableIntStateOf(0)
+
+    /** Coincidencias resaltadas en el documento, como el panel de búsqueda de Word. */
+    fun findMatches(): List<Selection> {
+        val e = editor ?: return emptyList()
+        @Suppress("UNUSED_VARIABLE") val v = version
+        return if (findOpen) e.findAll(findQuery, findMatchCase, findWholeWord) else emptyList()
+    }
+
+    /** "3 de 12": la coincidencia seleccionada y el total. */
+    fun findStatus(): String {
+        val all = findMatches()
+        if (findQuery.isEmpty()) return ""
+        if (all.isEmpty()) return "Sin resultados"
+        val s = editor?.selection
+        val k = all.indexOfFirst { it.start == s?.start && it.end == s.end }
+        return if (k >= 0) "${k + 1} de ${all.size}" else "${all.size} resultados"
+    }
+
+    fun findNext(backward: Boolean = false) {
+        val e = editor ?: return
+        if (e.findNext(findQuery, findMatchCase, findWholeWord, backward) == null && findQuery.isNotEmpty()) show("No se encuentra \"$findQuery\".")
+        changed()
+    }
+
+    fun replaceOne() {
+        editing { replaceCurrent(findQuery, replaceText, findMatchCase, findWholeWord) }
+        changed()
+    }
+
+    fun replaceAll() {
+        val e = editor ?: return
+        if (e.readOnly) return
+        val n = e.replaceAll(findQuery, replaceText, findMatchCase, findWholeWord)
+        show(if (n == 0) "No se encuentra \"$findQuery\"." else "Se han reemplazado $n coincidencias.")
+        changed()
+    }
+
+    fun closeFind() {
+        findOpen = false
+        focusRequests++
+    }
+
+    private fun openFind(replace: Boolean) {
+        findOpen = true
+        findReplace = replace
+        // Como Word: lo seleccionado (si es corto y de un párrafo) pasa a ser lo que se busca.
+        editor?.let { e ->
+            val s = e.selection
+            if (!s.isCollapsed && s.start.paragraph == s.end.paragraph) e.selectedText().takeIf { it.length in 1..80 }?.let { findQuery = it }
+        }
+        findFocusRequests++
+    }
+
+    // ---------------------------------------------------------- Cuadro Párrafo y brocha (RF-008, RF-039)
+
+    /** Cuadro Párrafo abierto con estos valores iniciales, o null. */
+    var paragraphDialog by mutableStateOf<DocxEditor.ParagraphFormat?>(null)
+
+    fun applyParagraphFormat(f: DocxEditor.ParagraphFormat) {
+        editing { applyParagraphFormat(f) }
+        focusRequests++
+    }
+
+    /** Brocha armada: la próxima selección con el ratón o el dedo recibe el formato copiado. */
+    var brushArmed by mutableStateOf(false)
+
+    /** Con la brocha armada, al soltar el ratón (o tocar) se pega el formato, como en Word. */
+    private fun applyBrush() {
+        if (!brushArmed) return
+        brushArmed = false
+        show(null)
+        editing { pasteFormat() }
+    }
+
     /**
      * Línea guía mientras se arrastra un marcador de la regla (RF-054), en píxeles desde el
      * borde izquierdo de la vista; se dibuja de arriba abajo sobre el documento, como en Word.
@@ -458,6 +542,24 @@ class AppState(
         m["cortar"] = CommandHandler(enabled = ::canEdit) { cut() }
         m["pegar"] = CommandHandler(enabled = ::canEdit) { paste() }
         m["seleccionarTodo"] = CommandHandler(enabled = hasDoc) { editor?.let { it.select(it.selectAll()); changed() } }
+        // Buscar y reemplazar (RF-013).
+        m["buscar"] = CommandHandler(enabled = hasDoc, checked = { findOpen && !findReplace }) { openFind(replace = false) }
+        m["reemplazar"] = CommandHandler(enabled = { canEdit() }, checked = { findOpen && findReplace }) { openFind(replace = true) }
+        // Cuadro Párrafo (RF-008).
+        m["parrafo"] = CommandHandler(enabled = { canEdit() }) { paragraphDialog = editor?.currentParagraphFormat() }
+        // Copiar formato (RF-039): la brocha copia y espera la próxima selección; Ctrl+Mayús+V lo pega.
+        m["copiarFormato"] = CommandHandler(enabled = { canEdit() }, checked = { brushArmed }) {
+            if (brushArmed) {
+                brushArmed = false
+            } else if (editor?.copyFormat() == true) {
+                brushArmed = true
+                show("Copiar formato: selecciona el texto que debe tomar el formato (Esc para cancelar).")
+            }
+        }
+        m["pegarFormato"] = CommandHandler(enabled = { canEdit() && version.let { editor?.hasCopiedFormat == true } }) {
+            brushArmed = false
+            editing { pasteFormat() }
+        }
         toggle("negrita", Toggle.BOLD)
         toggle("cursiva", Toggle.ITALIC)
         toggle("subrayado", Toggle.UNDERLINE)
@@ -764,6 +866,15 @@ class AppState(
             }
             Key.Escape -> {
                 composer.reset()
+                if (brushArmed) {
+                    brushArmed = false
+                    show(null)
+                    return true
+                }
+                if (findOpen) {
+                    findOpen = false
+                    return true
+                }
                 if (!e.selection.isCollapsed) move(focus)
                 return true
             }
@@ -963,6 +1074,7 @@ class AppState(
         when (p.kind) {
             PagePointer.Kind.TAP -> {
                 e.select(Selection(pos))
+                applyBrush()
             }
             PagePointer.Kind.PRESS -> {
                 contextMenuAt = null
@@ -989,7 +1101,7 @@ class AppState(
                 }
                 e.select(if (unit.start < a.start) Selection(a.end, unit.start) else Selection(a.start, maxOf(unit.end, a.end)))
             }
-            PagePointer.Kind.RELEASE -> {}
+            PagePointer.Kind.RELEASE -> applyBrush()
             PagePointer.Kind.SECONDARY -> {
                 // Clic derecho fuera de la selección coloca el cursor (como Word) y abre el menú.
                 val s = e.selection
