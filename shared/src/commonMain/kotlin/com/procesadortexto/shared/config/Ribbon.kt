@@ -69,7 +69,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 4
+        const val CURRENT_VERSION = 5
 
         /** Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final). */
         private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?)
@@ -80,6 +80,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(2, "Tabla", "Bordes", "colorBorde", "bordesTabla"),
             NewButton(2, "Vista", "Mostrar", "regla", null),
             NewButton(3, "Inicio", "Portapapeles", "copiarEstilo", null),
+            NewButton(5, "Insertar", "Símbolos", "referenciaEcuaciones", null),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
@@ -112,6 +113,8 @@ data class UiConfig(
     val ruler: Boolean = false,
     /** Panel de navegación con los títulos a la izquierda (RF-017, Vista > Mostrar). */
     val navigationPane: Boolean = false,
+    /** Panel de símbolos de ecuación a la derecha (RF-021, Vista > Mostrar). */
+    val equationPane: Boolean = false,
     /** Símbolos usados recientemente en Insertar símbolo (RF-042), el más reciente primero. */
     val recentSymbols: List<String> = emptyList(),
     /** Segundos que se ven los avisos (guardado, etc.) antes de irse solos; 0 = no se van. */
@@ -132,6 +135,7 @@ data class UiConfig(
             "versionesHistorial" to historyVersions,
             "regla" to ruler,
             "panelNavegacion" to navigationPane,
+            "panelSimbolos" to equationPane,
             "simbolosRecientes" to recentSymbols,
             "segundosAviso" to noticeSeconds,
             "pantallaCompleta" to fullScreen,
@@ -171,6 +175,8 @@ data class UiConfig(
                 ruler = (o["regla"] ?: false) as? Boolean ?: throw ConfigException("\"regla\" debe ser true o false"),
                 navigationPane = (o["panelNavegacion"] ?: false) as? Boolean
                     ?: throw ConfigException("\"panelNavegacion\" debe ser true o false"),
+                equationPane = (o["panelSimbolos"] ?: false) as? Boolean
+                    ?: throw ConfigException("\"panelSimbolos\" debe ser true o false"),
                 recentSymbols = (o["simbolosRecientes"] ?: emptyList<Any?>()).asList("\"simbolosRecientes\"")
                     .map { it.asText("Cada símbolo de \"simbolosRecientes\"") }.take(MAX_RECENT_SYMBOLS),
                 noticeSeconds = num("segundosAviso", d.noticeSeconds, 0f..120f),

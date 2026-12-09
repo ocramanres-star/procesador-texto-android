@@ -35,7 +35,16 @@ class TrueTypeFont private constructor(
     val isItalic: Boolean,
     private val advances: IntArray,
     private val cmap: CharacterMap,
+    /** Tabla MATH (constantes de OpenType Math), solo en fuentes de ecuaciones (STIX Two Math). */
+    val math: MathConstants? = null,
+    private val outlines: GlyphOutlines? = null,
 ) {
+    /**
+     * Caja de la tinta del carácter (xMin, yMin, xMax, yMax) en unidades de la fuente, o null
+     * si la fuente no tiene contornos TrueType. La usa el motor de ecuaciones (RF-019).
+     */
+    fun glyphBounds(codePoint: Int): IntArray? = outlines?.bounds(glyphId(codePoint))
+
     /** Número de glifo del carácter, o 0 si la fuente no lo tiene. */
     fun glyphId(codePoint: Int): Int = cmap.glyphId(codePoint)
 
@@ -120,6 +129,8 @@ class TrueTypeFont private constructor(
             }
 
             val cmap = CharacterMap.parse(r, table("cmap"))
+            val outlines = tables["loca"]?.let { loca -> tables["glyf"]?.let { glyf -> GlyphOutlines(r, loca, glyf, r.s16(head + 50), numGlyphs) } }
+            val math = tables["MATH"]?.let { MathConstants.parse(r, it) }
             val family = tables["name"]?.let { readFamilyName(r, it) } ?: ""
 
             return TrueTypeFont(
@@ -136,6 +147,8 @@ class TrueTypeFont private constructor(
                 isItalic = (fsSelection and 0x01) != 0 || (macStyle and 2) != 0,
                 advances = advances,
                 cmap = cmap,
+                math = math,
+                outlines = outlines,
             )
         }
 
@@ -244,6 +257,87 @@ internal class CharacterMap private constructor(
 }
 
 /** Lectura de enteros big-endian del archivo de fuente. */
+/** Cajas de los glifos de la tabla glyf (se leen al pedirlas). */
+internal class GlyphOutlines(private val r: Reader, private val loca: Int, private val glyf: Int, private val longOffsets: Int, private val numGlyphs: Int) {
+    private val cache = HashMap<Int, IntArray?>()
+
+    fun bounds(glyph: Int): IntArray? = cache.getOrPut(glyph) {
+        if (glyph < 0 || glyph >= numGlyphs) return@getOrPut null
+        val (start, end) = if (longOffsets == 1) {
+            r.u32(loca + glyph * 4).toInt() to r.u32(loca + glyph * 4 + 4).toInt()
+        } else {
+            r.u16(loca + glyph * 2) * 2 to r.u16(loca + glyph * 2 + 2) * 2
+        }
+        if (end <= start) intArrayOf(0, 0, 0, 0) else {
+            val g = glyf + start
+            intArrayOf(r.s16(g + 2), r.s16(g + 4), r.s16(g + 6), r.s16(g + 8))
+        }
+    }
+}
+
+/**
+ * Constantes de la tabla MATH de OpenType (en unidades de la fuente) que usa el motor de
+ * ecuaciones para colocar fracciones, índices, raíces y límites como Word (RF-019).
+ */
+class MathConstants(private val values: IntArray) {
+    val scriptPercent: Int get() = values[0]
+    val scriptScriptPercent: Int get() = values[1]
+    val displayOperatorMinHeight: Int get() = values[3]
+    private fun v(offset: Int) = values[offset / 2]
+    val axisHeight get() = v(12)
+    val accentBaseHeight get() = v(16)
+    val subscriptShiftDown get() = v(24)
+    val subscriptTopMax get() = v(28)
+    val subscriptBaselineDropMin get() = v(32)
+    val superscriptShiftUp get() = v(36)
+    val superscriptShiftUpCramped get() = v(40)
+    val superscriptBottomMin get() = v(44)
+    val superscriptBaselineDropMax get() = v(48)
+    val subSuperscriptGapMin get() = v(52)
+    val superscriptBottomMaxWithSubscript get() = v(56)
+    val spaceAfterScript get() = v(60)
+    val upperLimitGapMin get() = v(64)
+    val upperLimitBaselineRiseMin get() = v(68)
+    val lowerLimitGapMin get() = v(72)
+    val lowerLimitBaselineDropMin get() = v(76)
+    val fractionNumeratorShiftUp get() = v(120)
+    val fractionNumeratorDisplayStyleShiftUp get() = v(124)
+    val fractionDenominatorShiftDown get() = v(128)
+    val fractionDenominatorDisplayStyleShiftDown get() = v(132)
+    val fractionNumeratorGapMin get() = v(136)
+    val fractionNumDisplayStyleGapMin get() = v(140)
+    val fractionRuleThickness get() = v(144)
+    val fractionDenominatorGapMin get() = v(148)
+    val fractionDenomDisplayStyleGapMin get() = v(152)
+    val overbarVerticalGap get() = v(164)
+    val overbarRuleThickness get() = v(168)
+    val overbarExtraAscender get() = v(172)
+    val underbarVerticalGap get() = v(176)
+    val underbarRuleThickness get() = v(180)
+    val radicalVerticalGap get() = v(188)
+    val radicalDisplayStyleVerticalGap get() = v(192)
+    val radicalRuleThickness get() = v(196)
+    val radicalExtraAscender get() = v(200)
+    val radicalKernBeforeDegree get() = v(204)
+    val radicalKernAfterDegree get() = v(208)
+    val radicalDegreeBottomRaisePercent get() = values[106]
+
+    companion object {
+        internal fun parse(r: Reader, math: Int): MathConstants {
+            val c = math + r.u16(math + 4)
+            // 4 valores de 16 bits, 51 registros MathValueRecord (valor + desplazamiento) y un último de 16 bits.
+            val values = IntArray(107)
+            for (k in 0 until 4) values[k] = r.s16(c + k * 2)
+            for (k in 0 until 51) {
+                val off = 8 + k * 4
+                values[off / 2] = r.s16(c + off)
+            }
+            values[106] = r.s16(c + 212)
+            return MathConstants(values)
+        }
+    }
+}
+
 internal class Reader(private val b: ByteArray) {
     fun u8(at: Int): Int {
         if (at < 0 || at >= b.size) throw FontFormatException("Fuente truncada")

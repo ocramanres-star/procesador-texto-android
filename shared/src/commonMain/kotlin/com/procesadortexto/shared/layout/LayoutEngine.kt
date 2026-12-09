@@ -893,6 +893,10 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 TokenKind.IMAGE -> t.image?.let { img ->
                     texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description, line.paragraph, t.srcStart, img.crop)
                 }
+                TokenKind.EQUATION -> t.math?.let { box ->
+                    for (item in box.items) texts += shiftItem(item, x, baseline)
+                    if (line.paragraph >= 0) texts += EquationBox(x, baseline - box.ascent, box.width, box.ascent + box.descent, line.paragraph, t.srcStart)
+                }
                 else -> {}
             }
         }
@@ -937,6 +941,13 @@ class LayoutEngine(private val fonts: FontCatalog) {
         if (line.paragraph >= 0) out += caretLine(line, originX, top)
     }
 
+    private fun shiftItem(item: PageItem, dx: Float, dy: Float): PageItem = when (item) {
+        is TextItem -> TextItem(item.x + dx, item.baseline + dy, item.text, item.face, item.sizePt, item.color, item.width, item.letterSpacing, item.scaleY)
+        is LineItem -> LineItem(item.x1 + dx, item.y1 + dy, item.x2 + dx, item.y2 + dy, item.thickness, item.color, item.style)
+        is RectItem -> RectItem(item.x + dx, item.y + dy, item.width, item.height, item.color)
+        else -> item
+    }
+
     /** Dónde va el cursor en cada posición de la línea (Fase 3: RF-005). */
     private fun caretLine(line: LineBox, originX: Float, top: Float): CaretLine {
         val offsets = ArrayList<Int>()
@@ -955,7 +966,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                         xs += x + adv[k] * scale
                     }
                 }
-                TokenKind.TAB, TokenKind.IMAGE, TokenKind.ANCHOR -> {
+                TokenKind.TAB, TokenKind.IMAGE, TokenKind.ANCHOR, TokenKind.EQUATION -> {
                     offsets += t.srcStart
                     xs += x
                     offsets += t.srcStart + 1

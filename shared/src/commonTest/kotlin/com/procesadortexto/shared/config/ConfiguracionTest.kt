@@ -13,7 +13,7 @@ class ConfiguracionTest {
         val storage = MemoryConfigStorage()
         val c = AppConfig.load(storage, CommandCatalog.ids)
         assertEquals(emptyList(), c.errors)
-        assertEquals(setOf("atajos.json", "cinta.json", "interfaz.json", "teclado.json", "estilos.json"), storage.files.keys)
+        assertEquals(setOf("atajos.json", "cinta.json", "interfaz.json", "teclado.json", "estilos.json", "simbolos.json"), storage.files.keys)
         assertEquals("negrita", c.shortcuts.commandFor(KeyChord(ctrl = true, shift = false, alt = false, key = "N")))
         assertEquals("saltoPagina", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Intro")))
         assertEquals("mostrarTodo", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Mayús+8")))

@@ -27,7 +27,9 @@ class CapturaAppTest {
             override fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = onPicked(null)
         }
         ImageComposeScene(w, h, Density(2.75f, System.getenv("CAPTURAR_ESCALA")?.toFloat() ?: 1f)) {
-            App(files, PickedFile(doc.name) { doc.readBytes() })
+            // CAPTURAR_INTERFAZ: contenido de interfaz.json (p. ej. con paneles abiertos).
+            val storage = com.procesadortexto.shared.config.MemoryConfigStorage().also { st -> System.getenv("CAPTURAR_INTERFAZ")?.let { st.files["interfaz.json"] = it } }
+            App(files, PickedFile(doc.name) { doc.readBytes() }, storage)
         }.use { scene ->
             var t = 0L
             repeat(60) {

@@ -154,7 +154,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val segs = segments(s)
         return segs.joinToString("\n") { (i, a, b) ->
             val text = source(i).text
-            text.substring(a.coerceAtMost(text.length), b.coerceIn(a, text.length)).replace("￼", "")
+            text.substring(a.coerceAtMost(text.length), b.coerceIn(a, text.length)).replace("￼", "").replace(com.procesadortexto.shared.model.DocxModelReader.EQUATION_MARK, "")
         }
     }
 
@@ -178,6 +178,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 is com.procesadortexto.shared.model.ColumnBreak -> inline.props
                 is com.procesadortexto.shared.model.InlineImage -> inline.props
                 is com.procesadortexto.shared.model.FloatingImage -> inline.props
+                is com.procesadortexto.shared.model.EquationInline -> inline.props
             }
             if (target < pos + len) {
                 found = props
@@ -668,7 +669,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val next = src.pieces.firstOrNull { it.start >= offset && (prev == null || it.start >= prev.end) }
         val run: XmlElement
         when {
-            prev != null && prev.kind != PieceKind.PROTECTED -> {
+            prev != null && prev.kind != PieceKind.PROTECTED && OoxmlEdit.runOf(prev.node) != null -> {
                 val ref = OoxmlEdit.runOf(prev.node)!!
                 run = OoxmlEdit.newRun(w, child(ref, "rPr"))
                 if (prev.kind == PieceKind.TEXT && offset < prev.end) {
@@ -684,7 +685,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 val anchor = OoxmlEdit.runOf(prev.node) ?: prev.node
                 OoxmlEdit.insertAfter(anchor, run)
             }
-            next != null && next.kind != PieceKind.PROTECTED -> {
+            next != null && next.kind != PieceKind.PROTECTED && OoxmlEdit.runOf(next.node) != null -> {
                 val ref = OoxmlEdit.runOf(next.node)!!
                 run = OoxmlEdit.newRun(w, child(ref, "rPr"))
                 val startRun = if (next.kind == PieceKind.TEXT) OoxmlEdit.splitAtText(next.node, 0) ?: ref else OoxmlEdit.splitRunBefore(ref, next.node)
@@ -3367,6 +3368,113 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
+    // ------------------------------------------------------------ Ecuaciones (RF-019, DOCX-014)
+
+    /** Una ecuación del documento: en qué párrafo y posición está y su contenido. */
+    class EquationRef(val paragraph: Int, val offset: Int, val equation: com.procesadortexto.shared.math.MathEquation)
+
+    /** m:oMath o m:oMathPara que ocupa la posición [offset] del párrafo [i], o null. */
+    private fun equationElementAt(i: Int, offset: Int): XmlElement? {
+        if (i !in paragraphs.indices) return null
+        return view.scan(element(i)).pieces.firstOrNull {
+            it.start == offset && it.kind == PieceKind.ATOM && (it.node.localName == "oMath" || it.node.localName == "oMathPara")
+        }?.node
+    }
+
+    fun equationAt(i: Int, offset: Int): EquationRef? {
+        val e = equationElementAt(i, offset) ?: return null
+        val eq = com.procesadortexto.shared.math.OmmlReader.equation(e)
+        val alone = view.scan(element(i)).length == 1
+        return EquationRef(i, offset, if (alone) eq.copy(display = true) else eq)
+    }
+
+    /** Ecuación seleccionada (la selección es justo una ecuación), o null. */
+    fun selectedEquation(): EquationRef? {
+        val s = selection
+        if (s.start.paragraph != s.end.paragraph || s.end.offset - s.start.offset != 1) return null
+        return equationAt(s.start.paragraph, s.start.offset)
+    }
+
+    /** Selecciona la ecuación de [paragraph] en [offset] (clic sobre ella). */
+    fun equationSelection(paragraph: Int, offset: Int): Selection? =
+        equationElementAt(paragraph, offset)?.let { Selection(DocPos(paragraph, offset), DocPos(paragraph, offset + 1)) }
+
+    private fun equationElement(p: XmlElement, eq: com.procesadortexto.shared.math.MathEquation): XmlElement {
+        val m = prefixFor(MATH_NS, "m")
+        val w = ns(p).removeSuffix(":").ifEmpty { "w" }
+        return com.procesadortexto.shared.math.OmmlWriter(m, w).equation(eq)
+    }
+
+    /** Pone [node] como hermano de las w:r del párrafo, en la posición [pos] (partiendo el texto si hace falta). */
+    private fun insertSiblingRaw(pos: RawPos, node: XmlElement) {
+        val p = pos.p
+        val src = view.scan(p)
+        val offset = pos.offset
+        val inside = src.pieces.firstOrNull { it.kind == PieceKind.TEXT && it.start < offset && offset < it.end }
+        val before: XmlElement? = if (inside != null) {
+            OoxmlEdit.splitAtText(inside.node, offset - inside.start)
+        } else {
+            src.pieces.firstOrNull { it.start >= offset }?.let { next ->
+                val run = OoxmlEdit.runOf(next.node)
+                if (run != null) OoxmlEdit.splitRunBefore(run, next.node) else next.node
+            }
+        }
+        if (before?.parent != null) OoxmlEdit.insertBefore(before, node) else p.addChild(node)
+    }
+
+    /**
+     * Inserta una ecuación en el cursor (Insertar > Ecuación, RF-019), en lugar de lo seleccionado.
+     * En un párrafo vacío va en su propia línea (m:oMathPara), como en Word. Queda seleccionada.
+     */
+    fun insertEquation(row: com.procesadortexto.shared.math.MathRow): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val s = selection
+        return edit(selectionElements(s)) {
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            val alone = view.scan(pos.p).length == 0
+            insertSiblingRaw(pos, equationElement(pos.p, com.procesadortexto.shared.math.MathEquation(row, display = alone)))
+            Selection(DocPos(pos.index, pos.offset), DocPos(pos.index, pos.offset + 1))
+        }
+    }
+
+    /** Cambia el contenido de la ecuación [ref] (editor de ecuaciones); conserva si va en su propia línea. */
+    fun replaceEquation(ref: EquationRef, row: com.procesadortexto.shared.math.MathRow): Boolean {
+        val old = equationElementAt(ref.paragraph, ref.offset) ?: return false
+        val p = element(ref.paragraph)
+        return edit(listOf(p)) {
+            val para = old.localName == "oMathPara"
+            val jc = if (para) com.procesadortexto.shared.math.OmmlReader.equation(old).justification else null
+            val e = equationElement(p, com.procesadortexto.shared.math.MathEquation(row, display = para, justification = jc))
+            OoxmlEdit.insertBefore(old, e)
+            old.parent?.removeChild(old)
+            Selection(DocPos(ref.paragraph, ref.offset), DocPos(ref.paragraph, ref.offset + 1))
+        }
+    }
+
+    /** Copia del XML de la ecuación seleccionada, para pegarla igual (con sus propiedades) en el mismo documento. */
+    fun selectedEquationCopy(): XmlElement? {
+        val ref = selectedEquation() ?: return null
+        return equationElementAt(ref.paragraph, ref.offset)?.deepCopy()
+    }
+
+    /** Pega una ecuación copiada con [selectedEquationCopy] en el cursor. */
+    fun pasteEquation(copy: XmlElement): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val s = selection
+        return edit(selectionElements(s)) {
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            val alone = view.scan(pos.p).length == 0
+            val e = copy.deepCopy()
+            val node = when {
+                e.localName == "oMathPara" && !alone -> e.childElements.firstOrNull { it.localName == "oMath" } ?: e
+                e.localName == "oMath" && alone -> XmlElement(e.prefix.let { if (it.isEmpty()) "oMathPara" else "$it:oMathPara" }).apply { addChild(e) }
+                else -> e
+            }
+            insertSiblingRaw(pos, node)
+            Selection(DocPos(pos.index, pos.offset + 1))
+        }
+    }
+
     /** w:drawing con una imagen (en línea o flotante) que ocupa la posición [offset] del párrafo [i], o null. */
     private fun drawingAt(i: Int, offset: Int): XmlElement? {
         if (i !in paragraphs.indices) return null
@@ -3791,6 +3899,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
         const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         const val HYPERLINK_REL = "$REL_NS/hyperlink"
+        const val MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
         const val WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
         const val A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
         /** Orden de los hijos de wp:anchor (CT_Anchor). */

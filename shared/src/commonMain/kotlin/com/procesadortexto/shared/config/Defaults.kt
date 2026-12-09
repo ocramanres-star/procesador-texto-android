@@ -101,7 +101,9 @@ internal object Defaults {
     "hipervinculo": ["Ctrl+K"],
     "copiarFormato": ["Ctrl+Mayús+C"],
     "pegarFormato": ["Ctrl+Mayús+V"],
-    "cambiarDocumento": ["Ctrl+Tab"]
+    "cambiarDocumento": ["Ctrl+Tab"],
+    "ecuacion": ["Alt+Mayús+0"],
+    "panelSimbolos": ["Alt+Mayús+S"]
   }
 }
 """.trimStart()
@@ -110,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 4,
+  "version": 5,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
@@ -139,7 +141,7 @@ internal object Defaults {
         { "nombre": "Tablas e ilustraciones", "botones": ["tabla", "imagen"] },
         { "nombre": "Vínculos", "botones": ["hipervinculo"] },
         { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
-        { "nombre": "Símbolos", "botones": ["ecuacion", "simbolo"] }
+        { "nombre": "Símbolos", "botones": ["ecuacion", "simbolo", "referenciaEcuaciones"] }
       ]
     },
     {

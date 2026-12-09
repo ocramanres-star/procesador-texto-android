@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.procesadortexto.shared.layout.CellBox
+import com.procesadortexto.shared.layout.EquationBox
 import com.procesadortexto.shared.layout.CaretLine
 import com.procesadortexto.shared.layout.ImageItem
 import com.procesadortexto.shared.layout.LineItem
@@ -278,7 +279,7 @@ private fun PageCanvas(
                 is LineItem -> drawLineItem(item, s)
                 is TextItem -> texts[item]?.let { drawTextItem(item, it, s) }
                 is ImageItem -> drawImageItem(item, images[item], s)
-                is CaretLine, is CellBox -> {}
+                is CaretLine, is CellBox, is EquationBox -> {}
             }
         }
         for ((mark, layout) in marks) drawMark(mark, layout, s)
@@ -492,6 +493,7 @@ private fun DrawScope.drawTextItem(item: TextItem, layout: TextLayoutResult, s: 
     withTransform({
         scale(k, k, pivot = Offset.Zero)
         if (stretch != 1f) scale(stretch, 1f, pivot = Offset(item.x * REF, 0f))
+        if (item.scaleY != 1f) scale(1f, item.scaleY, pivot = Offset(0f, item.baseline * REF))
     }) {
         drawText(layout, color = Color(item.color), topLeft = Offset(item.x * REF, item.baseline * REF - layout.firstBaseline))
     }

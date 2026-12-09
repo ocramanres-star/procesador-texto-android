@@ -86,6 +86,7 @@ object CommandCatalog {
         CommandInfo("recortar", "Recortar", "⌗", "RF-027"),
         CommandInfo("tabla", "Tabla", "▦", "RF-011"),
         CommandInfo("ecuacion", "Ecuación", "π", "RF-019"),
+        CommandInfo("referenciaEcuaciones", "Atajos de ecuaciones", null, "RF-022"),
         CommandInfo("indice", "Índice", null, "RF-018"),
         CommandInfo("actualizarIndice", "Actualizar índice", null, "RF-018"),
         CommandInfo("saltoPagina", "Salto de página", "⤓", "RF-029"),

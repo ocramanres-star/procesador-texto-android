@@ -17,6 +17,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import com.procesadortexto.shared.layout.CellBox
+import com.procesadortexto.shared.layout.EquationBox
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.layout.ImageItem
@@ -89,7 +90,7 @@ class AppState(
         private set
 
     var doc by mutableStateOf<OpenDocument?>(null)
-        private set
+        internal set
 
     /** Cambia con cada edición o movimiento del cursor (redibuja). */
     var version by mutableIntStateOf(0)
@@ -132,6 +133,7 @@ class AppState(
                 show(null)
             }
             contextMenuAt != null -> contextMenuAt = null
+            equationEdit != null -> cancelEquation()
             findOpen -> closeFind()
             else -> confirmExit = true
         }
@@ -361,6 +363,145 @@ class AppState(
     }
 
     private fun canEdit(): Boolean = editor?.readOnly == false
+
+    // ---------------------------------------------------------- Ecuaciones (RF-019 a RF-022)
+
+    /** Ecuación que se está editando en la barra de ecuación: su texto lineal al abrirla y si es nueva. */
+    class EquationEdit(val initial: String, val ref: DocxEditor.EquationRef, val isNew: Boolean)
+
+    var equationEdit by mutableStateOf<EquationEdit?>(null)
+        private set
+
+    /** Texto lineal que hay ahora en la barra de ecuación. */
+    var equationText by mutableStateOf("")
+
+    /** Texto que el panel de ecuaciones manda a la barra (se inserta en su cursor). */
+    var equationInsert by mutableStateOf<String?>(null)
+
+    /** Pide el foco para el campo de la barra de ecuación. */
+    var equationFocusRequests by mutableIntStateOf(0)
+
+    /** Pasos de deshacer que ha dejado la vista previa de la ecuación (se quitan al cambiarla). */
+    private var equationSteps = 0
+
+    /** Atajos de simbolos.json (\alpha, \frac…), RF-020. */
+    val equationShortcuts: Map<String, String> get() = config.symbols.shortcuts
+
+    /**
+     * Insertar > Ecuación (o doble clic en una): abre la barra de ecuación con la ecuación
+     * seleccionada o con una nueva en el cursor. Lo escrito se ve en el documento al momento.
+     */
+    fun openEquation(text: String? = null) {
+        val e = editor ?: return
+        if (!canEdit()) return
+        if (equationEdit != null) {
+            text?.let { equationInsert = it }
+            equationFocusRequests++
+            return
+        }
+        val ref = e.selectedEquation()
+        if (ref != null) {
+            equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row), ref, isNew = false)
+            equationText = equationEdit!!.initial
+        } else {
+            val before = e.undoDepth
+            editing { insertEquation(emptyList()) }
+            val created = e.selectedEquation() ?: return
+            equationSteps = if (e.undoDepth > before) 1 else 0
+            equationEdit = EquationEdit("", created, isNew = true)
+            equationText = ""
+        }
+        text?.let { equationInsert = it }
+        ownFocus = true
+        equationFocusRequests++
+    }
+
+    /** Doble clic sobre una ecuación: la selecciona y abre el editor. */
+    fun editEquationAt(paragraph: Int, offset: Int) {
+        val e = editor ?: return
+        e.equationSelection(paragraph, offset)?.let { e.select(it) } ?: return
+        changed()
+        openEquation()
+    }
+
+    /** Vista previa en vivo: la ecuación del documento pasa a ser [text] (formato lineal). */
+    fun previewEquation(text: String) {
+        val d = equationEdit ?: return
+        val e = editor ?: return
+        val keep = if (d.isNew) 1 else 0
+        while (equationSteps > keep) {
+            e.undo()
+            equationSteps--
+        }
+        if (d.isNew || text != d.initial) {
+            val row = com.procesadortexto.shared.math.LinearMath.parse(text, equationShortcuts)
+            val before = e.undoDepth
+            e.replaceEquation(d.ref, row)
+            if (e.undoDepth > before) equationSteps++
+        }
+        e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset), DocPos(d.ref.paragraph, d.ref.offset + 1)))
+        keepView = true
+        changed()
+    }
+
+    /** Aceptar (Intro): la ecuación queda escrita, en un solo paso de deshacer. */
+    fun acceptEquation(text: String) {
+        val d = equationEdit ?: return
+        val e = editor ?: return
+        while (equationSteps > 0) {
+            e.undo()
+            equationSteps--
+        }
+        val row = com.procesadortexto.shared.math.LinearMath.parse(text, equationShortcuts)
+        if (d.isNew) {
+            if (row.isNotEmpty()) e.insertEquation(row)
+        } else if (text != d.initial) {
+            e.replaceEquation(d.ref, row)
+        }
+        // El cursor queda detrás de la ecuación, para seguir escribiendo.
+        if (!d.isNew || row.isNotEmpty()) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset + 1)))
+        equationEdit = null
+        equationInsert = null
+        keepView = true
+        changed()
+        focusRequests++
+    }
+
+    /** Cancelar (Esc): el documento queda como estaba antes de abrir la barra. */
+    fun cancelEquation() {
+        val e = editor
+        while (equationSteps > 0 && e != null) {
+            e.undo()
+            equationSteps--
+        }
+        equationEdit = null
+        equationInsert = null
+        keepView = true
+        changed()
+        focusRequests++
+    }
+
+    /** Botón del panel de ecuaciones: va a la barra de ecuación (y la abre si hace falta). */
+    fun insertEquationSymbol(text: String) {
+        if (equationEdit != null) {
+            equationInsert = text
+            equationFocusRequests++
+        } else {
+            openEquation(text)
+        }
+    }
+
+    /** Documento de referencia con los atajos de simbolos.json (RF-022), como documento nuevo. */
+    fun openEquationReference() {
+        scope.launch {
+            val fonts = DocumentFonts.catalog()
+            val bytes = withContext(Dispatchers.Default) { com.procesadortexto.shared.editing.EquationReference.create(config.symbols, config.styles) }
+            val editor = DocxEditor(DocxDocument.open(bytes), fonts).also { it.stylesConfig = config.styles }
+            guardUnsaved {
+                scope.launch { setDocument(OpenDocument("Atajos de ecuaciones.docx", null, editor, null, emptyList())) }
+            }
+        }
+    }
 
     // ---------------------------------------------------------- Buscar y reemplazar (RF-013)
 
@@ -920,6 +1061,9 @@ class AppState(
         // Panel de navegación (RF-017) e Insertar símbolo (RF-042).
         m["panelNavegacion"] = CommandHandler(checked = { ui.navigationPane }) { saveUi(ui.copy(navigationPane = !ui.navigationPane)) }
         m["simbolo"] = CommandHandler(enabled = { canEdit() }) { symbolDialogOpen = true }
+        m["ecuacion"] = CommandHandler(enabled = { canEdit() }) { openEquation() }
+        m["panelSimbolos"] = CommandHandler(checked = { ui.equationPane }) { saveUi(ui.copy(equationPane = !ui.equationPane)) }
+        m["referenciaEcuaciones"] = CommandHandler { openEquationReference() }
         return m
     }
 
@@ -1027,7 +1171,15 @@ class AppState(
         // Una imagen seleccionada se recuerda para pegarla dentro de la app (RF-012).
         copiedImage = e.selectedImageData()
         // Con sus cambios (tamaño, recorte, ajuste) si se pega en el mismo documento.
-        copiedDrawing = e.selectedDrawingCopy()?.let { it to e }
+        copiedDrawing = (e.selectedDrawingCopy() ?: e.selectedEquationCopy())?.let { it to e }
+        // Una ecuación sola se copia como su formato lineal (se pega igual en otra app).
+        e.selectedEquation()?.let { ref ->
+            val linear = com.procesadortexto.shared.math.LinearMath.write(ref.equation.row)
+            clipboard?.setText(linear)
+            copiedImageMark = linear
+            copiedImage = ByteArray(0)
+            return
+        }
         val text = e.selectedText()
         if (text.isNotEmpty()) clipboard?.setText(text)
         else if (copiedImage != null) clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it })
@@ -1049,6 +1201,15 @@ class AppState(
         val own = copiedImage
         if (own != null && text == copiedImageMark) {
             val drawing = copiedDrawing?.takeIf { it.second === editor }?.first
+            if (drawing != null && (drawing.localName == "oMath" || drawing.localName == "oMathPara")) {
+                editing { pasteEquation(drawing) }
+                return
+            }
+            if (own.isEmpty()) {
+                // Una ecuación copiada de otro documento: se vuelve a construir desde su formato lineal.
+                editing { insertEquation(com.procesadortexto.shared.math.LinearMath.parse(text ?: "", equationShortcuts)) }
+                return
+            }
             editing { if (drawing != null) pasteDrawing(drawing) else insertImage(own) }
             return
         }
@@ -1594,6 +1755,7 @@ class AppState(
             return
         }
         if (imagePointer(p)) return
+        if (equationPointer(p)) return
         if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP) {
             tableDrag = null
             val (page, y) = pageOf(p)
@@ -1667,6 +1829,48 @@ class AppState(
             }
         }
         changed()
+    }
+
+    private fun equationBoxAt(page: Int, x: Float, y: Float): EquationBox? =
+        editor?.pages?.getOrNull(page)?.items?.lastOrNull { it is EquationBox && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height } as EquationBox?
+
+    /**
+     * Clic sobre una ecuación (RF-019): la selecciona; doble clic (o doble toque) la abre en el
+     * editor; clic derecho la selecciona y abre el menú. Con la barra de ecuación abierta, un
+     * clic en otra parte del documento acepta la ecuación, como al salir de ella en Word.
+     */
+    private fun equationPointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        val press = p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP || p.kind == PagePointer.Kind.SECONDARY
+        if (!press) return false
+        val (page, y) = pageOf(p)
+        val box = if (p.shift) null else equationBoxAt(page, p.x, y)
+        val editing = equationEdit
+        if (editing != null) {
+            if (box != null && box.paragraph == editing.ref.paragraph && box.offset == editing.ref.offset) {
+                equationFocusRequests++
+                return true
+            }
+            acceptEquation(equationText)
+        }
+        if (box == null) return false
+        val sel = e.equationSelection(box.paragraph, box.offset) ?: return false
+        composer.reset()
+        desiredX = null
+        e.select(sel)
+        keepView = true
+        when {
+            p.kind == PagePointer.Kind.SECONDARY -> contextMenuAt = p.viewX to p.viewY
+            p.clicks >= 2 && canEdit() -> {
+                contextMenuAt = null
+                changed()
+                openEquation()
+                return true
+            }
+            else -> contextMenuAt = null
+        }
+        changed()
+        return true
     }
 
     // ------------------------------------------------------------ Barra inferior

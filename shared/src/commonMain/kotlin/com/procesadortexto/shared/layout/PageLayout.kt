@@ -51,7 +51,15 @@ class TextItem(
     val width: Float,
     /** Espaciado adicional entre caracteres, en puntos. */
     val letterSpacing: Float = 0f,
+    /** Estiramiento vertical desde la línea base (paréntesis y raíces grandes de las ecuaciones, RF-019). */
+    val scaleY: Float = 1f,
 ) : PageItem
+
+/**
+ * Hueco de una ecuación en la página (no se dibuja: sus partes son TextItem y LineItem):
+ * para seleccionarla y abrir el editor de ecuaciones con un doble clic (RF-019).
+ */
+class EquationBox(val x: Float, val y: Float, val width: Float, val height: Float, val paragraph: Int, val offset: Int) : PageItem
 
 /** Rectángulo relleno: resaltado, sombreado de texto, de párrafo o de celda. */
 class RectItem(val x: Float, val y: Float, val width: Float, val height: Float, val color: Long) : PageItem

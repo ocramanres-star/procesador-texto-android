@@ -78,6 +78,8 @@ import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.ParagraphDialog
 import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
+import com.procesadortexto.shared.ui.EquationBar
+import com.procesadortexto.shared.ui.EquationPane
 import com.procesadortexto.shared.ui.MovableDialog
 import com.procesadortexto.shared.ui.SymbolDialog
 import com.procesadortexto.shared.ui.HyperlinkDialog
@@ -171,10 +173,12 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 )
                 }
                 if (state.findOpen) FindBar(state)
+                if (state.equationEdit != null) EquationBar(state)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
                     DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
+                    if (ui.equationPane && state.doc != null) EquationPane(state)
                 }
                 StatusBar(state)
             }
@@ -482,7 +486,9 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         // Clic derecho en el índice: actualizarlo, como "Actualizar campo" de Word (RF-018).
                         val onToc = state.editor?.let { e -> e.isInTableOfContents(e.selection.focus.paragraph) } == true
                         val onImage = state.editor?.selectedImage() != null
+                        val onEquation = state.editor?.selectedEquation() != null
                         val allItems = items +
+                            (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
                             (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
                             (if (onImage) listOf("recortar" to "Recortar…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
                         for ((id, label) in allItems) {

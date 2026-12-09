@@ -138,6 +138,9 @@ class LineBreak(val props: RunProps) : Inline
 class PageBreak(val props: RunProps) : Inline
 class ColumnBreak(val props: RunProps) : Inline
 
+/** Ecuación (m:oMath, DOCX-014): se dibuja con el motor de ecuaciones y se edita entera (RF-019). */
+class EquationInline(val equation: com.procesadortexto.shared.math.MathEquation, val props: RunProps) : Inline
+
 /** Imagen en línea con el texto (wp:inline, DOCX-006). [data] son los bytes PNG/JPEG/GIF, si se pueden leer. */
 class InlineImage(
     val width: Float,

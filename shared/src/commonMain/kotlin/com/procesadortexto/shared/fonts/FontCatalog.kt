@@ -54,6 +54,9 @@ class FontCatalog(faces: Collection<FontFace>) {
 
     fun face(key: String): FontFace? = byKey[key]
 
+    /** Fuente de las ecuaciones (con tabla MATH), o null si no está incluida. */
+    val mathFace: FontFace? get() = families[MATH_FAMILY]?.firstNotNullOfOrNull { it }
+
     /** Familia libre que se usará para un nombre de fuente de Word. */
     fun resolveFamilyName(wordName: String, generic: FontGenericFamily = FontGenericFamily.UNKNOWN): String {
         val name = wordName.trim().lowercase()
@@ -104,6 +107,9 @@ class FontCatalog(faces: Collection<FontFace>) {
     companion object {
         const val DEFAULT_FAMILY = "carlito"
 
+        /** Familia de las ecuaciones: STIX Two Math sustituye a Cambria Math (RF-019). */
+        const val MATH_FAMILY = "stix two math"
+
         /**
          * Sustituciones de fuentes de Microsoft por fuentes libres con las mismas medidas.
          * [SUP-F1] Las que no tienen equivalente métrico libre (Segoe UI, Verdana, Aptos…)
@@ -114,7 +120,7 @@ class FontCatalog(faces: Collection<FontFace>) {
             "calibri" to "carlito",
             "calibri light" to "carlito",
             "cambria" to "caladea",
-            "cambria math" to "caladea",
+            "cambria math" to MATH_FAMILY,
             "arial" to "liberation sans",
             "helvetica" to "liberation sans",
             "arimo" to "liberation sans",
@@ -145,6 +151,6 @@ class FontCatalog(faces: Collection<FontFace>) {
             "cambria math" to VerticalMetrics(1946f / 2048f, 455f / 2048f),
         )
 
-        private val FALLBACK_ORDER = listOf("liberation sans", "liberation serif", "carlito", "caladea", "liberation mono")
+        private val FALLBACK_ORDER = listOf("liberation sans", "liberation serif", "carlito", "caladea", "liberation mono", MATH_FAMILY)
     }
 }

@@ -243,12 +243,12 @@ class EdicionTest {
     }
 
     @Test
-    fun lasEcuacionesNoSeBorranTodavia() {
+    fun lasEcuacionesSeBorranEnteras() {
+        // RF-019: una ecuación es un solo elemento; al seleccionarla con el texto se borra entera.
         val e = editor("<w:p><w:r><w:t>a</w:t></w:r><m:oMath xmlns:m=\"mm\"><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:t>b</w:t></w:r></w:p>")
         e.select(e.selectAll())
         e.deleteSelection()
-        assertEquals("x", e.texts()[0])
-        assertTrue(e.notice != null)
+        assertEquals("", e.texts()[0])
     }
 
     @Test

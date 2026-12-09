@@ -4,6 +4,9 @@ import com.procesadortexto.shared.docx.DocxDocument
 import com.procesadortexto.shared.docx.opc.OpcRelationship
 import com.procesadortexto.shared.docx.xml.XmlElement
 import com.procesadortexto.shared.fonts.FontGenericFamily
+import com.procesadortexto.shared.math.MText
+import com.procesadortexto.shared.math.MathEquation
+import com.procesadortexto.shared.math.OmmlReader
 import com.procesadortexto.shared.model.Ooxml.attr
 import com.procesadortexto.shared.model.Ooxml.child
 import com.procesadortexto.shared.model.Ooxml.children
@@ -86,7 +89,6 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val notices = buildList {
             if (anchoredDrawings > 0) add("Hay $anchoredDrawings imagen(es) o forma(s) flotante(s) que todavía no se dibujan (Fase 4).")
             if (vmlObjects > 0) add("Hay $vmlObjects objeto(s) antiguo(s) (VML) que todavía no se dibujan.")
-            if (equations > 0) add("Hay $equations ecuación(es): de momento se muestran como texto plano.")
             if (relationships.values.any { it.type.endsWith("/header") || it.type.endsWith("/footer") }) {
                 add("Los encabezados y pies de página todavía no se dibujan.")
             }
@@ -166,6 +168,8 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val src = SourceBuilder()
         collectInlines(p, paragraphRun, inlines, fieldState, src)
 
+        // Una ecuación sola en su párrafo se presenta en su propia línea, centrada, como en Word.
+        inlines.singleOrNull()?.let { only -> if (only is EquationInline && !only.equation.display) inlines[0] = EquationInline(only.equation.copy(display = true), only.props) }
         val sectionEnd = pPr?.child("sectPr")?.let { section(it) }
         val source = ParagraphSource(p, paragraphCounter++, src.pieces, src.text.toString())
         return Paragraph(props, inlines, markProps, label, sectionEnd, source)
@@ -192,14 +196,14 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         }
     }
 
+    /** Ecuación (m:oMath o m:oMathPara, DOCX-014): un solo elemento que se edita con el editor de ecuaciones (RF-019). */
     private fun equation(e: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, src: SourceBuilder) {
         equations++
-        // [SUP-F6] Provisional hasta el editor de ecuaciones (RF-019): texto de la ecuación en cursiva.
-        val text = e.descendantsAndSelf().filter { it.localName == "t" }.joinToString("") { it.textContent }
-        if (text.isNotEmpty()) {
-            out += TextRun(text, paragraphRun.copy(fontName = "Cambria", italic = true))
-            src.add(text, e, PieceKind.PROTECTED)
-        }
+        val eq = runCatching { OmmlReader.equation(e) }.getOrElse { MathEquation(listOf(MText(e.descendantsAndSelf().filter { it.localName == "t" }.joinToString("") { it.textContent }))) }
+        // Tamaño y color: los de la primera m:r con w:rPr (Word los escribe en cada una).
+        val wrPr = e.descendantsAndSelf().firstOrNull { it.localName == "r" }?.childElements?.firstOrNull { it.localName == "rPr" && it.namespaceUri?.contains("wordprocessingml") == true }
+        out += EquationInline(eq, styles.applyRunProps(paragraphRun, wrPr))
+        src.add(EQUATION_MARK, e, PieceKind.ATOM)
     }
 
     /** Formato efectivo de un w:r dentro de un párrafo con el formato heredado [paragraphRun]. */
@@ -507,6 +511,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     }
 
     companion object {
+        /** Carácter que ocupa una ecuación en el texto del párrafo (un solo elemento, RF-019). */
+        const val EQUATION_MARK = "\u2063"
+
         /** Lee el contenido de un documento para dibujarlo. */
         fun read(doc: DocxDocument): DocumentModel = DocxModelReader(doc).read()
 

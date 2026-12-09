@@ -35,9 +35,10 @@ object BlankDocument {
         "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>" +
         "</Relationships>"
 
-    private val DOCUMENT = HEADER +
-        "<w:document xmlns:w=\"$W\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">" +
-        "<w:body><w:p/>" +
+    private fun document(body: String) = HEADER +
+        "<w:document xmlns:w=\"$W\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"" +
+        " xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">" +
+        "<w:body>$body" +
         "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>" +
         "<w:pgMar w:top=\"1417\" w:right=\"1701\" w:bottom=\"1417\" w:left=\"1701\" w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>" +
         "<w:cols w:space=\"708\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>" +
@@ -50,12 +51,12 @@ object BlankDocument {
         "<w:decimalSymbol w:val=\",\"/><w:listSeparator w:val=\";\"/></w:settings>"
 
     /** [styles]: estilos.json; Normal va en los valores por omisión y el resto se añade al usarlo (RF-009). */
-    fun create(styles: StylesConfig = StylesConfig.DEFAULT): ByteArray = ZipWriter.write(
+    fun create(styles: StylesConfig = StylesConfig.DEFAULT, body: String = "<w:p/>"): ByteArray = ZipWriter.write(
         ZipArchive(
             listOf(
                 ZipEntry.create("[Content_Types].xml", CONTENT_TYPES.encodeToByteArray()),
                 ZipEntry.create("_rels/.rels", ROOT_RELS.encodeToByteArray()),
-                ZipEntry.create("word/document.xml", DOCUMENT.encodeToByteArray()),
+                ZipEntry.create("word/document.xml", document(body).encodeToByteArray()),
                 ZipEntry.create("word/_rels/document.xml.rels", DOCUMENT_RELS.encodeToByteArray()),
                 ZipEntry.create("word/styles.xml", StyleDefinitions.blankStylesXml(styles).encodeToByteArray()),
                 ZipEntry.create("word/settings.xml", SETTINGS.encodeToByteArray()),

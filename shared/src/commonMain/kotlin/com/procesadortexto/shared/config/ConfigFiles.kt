@@ -30,6 +30,8 @@ class AppConfig(
     val keyboard: KeyboardConfig,
     /** estilos.json (RF-009, RF-010). */
     val styles: StylesConfig,
+    /** simbolos.json (RF-020 a RF-022). */
+    val symbols: EquationSymbolsConfig,
     /** "atajos.json, línea 4, columna 3: falta una coma…" */
     val errors: List<String>,
     val location: String,
@@ -47,6 +49,7 @@ class AppConfig(
             UiConfig.parse(Json.parse(Defaults.INTERFAZ)),
             KeyboardConfig.parse(Json.parse(Defaults.TECLADO)),
             StylesConfig.DEFAULT,
+            EquationSymbolsConfig.DEFAULT,
             emptyList(),
             "",
         )
@@ -83,11 +86,12 @@ class AppConfig(
             val ui = file(INTERFAZ, Defaults.INTERFAZ, UiConfig::parse)
             val keyboard = file(TECLADO, Defaults.TECLADO, KeyboardConfig::parse)
             val styles = file(ESTILOS, Defaults.ESTILOS, StylesConfig::parse)
+            val symbols = file(EquationSymbolsConfig.FILE, EquationSymbolsConfig.DEFAULT_JSON, EquationSymbolsConfig::parse)
             // Referencias a comandos que no existen: avisar, sin impedir arrancar (RNF-012).
             for (id in shortcuts.bindings.keys) if (id !in knownCommands) errors += "$ATAJOS: el comando \"$id\" no existe."
             for (id in ribbon.allCommands()) if (id !in knownCommands) errors += "$CINTA: el comando \"$id\" no existe."
             errors += shortcuts.problems.map { "$ATAJOS: $it" }
-            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, errors, storage.location)
+            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, symbols, errors, storage.location)
         }
     }
 }
