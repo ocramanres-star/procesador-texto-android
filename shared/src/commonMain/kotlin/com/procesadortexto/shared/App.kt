@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -73,6 +72,7 @@ import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.ParagraphDialog
 import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
+import com.procesadortexto.shared.ui.MovableDialog
 import com.procesadortexto.shared.ui.SymbolDialog
 import com.procesadortexto.shared.ui.RULER_HEIGHT_DP
 import com.procesadortexto.shared.ui.RulerBar
@@ -164,27 +164,52 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 }
             }
             state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
+            // Atrás del sistema (y Esc sin otro uso): nunca sale de la app sin preguntar.
+            val exitApp = rememberExitApp()
+            if (exitApp != null) PlatformBackHandler { state.onBack() }
+            if (state.confirmExit && exitApp != null) {
+                val modified = state.doc?.editor?.modified == true
+                MovableDialog(
+                    title = "¿Salir de la app?",
+                    onDismiss = { state.confirmExit = false },
+                    buttons = {
+                        TextButton(onClick = { state.confirmExit = false }) { Text("Cancelar") }
+                        if (modified) {
+                            TextButton(onClick = {
+                                state.confirmExit = false
+                                state.save(then = exitApp)
+                            }) { Text("Guardar y salir") }
+                        }
+                        TextButton(onClick = {
+                            state.confirmExit = false
+                            exitApp()
+                        }) { Text(if (modified) "Salir sin guardar" else "Salir") }
+                    },
+                    maxWidth = 480,
+                ) {
+                    Text(
+                        if (modified) "${state.doc?.name} tiene cambios sin guardar. Si sales sin guardar, se perderán."
+                        else "Se cerrará la app.",
+                    )
+                }
+            }
             state.confirmDiscard?.let { next ->
-                AlertDialog(
-                    onDismissRequest = { state.confirmDiscard = null },
-                    title = { Text("¿Guardar los cambios?") },
-                    text = { Text("¿Quieres guardar los cambios de ${state.doc?.name}?") },
-                    confirmButton = {
+                MovableDialog(
+                    title = "¿Guardar los cambios?",
+                    onDismiss = { state.confirmDiscard = null },
+                    buttons = {
+                        TextButton(onClick = { state.confirmDiscard = null }) { Text("Cancelar") }
+                        TextButton(onClick = {
+                            state.confirmDiscard = null
+                            next()
+                        }) { Text("No guardar") }
                         TextButton(onClick = {
                             state.confirmDiscard = null
                             state.save(then = next)
                         }) { Text("Guardar") }
                     },
-                    dismissButton = {
-                        Row {
-                            TextButton(onClick = {
-                                state.confirmDiscard = null
-                                next()
-                            }) { Text("No guardar") }
-                            TextButton(onClick = { state.confirmDiscard = null }) { Text("Cancelar") }
-                        }
-                    },
-                )
+                    maxWidth = 460,
+                ) { Text("¿Quieres guardar los cambios de ${state.doc?.name}?") }
             }
         }
     }

@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.17 · 2026-12-09 · Ocram
+Versión 0.18 · 2026-12-09 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.17): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.18): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -62,7 +62,7 @@ Hay 54 requisitos funcionales: 53 confirmados por Ocram y 1 descartado por ahora
 | RF-010 | Listas numeradas de 9 niveles; cada nivel con sangría, interlineado y espacio entre párrafos configurables de forma independiente en estilos.json. Se pueden definir varios estilos de lista numerada, cada uno con su nombre, que aparecen en la galería de estilos; el primero es el del botón Lista numerada. Cada nivel elige su tipo de número (1, a, A, i, I) y el texto que lo rodea (p. ej. "A)" o "(i)"), y puede repetir los números de los niveles superiores para numerar en cadena (1.1, 1.1.1) | Debe | Confirmado | Cambiar la sangría del nivel 2 en el archivo solo afecta al nivel 2; la numeración coincide con Word; con un estilo de niveles 1., 1.1. y 1.1.1. los párrafos se numeran 1., 1.1., 1.1.1. y 2. igual que en Word, y un segundo estilo A), B) se aplica desde la galería a otra lista del mismo documento sin cambiar la primera |
 | RF-011 | Crear y editar tablas básicas desde una pestaña propia de la cinta | Debe | Confirmado | Ver pestaña Tabla, selección y movimiento en tablas, y DOCX-005 |
 | RF-012 | Insertar imágenes de tres formas: botón de la cinta, arrastrar desde otra app y pegar (Ctrl+V) | Debe | Confirmado | Las tres vías insertan la imagen como imagen nativa del .docx (DOCX-006) |
-| RF-013 | Buscar (Ctrl+F) y buscar y reemplazar (Ctrl+H). Ctrl+F y Ctrl+H dejan el cursor en el campo Buscar, listo para escribir. Reemplazar todo no mueve la vista del documento | Debe | Confirmado | Encuentra coincidencias en cuerpo, tablas, encabezados y pies |
+| RF-013 | Buscar (Ctrl+F) y buscar y reemplazar (Ctrl+H). Ctrl+F y Ctrl+H dejan siempre el cursor en el campo Buscar, listo para escribir, también con la barra ya abierta. En Reemplazar, Tab pasa de Buscar a Reemplazar con y Mayús+Tab vuelve. Reemplazar todo no mueve la vista del documento | Debe | Confirmado | Encuentra coincidencias en cuerpo, tablas, encabezados y pies |
 | RF-014 | Vista de diseño de página WYSIWYG: lo que se ve es lo que se imprime o exporta a PDF | Debe | Confirmado | Una captura de la página en pantalla y el PDF exportado coinciden; saltos de página como en Word (RNF-001) |
 | RF-015 | Interfaz con cinta de pestañas como Word, cada pestaña con los botones de sus herramientas | Debe | Confirmado | Ver sección Interfaz de usuario |
 | RF-016 | Pestaña Inicio con las herramientas de edición típicas de Word | Debe | Confirmado | Ver sección Interfaz de usuario |
@@ -105,7 +105,8 @@ Hay 54 requisitos funcionales: 53 confirmados por Ocram y 1 descartado por ahora
 | RF-053 | Desplazar la cinta con el ratón: cuando la cinta no cabe entera y se desplaza en horizontal, además de arrastrarla con el dedo se puede mover con el ratón. Girar la rueda con el puntero sobre la cinta la desplaza a izquierda o derecha, y mantener pulsado el botón central (la rueda) y arrastrar la mueve como con el dedo. Funciona igual con el modo táctil activado o no | Debe | Confirmado | Con la cinta más ancha que la ventana (por ejemplo en vertical o con botones grandes), girar la rueda sobre la cinta la desplaza sin mover el documento; pulsar el botón central y arrastrar la mueve siguiendo al ratón; al soltar no se ejecuta ningún botón; arrastrar con el dedo sigue funcionando |
 | RF-054 | Regla horizontal como en Word: una regla sobre el documento, que se muestra u oculta en Vista > Mostrar > Regla, indica en cm los márgenes de la página (zonas grises) y las sangrías del párrafo donde está el cursor. Tiene los cuatro marcadores de Word: sangría de primera línea, sangría francesa, sangría izquierda (mueve las dos anteriores a la vez) y sangría derecha. Arrastrarlos cambia al momento la sangría de los párrafos seleccionados y se escribe en el .docx con w:ind, igual que Word; deshacer lo revierte en un paso. La regla sigue el zoom (RF-036). Mientras se arrastra un marcador se ve una línea vertical de puntos sobre el documento y una etiqueta con la medida y su unidad (p. ej. «Sangría izquierda: 2,25 cm») | Debe | Confirmado | Con la regla visible, arrastrar la sangría izquierda 2 cm en un párrafo lo mueve 2 cm y deja w:ind w:left="1134" en el .docx, el mismo XML que deja Word con ese cambio; la sangría de primera línea solo mueve la primera línea (w:firstLine) y la francesa produce w:hanging; Ctrl+Z lo deshace en un paso; ocultar y mostrar la regla no cambia el documento |
 | RF-055 | Copiar estilo: herramienta del grupo Portapapeles que funciona como Copiar formato (brocha), pero copia y pega el estilo con nombre (de párrafo y de carácter) en lugar del formato directo. Se pulsa con el cursor en el texto de origen y luego se selecciona (o se pulsa) el destino; Esc la cancela. El formato directo del destino se conserva, como al aplicar un estilo en Word | Debe | Confirmado | Copiar el estilo de un Título 1 y pegarlo en un párrafo normal lo convierte en Título 1 (w:pStyle) sin perder su negrita directa; el párrafo aparece en el panel de navegación |
-| RF-056 | Cuadros flotantes (p. ej. Símbolo, Párrafo, Insertar tabla, cuadros de números) se mueven arrastrando su barra superior, para ver otras partes del documento. Su contenido desplazable (como la lista de símbolos) se desplaza con el dedo, con la rueda del ratón y arrastrando con el botón central | Debe | Confirmado | Con el cuadro Símbolo abierto, arrastrar su título lo mueve y la rueda desplaza la lista de símbolos |
+| RF-056 | Todo cuadro o panel emergente (Símbolo, Párrafo, Insertar tabla, cuadros de números, Opciones, guardar cambios, salir…) se mueve arrastrando su barra superior, para ver otras partes del documento. Su contenido desplazable (como la lista de símbolos) se desplaza con el dedo, con la rueda del ratón y arrastrando con el botón central | Debe | Confirmado | Con el cuadro Símbolo abierto, arrastrar su título lo mueve y la rueda desplaza la lista de símbolos |
+| RF-057 | Botón Atrás del sistema y Esc: si hay algo a medias (Copiar formato, Copiar estilo, menú contextual, barra Buscar), Atrás o Esc solo lo cancela, sin salir de la app. Si Atrás o Esc fueran a cerrar la app, antes se pide confirmación; si el documento tiene cambios sin guardar, el cuadro lo dice y ofrece Guardar y salir, Salir sin guardar y Cancelar | Debe | Confirmado | Con la brocha activa, Esc o Atrás la cancelan y la app sigue abierta; sin nada a medias, Atrás muestra "¿Salir de la app?" y Cancelar deja la app como estaba |
 
 Pendiente de Ocram: las nuevas funciones que vaya dictando.
 
@@ -368,6 +369,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-09 | 0.18 | RF-013: el foco va siempre a Buscar y Tab pasa a Reemplazar con; RF-056 se aplica a todo cuadro emergente; añadido RF-057 (Atrás y Esc cancelan lo que esté a medias y piden confirmación antes de salir de la app) |
 | 2026-12-09 | 0.17 | Cambios tras probar la 0.9.1: clic en cualquier punto de una celda y párrafo encima de una tabla inicial (RF-011), etiqueta con la medida al arrastrar la regla (RF-054), foco en Buscar y Reemplazar todo sin mover la vista (RF-013), vista previa y botones ±5 % en el cuadro Párrafo (RF-008); añadidos RF-055 (Copiar estilo) y RF-056 (cuadros flotantes movibles y con rueda) |
 | 2026-12-08 | 0.16 | RF-011 ampliado: selección y movimiento en tablas (icono para seleccionar la tabla, selectores de fila y columna, selección rectangular de celdas, flechas arriba y abajo entre celdas) |
 | 2026-12-08 | 0.15 | RF-010 ampliado: varios estilos de lista numerada con nombre en la galería y numeración en cadena (1.1, 1.1.1) |

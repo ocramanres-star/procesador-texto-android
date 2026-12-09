@@ -107,6 +107,27 @@ class AppState(
     /** Pregunta "¿Guardar los cambios?" pendiente: qué hacer después. */
     var confirmDiscard by mutableStateOf<(() -> Unit)?>(null)
 
+    /** Cuadro "¿Salir de la app?" abierto (Atrás o Esc sin nada que cancelar). */
+    var confirmExit by mutableStateOf(false)
+
+    /**
+     * Atrás del sistema o Esc que nadie ha usado: primero cancela lo que esté a medias (Copiar
+     * formato, Copiar estilo, menú contextual, Buscar), como Esc en Word; si no hay nada, pide
+     * confirmación antes de salir de la app, avisando si hay cambios sin guardar.
+     */
+    fun onBack() {
+        when {
+            brushArmed || styleBrushArmed -> {
+                brushArmed = false
+                styleBrushArmed = false
+                show(null)
+            }
+            contextMenuAt != null -> contextMenuAt = null
+            findOpen -> closeFind()
+            else -> confirmExit = true
+        }
+    }
+
     /** Pide el foco para el documento (después de pulsar un botón de la cinta). */
     var focusRequests by mutableIntStateOf(0)
 
