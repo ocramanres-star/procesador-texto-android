@@ -3602,6 +3602,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             it.setAttribute("cx", cx)
             it.setAttribute("cy", cy)
         }
+    }
+
     /** Copia del w:drawing de la imagen seleccionada, con su tamaño, recorte y ajuste (para duplicarla). */
     fun selectedDrawingCopy(): XmlElement? {
         val img = selectedImage() ?: return null
