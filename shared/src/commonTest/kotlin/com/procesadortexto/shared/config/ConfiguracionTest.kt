@@ -17,7 +17,7 @@ class ConfiguracionTest {
         assertEquals("negrita", c.shortcuts.commandFor(KeyChord(ctrl = true, shift = false, alt = false, key = "N")))
         assertEquals("saltoPagina", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Intro")))
         assertEquals("mostrarTodo", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Mayús+8")))
-        assertEquals(listOf("Archivo", "Inicio", "Insertar", "Disposición", "Referencias", "Vista", "Tabla"), c.ribbon.tabs.map { it.name })
+        assertEquals(listOf("Archivo", "Inicio", "Insertar", "Disposición", "Referencias", "Vista", "Tabla", "Formato de imagen"), c.ribbon.tabs.map { it.name })
     }
 
     @Test

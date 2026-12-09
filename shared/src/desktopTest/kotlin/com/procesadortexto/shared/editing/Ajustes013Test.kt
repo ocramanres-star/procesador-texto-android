@@ -75,10 +75,11 @@ class Ajustes013Test {
             { "nombre": "Insertar", "grupos": [ { "nombre": "Páginas", "botones": ["saltoPagina"] } ] } ] }"""))
         val now = old.withNewButtons()
         assertEquals(listOf("Edición"), now.tabs.first { it.name == "Inicio" }.groups.map { it.name })
-        assertEquals(listOf("saltoPagina", "indice"), now.tabs.first { it.name == "Insertar" }.groups.first().commands)
+        assertEquals(listOf("saltoPagina"), now.tabs.first { it.name == "Insertar" }.groups.first().commands)
         val defaults = RibbonConfig.parse(Json.parse(com.procesadortexto.shared.config.Defaults.CINTA))
         assertFalse(defaults.tabs.first { it.name == "Inicio" }.groups.any { it.name == "Insertar" })
-        assertTrue("indice" in defaults.tabs.first { it.name == "Insertar" }.groups.flatMap { it.commands })
+        // Índice se queda solo en Referencias (Ocram, revisión de la 0.14.0).
+        assertFalse("indice" in defaults.tabs.first { it.name == "Insertar" }.groups.flatMap { it.commands })
     }
 
     @Test

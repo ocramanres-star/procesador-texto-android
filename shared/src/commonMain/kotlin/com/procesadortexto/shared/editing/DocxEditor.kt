@@ -177,6 +177,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 is com.procesadortexto.shared.model.PageBreak -> inline.props
                 is com.procesadortexto.shared.model.ColumnBreak -> inline.props
                 is com.procesadortexto.shared.model.InlineImage -> inline.props
+                is com.procesadortexto.shared.model.FloatingImage -> inline.props
             }
             if (target < pos + len) {
                 found = props
@@ -3360,13 +3361,16 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
-    /** w:drawing (en línea) que ocupa la posición [offset] del párrafo [i], o null. */
+    /** w:drawing con una imagen (en línea o flotante) que ocupa la posición [offset] del párrafo [i], o null. */
     private fun drawingAt(i: Int, offset: Int): XmlElement? {
         if (i !in paragraphs.indices) return null
         val piece = view.scan(element(i)).pieces.firstOrNull { it.start == offset && it.length == 1 && it.kind == PieceKind.ATOM } ?: return null
         val d = piece.node.descendantsAndSelf().firstOrNull { it.localName == "drawing" } ?: return null
-        return d.takeIf { it.childElements.any { c -> c.localName == "inline" } }
+        return d.takeIf { frameOf(it) != null && it.descendantsAndSelf().any { c -> c.localName == "pic" } }
     }
+
+    /** wp:inline o wp:anchor de un w:drawing. */
+    private fun frameOf(d: XmlElement): XmlElement? = d.childElements.firstOrNull { it.localName == "inline" || it.localName == "anchor" }
 
     /** Imagen seleccionada, o null si la selección no es exactamente una imagen en línea. */
     fun selectedImage(): SelectedImage? {
@@ -3390,14 +3394,213 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val d = drawingAt(img.paragraph, img.offset) ?: return false
         val s = selection
         return edit(listOf(element(img.paragraph))) {
-            val cx = emu(width)
-            val cy = emu(height)
-            d.descendantsAndSelf().firstOrNull { it.localName == "extent" }?.let { it.setAttribute(it.attributes.first { a -> a.localName == "cx" }.name, cx); it.setAttribute(it.attributes.first { a -> a.localName == "cy" }.name, cy) }
-            d.descendantsAndSelf().firstOrNull { it.localName == "xfrm" }?.childElements?.firstOrNull { it.localName == "ext" }?.let {
-                it.setAttribute("cx", cx)
-                it.setAttribute("cy", cy)
+            setExtent(d, width, height)
+            s
+        }
+    }
+
+    /** Ajuste del texto de la imagen seleccionada (RF-027), o null si no hay imagen seleccionada. */
+    fun selectedImageWrap(): com.procesadortexto.shared.model.ImageWrap? {
+        val img = selectedImage() ?: return null
+        val f = frameOf(drawingAt(img.paragraph, img.offset) ?: return null) ?: return null
+        return wrapOf(f)
+    }
+
+    private fun wrapOf(f: XmlElement): com.procesadortexto.shared.model.ImageWrap {
+        if (f.localName == "inline") return com.procesadortexto.shared.model.ImageWrap.INLINE
+        val names = f.childElements.map { it.localName }
+        return when {
+            "wrapSquare" in names -> com.procesadortexto.shared.model.ImageWrap.SQUARE
+            "wrapTight" in names || "wrapThrough" in names -> com.procesadortexto.shared.model.ImageWrap.TIGHT
+            "wrapTopAndBottom" in names -> com.procesadortexto.shared.model.ImageWrap.TOP_AND_BOTTOM
+            attr(f, "behindDoc").let { it == "1" || it == "true" } -> com.procesadortexto.shared.model.ImageWrap.BEHIND
+            else -> com.procesadortexto.shared.model.ImageWrap.IN_FRONT
+        }
+    }
+
+    /** Dónde está dibujada la imagen del párrafo [i] en [offset]: página, rectángulo y alto de su párrafo. */
+    private fun imageBox(i: Int, offset: Int): Pair<SectionSetup, FloatArray>? {
+        for (page in pages) {
+            val item = page.items.firstOrNull { it is com.procesadortexto.shared.layout.ImageItem && it.paragraph == i && it.offset == offset }
+                as com.procesadortexto.shared.layout.ImageItem? ?: continue
+            val line = page.items.filterIsInstance<com.procesadortexto.shared.layout.CaretLine>().firstOrNull { it.paragraph == i }
+            val paraTop = line?.top ?: item.y
+            return sectionOf(i) to floatArrayOf(item.x, item.y, paraTop)
+        }
+        return null
+    }
+
+    /** Formato de página de la sección del párrafo [i]. */
+    fun sectionOf(i: Int): SectionSetup {
+        for (k in i until paragraphs.size) paragraphs[k].sectionEnd?.let { return it }
+        return model.finalSection
+    }
+
+    /** Inicio de la zona de referencia horizontal de Word ("column", "margin", "page"…) para la x [x]. */
+    private fun hReference(rel: String, sec: SectionSetup, x: Float): Float = when (rel) {
+        "page", "leftMargin" -> 0f
+        "rightMargin" -> sec.pageWidth - sec.marginRight
+        "margin", "insideMargin", "outsideMargin" -> sec.marginLeft + sec.gutter
+        else -> {
+            val start = sec.marginLeft + sec.gutter
+            val step = sec.columnWidth + sec.columnSpace
+            val col = if (sec.columns <= 1) 0 else ((x - start) / step).toInt().coerceIn(0, sec.columns - 1)
+            start + col * step
+        }
+    }
+
+    private fun vReference(rel: String, sec: SectionSetup, paraTop: Float): Float = when (rel) {
+        "page", "topMargin" -> 0f
+        "margin" -> sec.marginTop
+        "bottomMargin" -> sec.pageHeight - sec.marginBottom
+        else -> paraTop
+    }
+
+    /**
+     * Ajuste del texto de la imagen seleccionada (RF-027), como "Ajustar texto" de Word: en línea
+     * es wp:inline; los demás, wp:anchor con wrapSquare, wrapTight, wrapTopAndBottom o wrapNone
+     * (detrás o delante del texto). Al pasar a flotante se queda donde estaba.
+     */
+    fun setImageWrap(wrap: com.procesadortexto.shared.model.ImageWrap): Boolean {
+        val img = selectedImage() ?: return false
+        if (readOnly) return false
+        val d = drawingAt(img.paragraph, img.offset) ?: return false
+        val f = frameOf(d) ?: return false
+        if (wrapOf(f) == wrap) return false
+        val box = imageBox(img.paragraph, img.offset)
+        val s = selection
+        val wp = f.name.substringBefore(':', "wp")
+        fun e(n: String, vararg a: Pair<String, String>) = OoxmlEdit.element(n, *a)
+        return edit(listOf(element(img.paragraph))) {
+            val keep = f.childElements.filter { it.localName in setOf("extent", "effectExtent", "docPr", "cNvGraphicFramePr", "graphic") }
+            val nf: XmlElement
+            if (wrap == com.procesadortexto.shared.model.ImageWrap.INLINE) {
+                nf = e("$wp:inline", "distT" to "0", "distB" to "0", "distL" to "0", "distR" to "0")
+                keep.forEach { f.removeChild(it); nf.addChild(it) }
+            } else if (f.localName == "anchor") {
+                nf = f
+                f.childElements.filter { it.localName.startsWith("wrap") }.forEach { f.removeChild(it) }
+                OoxmlEdit.setOrdered(f, wrapElement(wp, wrap), ANCHOR_ORDER)
+                f.setAttribute("behindDoc", if (wrap == com.procesadortexto.shared.model.ImageWrap.BEHIND) "1" else "0")
+            } else {
+                val (sec, b) = box ?: (currentSection() to floatArrayOf(0f, 0f, 0f))
+                val hOff = if (box == null) 0f else b[0] - hReference("column", sec, b[0])
+                val vOff = if (box == null) 0f else b[1] - b[2]
+                val all = root!!.descendantsAndSelf().filter { it.localName == "anchor" }.mapNotNull { attr(it, "relativeHeight")?.toLongOrNull() }
+                val z = ((all.maxOrNull() ?: 251658239L) + 1).toString()
+                nf = e(
+                    "$wp:anchor", "distT" to "0", "distB" to "0", "distL" to "114300", "distR" to "114300", "simplePos" to "0",
+                    "relativeHeight" to z, "behindDoc" to if (wrap == com.procesadortexto.shared.model.ImageWrap.BEHIND) "1" else "0",
+                    "locked" to "0", "layoutInCell" to "1", "allowOverlap" to "1",
+                )
+                nf.addChild(e("$wp:simplePos", "x" to "0", "y" to "0"))
+                nf.addChild(e("$wp:positionH", "relativeFrom" to "column").apply { addChild(e("$wp:posOffset").apply { addChild(com.procesadortexto.shared.docx.xml.XmlText(emu(hOff))) }) })
+                nf.addChild(e("$wp:positionV", "relativeFrom" to "paragraph").apply { addChild(e("$wp:posOffset").apply { addChild(com.procesadortexto.shared.docx.xml.XmlText(emu(vOff))) }) })
+                keep.forEach { f.removeChild(it) }
+                keep.filter { it.localName == "extent" || it.localName == "effectExtent" }.forEach { nf.addChild(it) }
+                if (nf.childElements.none { it.localName == "effectExtent" }) nf.addChild(e("$wp:effectExtent", "l" to "0", "t" to "0", "r" to "0", "b" to "0"))
+                nf.addChild(wrapElement(wp, wrap))
+                keep.filter { it.localName != "extent" && it.localName != "effectExtent" }.forEach { nf.addChild(it) }
+            }
+            if (nf !== f) {
+                val at = d.indexOf(f)
+                d.removeChild(f)
+                d.addChild(nf, at)
             }
             s
+        }
+    }
+
+    private fun wrapElement(wp: String, wrap: com.procesadortexto.shared.model.ImageWrap): XmlElement {
+        fun e(n: String, vararg a: Pair<String, String>) = OoxmlEdit.element(n, *a)
+        return when (wrap) {
+            com.procesadortexto.shared.model.ImageWrap.SQUARE -> e("$wp:wrapSquare", "wrapText" to "bothSides")
+            com.procesadortexto.shared.model.ImageWrap.TIGHT -> e("$wp:wrapTight", "wrapText" to "bothSides").apply {
+                // Contorno rectangular en unidades de 21600, como el que Word crea para una imagen.
+                addChild(e("$wp:wrapPolygon", "edited" to "0").apply {
+                    addChild(e("$wp:start", "x" to "0", "y" to "0"))
+                    addChild(e("$wp:lineTo", "x" to "0", "y" to "21600"))
+                    addChild(e("$wp:lineTo", "x" to "21600", "y" to "21600"))
+                    addChild(e("$wp:lineTo", "x" to "21600", "y" to "0"))
+                    addChild(e("$wp:lineTo", "x" to "0", "y" to "0"))
+                })
+            }
+            com.procesadortexto.shared.model.ImageWrap.TOP_AND_BOTTOM -> e("$wp:wrapTopAndBottom")
+            else -> e("$wp:wrapNone")
+        }
+    }
+
+    /** Mueve la imagen flotante seleccionada [dx], [dy] puntos (arrastrándola, RF-027). */
+    fun moveFloatingImage(dx: Float, dy: Float): Boolean {
+        val img = selectedImage() ?: return false
+        if (readOnly) return false
+        val d = drawingAt(img.paragraph, img.offset) ?: return false
+        val f = frameOf(d)?.takeIf { it.localName == "anchor" } ?: return false
+        val (sec, b) = imageBox(img.paragraph, img.offset) ?: return false
+        val s = selection
+        val wp = f.name.substringBefore(':', "wp")
+        return edit(listOf(element(img.paragraph))) {
+            for ((axis, pos) in listOf("positionH" to b[0] + dx, "positionV" to b[1] + dy)) {
+                val p = f.childElements.firstOrNull { it.localName == axis } ?: continue
+                val rel = attr(p, "relativeFrom") ?: if (axis == "positionH") "column" else "paragraph"
+                val ref = if (axis == "positionH") hReference(rel, sec, b[0]) else vReference(rel, sec, b[2])
+                p.childElements.toList().forEach { p.removeChild(it) }
+                p.addChild(OoxmlEdit.element("$wp:posOffset").apply { addChild(com.procesadortexto.shared.docx.xml.XmlText(emu(pos - ref))) })
+            }
+            s
+        }
+    }
+
+    /**
+     * Recorta la imagen seleccionada (RF-027) como Word: a:srcRect con lo que se quita de cada lado
+     * (en milésimas de porcentaje) y el tamaño visible cambia en proporción, sin deformarla.
+     */
+    fun setImageCrop(crop: com.procesadortexto.shared.model.ImageCrop): Boolean {
+        val img = selectedImage() ?: return false
+        if (readOnly) return false
+        if (crop.left < 0 || crop.top < 0 || crop.right < 0 || crop.bottom < 0 || crop.left + crop.right >= 0.99f || crop.top + crop.bottom >= 0.99f) return false
+        val d = drawingAt(img.paragraph, img.offset) ?: return false
+        val blipFill = d.descendantsAndSelf().firstOrNull { it.localName == "blipFill" } ?: return false
+        val old = blipFill.childElements.firstOrNull { it.localName == "srcRect" }
+        fun frac(n: String) = (attr(old, n)?.toFloatOrNull() ?: 0f) / 100000f
+        val fullW = img.width / (1f - frac("l") - frac("r"))
+        val fullH = img.height / (1f - frac("t") - frac("b"))
+        val w = fullW * (1f - crop.left - crop.right)
+        val h = fullH * (1f - crop.top - crop.bottom)
+        val s = selection
+        val a = blipFill.name.substringBefore(':', "a").let { if (it == "pic") prefixFor(A_NS, "a") else it }
+        return edit(listOf(element(img.paragraph))) {
+            old?.let { blipFill.removeChild(it) }
+            if (!crop.isEmpty) {
+                fun v(x: Float) = (x * 100000f).roundToInt().toString()
+                val rect = OoxmlEdit.element("$a:srcRect", "l" to v(crop.left), "t" to v(crop.top), "r" to v(crop.right), "b" to v(crop.bottom))
+                val blip = blipFill.childElements.indexOfFirst { it.localName == "blip" }
+                blipFill.addChild(rect, blipFill.indexOf(blipFill.childElements[blip]) + 1)
+            }
+            setExtent(d, w, h)
+            s
+        }
+    }
+
+    /** Recorte actual de la imagen seleccionada (fracciones de la original). */
+    fun selectedImageCrop(): com.procesadortexto.shared.model.ImageCrop? {
+        val img = selectedImage() ?: return null
+        val d = drawingAt(img.paragraph, img.offset) ?: return null
+        val r = d.descendantsAndSelf().firstOrNull { it.localName == "srcRect" } ?: return com.procesadortexto.shared.model.ImageCrop(0f, 0f, 0f, 0f)
+        fun frac(n: String) = (attr(r, n)?.toFloatOrNull() ?: 0f) / 100000f
+        return com.procesadortexto.shared.model.ImageCrop(frac("l"), frac("t"), frac("r"), frac("b"))
+    }
+
+    private fun setExtent(d: XmlElement, width: Float, height: Float) {
+        val cx = emu(width)
+        val cy = emu(height)
+        d.descendantsAndSelf().firstOrNull { it.localName == "extent" }?.let {
+            it.setAttribute(it.attributes.first { a -> a.localName == "cx" }.name, cx)
+            it.setAttribute(it.attributes.first { a -> a.localName == "cy" }.name, cy)
+        }
+        d.descendantsAndSelf().firstOrNull { it.localName == "xfrm" }?.childElements?.firstOrNull { it.localName == "ext" }?.let {
+            it.setAttribute("cx", cx)
+            it.setAttribute("cy", cy)
         }
     }
 
@@ -3555,6 +3758,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         const val HYPERLINK_REL = "$REL_NS/hyperlink"
         const val WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
         const val A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        /** Orden de los hijos de wp:anchor (CT_Anchor). */
+        val ANCHOR_ORDER = listOf(
+            "simplePos", "positionH", "positionV", "extent", "effectExtent",
+            "wrapNone", "wrapSquare", "wrapTight", "wrapThrough", "wrapTopAndBottom",
+            "docPr", "cNvGraphicFramePr", "graphic",
+        )
         const val PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 
         /**

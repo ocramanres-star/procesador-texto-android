@@ -82,6 +82,8 @@ object CommandCatalog {
         // Insertar
         CommandInfo("imagen", "Imagen", "🖼", "RF-012"),
         CommandInfo("tamanoImagen", "Tamaño de imagen", "⤡", "RF-027"),
+        CommandInfo("ajusteTexto", "Ajustar texto", "⧉", "RF-027"),
+        CommandInfo("recortar", "Recortar", "⌗", "RF-027"),
         CommandInfo("tabla", "Tabla", "▦", "RF-011"),
         CommandInfo("ecuacion", "Ecuación", "π", "RF-019"),
         CommandInfo("indice", "Índice", null, "RF-018"),

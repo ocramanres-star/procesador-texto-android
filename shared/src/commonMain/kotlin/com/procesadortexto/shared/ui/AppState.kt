@@ -868,6 +868,15 @@ class AppState(
         // Tablas (RF-011): insertar con filas y columnas, y la pestaña Tabla.
         m["tabla"] = CommandHandler(enabled = ::canEdit) { insertTableOpen = true }
         m["imagen"] = CommandHandler(enabled = ::canEdit) { files.pickImage { it?.let { f -> insertImages(listOf(f)) } } }
+        val onImage = { canEdit() && version.let { editor?.selectedImage() != null } }
+        m["ajusteTexto"] = CommandHandler(
+            enabled = onImage,
+            menu = {
+                val current = editor?.selectedImageWrap()
+                WRAP_OPTIONS.map { (wrap, label) -> MenuOption(label, checked = current == wrap) { editing { setImageWrap(wrap) } } }
+            },
+        )
+        m["recortar"] = CommandHandler(enabled = onImage) { openCrop() }
         m["tamanoImagen"] = CommandHandler(enabled = { canEdit() && version.let { editor?.selectedImage() != null } }) { openImageSize() }
         fun table(id: String, op: DocxEditor.() -> Boolean) {
             m[id] = CommandHandler(enabled = { canEdit() && version.let { editor?.inTable() == true } }) { editing(op) }
@@ -1088,6 +1097,32 @@ class AppState(
         }
     }
 
+    /**
+     * Recortar (RF-027): cuánto se quita de cada lado, en cm de la imagen a su tamaño actual,
+     * como los campos de recorte del panel "Formato de imagen" de Word.
+     */
+    fun openCrop() {
+        val e = editor ?: return
+        val img = e.selectedImage() ?: return
+        val c = e.selectedImageCrop() ?: return
+        val cm = 72f / 2.54f
+        val fullW = img.width / (1f - c.left - c.right) / cm
+        val fullH = img.height / (1f - c.top - c.bottom) / cm
+        numberPrompt = NumberPrompt(
+            "Recortar (cm)",
+            listOf(
+                NumberField("Izquierda", c.left * fullW, 0f, fullW),
+                NumberField("Arriba", c.top * fullH, 0f, fullH),
+                NumberField("Derecha", c.right * fullW, 0f, fullW),
+                NumberField("Abajo", c.bottom * fullH, 0f, fullH),
+            ),
+        ) { v ->
+            val crop = com.procesadortexto.shared.model.ImageCrop(v[0] / fullW, v[1] / fullH, v[2] / fullW, v[3] / fullH)
+            if (!editing { setImageCrop(crop) } && crop != c) show("No se puede recortar tanto: debe quedar algo de la imagen.", true)
+            focusRequests++
+        }
+    }
+
     /** Imagen seleccionada, en la página: marco y tiradores (RF-027). */
     fun selectedImageItem(): Pair<Int, ImageItem>? {
         val e = editor ?: return null
@@ -1100,8 +1135,11 @@ class AppState(
         return null
     }
 
-    /** Tirador que se arrastra: [hx], [hy] = -1, 0 o 1 (izquierda/centro/derecha, arriba/centro/abajo). */
-    private class ImageDrag(val page: Int, val item: ImageItem, val hx: Int, val hy: Int)
+    /**
+     * Tirador que se arrastra: [hx], [hy] = -1, 0 o 1 (izquierda/centro/derecha, arriba/centro/abajo).
+     * 0 y 0 = mover una imagen flotante desde ([startX], [startY]).
+     */
+    private class ImageDrag(val page: Int, val item: ImageItem, val hx: Int, val hy: Int, val startX: Float = 0f, val startY: Float = 0f)
     private var imageDrag: ImageDrag? = null
 
     /** Se pulsó sobre una imagen: el arrastre no selecciona texto (mover imágenes llega con el ajuste de texto). */
@@ -1134,7 +1172,11 @@ class AppState(
     fun capturesTouch(p: PagePointer): Boolean {
         if (!canEdit()) return false
         val (page, y) = pageOf(p)
-        return imageHandleAt(page, p.x, y, touch = true) != null
+        if (imageHandleAt(page, p.x, y, touch = true) != null) return true
+        // Una imagen flotante ya seleccionada se mueve con el dedo.
+        val sel = selectedImageItem() ?: return false
+        val item = imageAt(page, p.x, y) ?: return false
+        return sel.first == page && item.floating && item.paragraph == sel.second.paragraph && item.offset == sel.second.offset
     }
 
     private fun resizeFrame(d: ImageDrag, p: PagePointer): ImageFrame {
@@ -1143,6 +1185,7 @@ class AppState(
         while (page < d.page) { y -= (editor!!.pages[page].height + p.gapPt); page++ }
         while (page > d.page) { page--; y += editor!!.pages[page].height + p.gapPt }
         val it = d.item
+        if (d.hx == 0 && d.hy == 0) return ImageFrame(d.page, it.x + p.x - d.startX, it.y + y - d.startY, it.width, it.height)
         val left = it.x
         val top = it.y
         val right = it.x + it.width
@@ -1177,12 +1220,14 @@ class AppState(
                 }
                 val item = imageAt(page, p.x, y) ?: return false
                 val sel = e.imageSelection(item.paragraph, item.offset) ?: return false
+                // Una imagen flotante se mueve arrastrándola, como en Word (RF-027).
+                if (item.floating && canEdit()) imageDrag = ImageDrag(page, item, 0, 0, p.x, y)
                 composer.reset()
                 desiredX = null
                 contextMenuAt = null
                 dragAnchor = null
                 e.select(sel)
-                imagePressed = p.kind == PagePointer.Kind.PRESS
+                imagePressed = p.kind == PagePointer.Kind.PRESS && imageDrag == null
                 changed()
                 return true
             }
@@ -1201,7 +1246,13 @@ class AppState(
                 val f = imageResizePreview
                 imageDrag = null
                 imageResizePreview = null
-                if (f != null) editing { resizeImage(f.width, f.height) }
+                if (f != null) {
+                    if (d.hx == 0 && d.hy == 0) {
+                        if (abs(f.x - d.item.x) > 0.5f || abs(f.y - d.item.y) > 0.5f) editing { moveFloatingImage(f.x - d.item.x, f.y - d.item.y) }
+                    } else {
+                        editing { resizeImage(f.width, f.height) }
+                    }
+                }
                 return true
             }
             PagePointer.Kind.SECONDARY -> {
@@ -1595,6 +1646,16 @@ class AppState(
     private companion object {
         /** Texto que se deja en el portapapeles al copiar solo una imagen (para reconocerla al pegar). */
         const val IMAGE_MARK = "\uFFFC"
+
+        /** Opciones de "Ajustar texto", en el orden de Word. */
+        val WRAP_OPTIONS = listOf(
+            com.procesadortexto.shared.model.ImageWrap.INLINE to "En línea con el texto",
+            com.procesadortexto.shared.model.ImageWrap.SQUARE to "Cuadrado",
+            com.procesadortexto.shared.model.ImageWrap.TIGHT to "Estrecho",
+            com.procesadortexto.shared.model.ImageWrap.TOP_AND_BOTTOM to "Arriba y abajo",
+            com.procesadortexto.shared.model.ImageWrap.BEHIND to "Detrás del texto",
+            com.procesadortexto.shared.model.ImageWrap.IN_FRONT to "Delante del texto",
+        )
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
             Key.H to "H", Key.I to "I", Key.J to "J", Key.K to "K", Key.L to "L", Key.M to "M", Key.N to "N",

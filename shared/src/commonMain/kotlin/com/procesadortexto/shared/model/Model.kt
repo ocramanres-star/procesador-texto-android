@@ -139,7 +139,48 @@ class PageBreak(val props: RunProps) : Inline
 class ColumnBreak(val props: RunProps) : Inline
 
 /** Imagen en línea con el texto (wp:inline, DOCX-006). [data] son los bytes PNG/JPEG/GIF, si se pueden leer. */
-class InlineImage(val width: Float, val height: Float, val data: ByteArray?, val props: RunProps, val description: String = "") : Inline
+class InlineImage(
+    val width: Float,
+    val height: Float,
+    val data: ByteArray?,
+    val props: RunProps,
+    val description: String = "",
+    /** Recorte (a:srcRect), o null si no está recortada (RF-027). */
+    val crop: ImageCrop? = null,
+) : Inline
+
+/** Recorte de una imagen: fracción (0..1) que se quita de cada lado de la imagen original. */
+data class ImageCrop(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val isEmpty: Boolean get() = left == 0f && top == 0f && right == 0f && bottom == 0f
+}
+
+/** Ajuste del texto alrededor de una imagen (RF-027), como el botón "Ajustar texto" de Word. */
+enum class ImageWrap { INLINE, SQUARE, TIGHT, TOP_AND_BOTTOM, BEHIND, IN_FRONT }
+
+/**
+ * Imagen flotante (wp:anchor, DOCX-006): no ocupa sitio en la línea; se coloca respecto a
+ * [hRelative]/[vRelative] ("column", "margin", "page", "paragraph"…) con un desplazamiento o una
+ * alineación, y el texto la rodea según [wrap]. Las distancias al texto en puntos.
+ */
+class FloatingImage(
+    val width: Float,
+    val height: Float,
+    val data: ByteArray?,
+    val props: RunProps,
+    val description: String,
+    val crop: ImageCrop?,
+    val wrap: ImageWrap,
+    val hRelative: String,
+    val hAlign: String?,
+    val hOffset: Float,
+    val vRelative: String,
+    val vAlign: String?,
+    val vOffset: Float,
+    val distTop: Float,
+    val distBottom: Float,
+    val distLeft: Float,
+    val distRight: Float,
+) : Inline
 
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY, DISTRIBUTE }
 

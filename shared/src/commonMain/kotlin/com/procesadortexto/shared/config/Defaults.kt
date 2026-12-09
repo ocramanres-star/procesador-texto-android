@@ -135,7 +135,7 @@ internal object Defaults {
     {
       "nombre": "Insertar",
       "grupos": [
-        { "nombre": "Páginas", "botones": ["saltoPagina", "indice"] },
+        { "nombre": "Páginas", "botones": ["saltoPagina"] },
         { "nombre": "Tablas e ilustraciones", "botones": ["tabla", "imagen"] },
         { "nombre": "Vínculos", "botones": ["hipervinculo"] },
         { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
@@ -178,6 +178,15 @@ internal object Defaults {
         { "nombre": "Bordes", "botones": ["estiloBorde", "grosorBorde", "colorBorde", "bordesTabla"] },
         { "nombre": "Tamaño", "botones": ["anchoColumna", "altoFila", "distribuirColumnas", "ajustarContenido"] },
         { "nombre": "Tabla", "botones": ["alineacionTabla", "sangriaTabla", "filaEncabezado"] }
+      ]
+    },
+    {
+      // Pestaña de contexto (RF-027): solo aparece con una imagen seleccionada, como en Word.
+      "nombre": "Formato de imagen",
+      "contexto": "imagen",
+      "grupos": [
+        { "nombre": "Organizar", "botones": ["ajusteTexto"] },
+        { "nombre": "Tamaño", "botones": ["recortar", "tamanoImagen"] }
       ]
     }
   ]

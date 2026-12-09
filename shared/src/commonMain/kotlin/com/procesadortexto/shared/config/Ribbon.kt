@@ -80,7 +80,6 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(2, "Tabla", "Bordes", "colorBorde", "bordesTabla"),
             NewButton(2, "Vista", "Mostrar", "regla", null),
             NewButton(3, "Inicio", "Portapapeles", "copiarEstilo", null),
-            NewButton(4, "Insertar", "Páginas", "indice", null),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
@@ -90,7 +89,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         private val REMOVED_GROUPS = listOf(RemovedGroup(4, "Inicio", "Insertar"))
 
         /** Contextos de las pestañas que solo aparecen a veces. */
-        val CONTEXTS = listOf("tabla")
+        val CONTEXTS = listOf("tabla", "imagen")
     }
 }
 
@@ -119,6 +118,8 @@ data class UiConfig(
     val noticeSeconds: Float = 5f,
     /** Pantalla completa (RF-060): barras del sistema ocultas. */
     val fullScreen: Boolean = false,
+    /** Tamaño de toda la cinta, en % (Opciones > Apariencia). */
+    val ribbonScale: Float = 100f,
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -134,13 +135,14 @@ data class UiConfig(
             "simbolosRecientes" to recentSymbols,
             "segundosAviso" to noticeSeconds,
             "pantallaCompleta" to fullScreen,
+            "tamanoCinta" to ribbonScale,
         ),
     )
 
     /** Las opciones del cuadro Opciones como al instalar; lo demás (regla, recientes…) se conserva. */
     fun withDefaultOptions(): UiConfig {
         val d = UiConfig()
-        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen)
+        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale)
     }
 
     companion object {
@@ -173,6 +175,7 @@ data class UiConfig(
                     .map { it.asText("Cada símbolo de \"simbolosRecientes\"") }.take(MAX_RECENT_SYMBOLS),
                 noticeSeconds = num("segundosAviso", d.noticeSeconds, 0f..120f),
                 fullScreen = (o["pantallaCompleta"] ?: false) as? Boolean ?: throw ConfigException("\"pantallaCompleta\" debe ser true o false"),
+                ribbonScale = num("tamanoCinta", d.ribbonScale, 50f..200f),
             )
         }
     }

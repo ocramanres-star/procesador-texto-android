@@ -266,25 +266,64 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         }
     }
 
-    /** Devuelve true si ha añadido una imagen en línea. */
+    /** Devuelve true si ha añadido una imagen (en línea o flotante). */
     private fun drawing(d: XmlElement, props: RunProps, out: MutableList<Inline>): Boolean {
         val inline = d.child("inline")
         if (inline == null) {
-            if (d.child("anchor") != null) anchoredDrawings++
-            return false
+            val anchor = d.child("anchor") ?: return false
+            return anchor(anchor, props, out).also { if (!it) anchoredDrawings++ }
         }
         val extent = inline.child("extent")
         val width = Ooxml.emu(extent?.attr("cx")) ?: return false
         val height = Ooxml.emu(extent?.attr("cy")) ?: return false
         val description = inline.child("docPr")?.attr("descr") ?: ""
-        val blip = inline.descendantsAndSelf().firstOrNull { it.localName == "blip" }
+        out += InlineImage(width, height, pictureData(inline), props, description, crop(inline))
+        return true
+    }
+
+    private fun pictureData(frame: XmlElement): ByteArray? {
+        val blip = frame.descendantsAndSelf().firstOrNull { it.localName == "blip" }
         val embed = blip?.attr("embed")
-        val data = embed?.let { relationships[it] }?.takeIf { !it.isExternal }?.targetPartName?.let { name ->
+        return embed?.let { relationships[it] }?.takeIf { !it.isExternal }?.targetPartName?.let { name ->
             doc.pkg.part(name)?.takeIf { it.isReadable }?.let { part ->
                 runCatching { part.originalContent }.getOrNull()
             }
         }
-        out += InlineImage(width, height, data, props, description)
+    }
+
+    /** a:srcRect: lo recortado de cada lado, en milésimas de porcentaje. */
+    private fun crop(frame: XmlElement): ImageCrop? {
+        val r = frame.descendantsAndSelf().firstOrNull { it.localName == "srcRect" } ?: return null
+        fun f(n: String) = (r.attr(n)?.toFloatOrNull() ?: 0f) / 100000f
+        return ImageCrop(f("l"), f("t"), f("r"), f("b")).takeIf { !it.isEmpty }
+    }
+
+    /** Imagen flotante (wp:anchor con pic:pic); las formas y gráficos todavía no se dibujan. */
+    private fun anchor(a: XmlElement, props: RunProps, out: MutableList<Inline>): Boolean {
+        if (a.descendantsAndSelf().none { it.localName == "pic" }) return false
+        val extent = a.child("extent")
+        val width = Ooxml.emu(extent?.attr("cx")) ?: return false
+        val height = Ooxml.emu(extent?.attr("cy")) ?: return false
+        val wrap = when {
+            a.child("wrapSquare") != null -> ImageWrap.SQUARE
+            a.child("wrapTight") != null || a.child("wrapThrough") != null -> ImageWrap.TIGHT
+            a.child("wrapTopAndBottom") != null -> ImageWrap.TOP_AND_BOTTOM
+            a.attr("behindDoc").let { it == "1" || it == "true" || it == "on" } -> ImageWrap.BEHIND
+            else -> ImageWrap.IN_FRONT
+        }
+        val h = a.child("positionH")
+        val v = a.child("positionV")
+        fun dist(n: String) = Ooxml.emu(a.attr(n)) ?: 0f
+        out += FloatingImage(
+            width, height, pictureData(a), props, a.child("docPr")?.attr("descr") ?: "", crop(a), wrap,
+            hRelative = h?.attr("relativeFrom") ?: "column",
+            hAlign = h?.child("align")?.textContent?.trim(),
+            hOffset = Ooxml.emu(h?.child("posOffset")?.textContent) ?: 0f,
+            vRelative = v?.attr("relativeFrom") ?: "paragraph",
+            vAlign = v?.child("align")?.textContent?.trim(),
+            vOffset = Ooxml.emu(v?.child("posOffset")?.textContent) ?: 0f,
+            distTop = dist("distT"), distBottom = dist("distB"), distLeft = dist("distL"), distRight = dist("distR"),
+        )
         return true
     }
 

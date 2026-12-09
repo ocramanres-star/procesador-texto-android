@@ -82,6 +82,10 @@ class ImageItem(
     val description: String,
     val paragraph: Int = -1,
     val offset: Int = -1,
+    /** Recorte (RF-027): parte de la imagen original que no se ve. */
+    val crop: com.procesadortexto.shared.model.ImageCrop? = null,
+    /** Imagen flotante (wp:anchor): se puede mover arrastrándola. */
+    val floating: Boolean = false,
 ) : PageItem
 
 /**

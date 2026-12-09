@@ -27,6 +27,8 @@ object FormattingMarks {
             val size = ((line.ascent + line.descent) / 1.25f).coerceIn(4f, 72f)
             val centerY = line.baseline - line.ascent * 0.35f
             fun x(o: Int) = line.xOf(o)
+            // Las etiquetas de salto llegan hasta el borde derecho de su columna, no de la página (RF-030).
+            val right = columnRight(editor, line.paragraph, line.xOf(line.start), page.contentRight)
             for (o in line.start until minOf(line.end, src.text.length)) {
                 when (src.text[o]) {
                     ' ' -> out += FormattingMark.Glyph("·", (x(o) + x(o + 1)) / 2, line.baseline, size, true)
@@ -36,8 +38,8 @@ object FormattingMarks {
                         val node = src.pieces.firstOrNull { it.start == o }?.node as? XmlElement
                         val type = if (node?.localName == "br") node.attributes.firstOrNull { it.name.substringAfter(':') == "type" }?.value else null
                         when (type) {
-                            "page" -> out += FormattingMark.Label("Salto de página", x(o), page.contentRight, centerY, size * 0.75f, false)
-                            "column" -> out += FormattingMark.Label("Salto de columna", x(o), page.contentRight, centerY, size * 0.75f, false)
+                            "page" -> out += FormattingMark.Label("Salto de página", x(o), right, centerY, size * 0.75f, false)
+                            "column" -> out += FormattingMark.Label("Salto de columna", x(o), right, centerY, size * 0.75f, false)
                             else -> out += FormattingMark.Glyph("↵", x(o), line.baseline, size, false)
                         }
                     }
@@ -56,12 +58,21 @@ object FormattingMarks {
                         SectionStart.NEXT_COLUMN -> "columna nueva"
                         SectionStart.NEXT_PAGE -> "página siguiente"
                     }
-                    out += FormattingMark.Label("Salto de sección ($kind)", end, page.contentRight, centerY, size * 0.75f, true)
+                    out += FormattingMark.Label("Salto de sección ($kind)", end, right, centerY, size * 0.75f, true)
                 } else {
                     out += FormattingMark.Glyph("¶", end, line.baseline, size, false)
                 }
             }
         }
         return out
+    }
+
+    private fun columnRight(editor: DocxEditor, paragraph: Int, x: Float, pageRight: Float): Float {
+        val sec = editor.sectionOf(paragraph)
+        if (sec.columns <= 1) return pageRight
+        val start = sec.marginLeft + sec.gutter
+        val step = sec.columnWidth + sec.columnSpace
+        val col = ((x - start) / step).toInt().coerceIn(0, sec.columns - 1)
+        return minOf(pageRight, start + col * step + sec.columnWidth)
     }
 }

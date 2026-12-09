@@ -527,7 +527,17 @@ private fun DrawScope.drawImageItem(item: ImageItem, bitmap: ImageBitmap?, s: Fl
     val offset = IntOffset((item.x * s).roundToInt(), (item.y * s).roundToInt())
     val size = IntSize((item.width * s).roundToInt().coerceAtLeast(1), (item.height * s).roundToInt().coerceAtLeast(1))
     if (bitmap != null) {
-        drawImage(bitmap, dstOffset = offset, dstSize = size)
+        val c = item.crop
+        if (c == null) {
+            drawImage(bitmap, dstOffset = offset, dstSize = size)
+        } else {
+            // Recorte (RF-027): solo la parte de la imagen original que queda.
+            val sx = (c.left * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+            val sy = (c.top * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+            val sw = ((1f - c.left - c.right) * bitmap.width).roundToInt().coerceIn(1, bitmap.width - sx)
+            val sh = ((1f - c.top - c.bottom) * bitmap.height).roundToInt().coerceIn(1, bitmap.height - sy)
+            drawImage(bitmap, IntOffset(sx, sy), IntSize(sw, sh), dstOffset = offset, dstSize = size)
+        }
     } else {
         // Formato que aún no se puede mostrar (p. ej. EMF): marco en su sitio para no mover el texto.
         val gray = Color(0xFFB0B0B0)
