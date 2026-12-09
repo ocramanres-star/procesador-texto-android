@@ -130,6 +130,7 @@ fun ParagraphDialog(
     MovableDialog(
         title = "Párrafo",
         onDismiss = onCancel,
+        onConfirm = { if (valid) onAccept() },
         buttons = {
             TextButton(onClick = onCancel) { Text("Cancelar") }
             TextButton(enabled = valid, onClick = onAccept) { Text("Aceptar") }

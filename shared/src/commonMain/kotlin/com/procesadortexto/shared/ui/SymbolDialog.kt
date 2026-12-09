@@ -69,6 +69,7 @@ fun SymbolDialog(recent: List<String>, onInsert: (String) -> Unit, onClose: () -
     }
 
     MovableDialog(
+        onConfirm = { if (SymbolSets.fromHex(code) != null) onInsert(chosen) },
         title = "Símbolo",
         onDismiss = onClose,
         buttons = {

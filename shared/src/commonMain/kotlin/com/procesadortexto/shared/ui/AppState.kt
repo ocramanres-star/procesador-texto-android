@@ -77,7 +77,14 @@ class AppState(
 ) {
     var config by mutableStateOf(AppConfig.DEFAULT)
         private set
-    val ui: UiConfig get() = config.ui
+    val ui: UiConfig get() = uiPreview ?: config.ui
+
+    /** Opciones que se están probando en el cuadro Opciones (se ven al momento; Cancelar las quita). */
+    var uiPreview by mutableStateOf<UiConfig?>(null)
+
+    /** Aumenta con cada aviso, para que el tiempo de un aviso repetido vuelva a empezar. */
+    var messageId by mutableStateOf(0)
+        private set
 
     var doc by mutableStateOf<OpenDocument?>(null)
         private set
@@ -151,6 +158,7 @@ class AppState(
     fun show(text: String?, error: Boolean = false) {
         message = text
         messageIsError = error
+        messageId++
     }
 
     private fun changed() {

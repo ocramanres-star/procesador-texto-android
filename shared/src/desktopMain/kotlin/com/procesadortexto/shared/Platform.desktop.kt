@@ -7,3 +7,6 @@ actual fun PlatformBackHandler(onBack: () -> Unit) {}
 
 @androidx.compose.runtime.Composable
 actual fun rememberExitApp(): (() -> Unit)? = null
+
+@androidx.compose.runtime.Composable
+actual fun PlatformFullScreen(enabled: Boolean) {}

@@ -48,6 +48,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -103,7 +108,8 @@ import kotlin.math.roundToInt
  * [incomingFile] es un archivo recibido desde "Abrir con" de Android (RF-002).
  */
 @Composable
-fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: ConfigStorage = MemoryConfigStorage()) {
+fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: ConfigStorage = MemoryConfigStorage(), lastCrash: String? = null) {
+    var crashReport by remember { mutableStateOf(lastCrash) }
     val scope = rememberCoroutineScope()
     val state = remember { AppState(files, configStorage, scope).also { it.loadConfig() } }
     @Suppress("DEPRECATION")
@@ -133,7 +139,10 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
         Surface(
             modifier = Modifier.fillMaxSize().onKeyEvent { state.onShortcut(it) },
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            // RF-060: nada queda bajo la barra de estado ni la de navegación (salvo en pantalla completa,
+            // donde las barras están ocultas y aparecen por encima al deslizar desde el borde).
+            PlatformFullScreen(ui.fullScreen)
+            Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
                 val doc = state.doc
                 val title = doc?.let { (if (it.editor.modified) "• " else "") + it.name } ?: AppInfo.NAME
                 Ribbon(
@@ -167,6 +176,23 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 }
             }
             state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
+            // La app se cerró por un error la última vez: se enseña para poder copiarlo y enviarlo.
+            crashReport?.let { report ->
+                MovableDialog(
+                    title = "La app se cerró por un error",
+                    onDismiss = { crashReport = null },
+                    onConfirm = { crashReport = null },
+                    buttons = {
+                        TextButton(onClick = { state.clipboard?.setText(report) }) { Text("Copiar") }
+                        TextButton(onClick = { crashReport = null }) { Text("Cerrar") }
+                    },
+                ) {
+                    Text("Copia este texto y envíamelo para arreglarlo:")
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(report, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             state.hyperlinkPrompt?.let {
                 HyperlinkDialog(it, onAccept = state::acceptHyperlink, onRemove = state::removeHyperlink) {
                     state.hyperlinkPrompt = null
@@ -183,6 +209,11 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 MovableDialog(
                     title = "¿Salir de la app?",
                     onDismiss = { state.confirmExit = false },
+                    // Intro = el botón principal: guardar y salir si hay cambios; si no, salir.
+                    onConfirm = {
+                        state.confirmExit = false
+                        if (modified) state.save(then = exitApp) else exitApp()
+                    },
                     buttons = {
                         TextButton(onClick = { state.confirmExit = false }) { Text("Cancelar") }
                         if (modified) {
@@ -208,6 +239,10 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 MovableDialog(
                     title = "¿Guardar los cambios?",
                     onDismiss = { state.confirmDiscard = null },
+                    onConfirm = {
+                        state.confirmDiscard = null
+                        state.save(then = next)
+                    },
                     buttons = {
                         TextButton(onClick = { state.confirmDiscard = null }) { Text("Cancelar") }
                         TextButton(onClick = {
@@ -229,6 +264,14 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
 /** Mensajes, errores de configuración y avisos del documento: plegables, para no quitar sitio a las páginas. */
 @Composable
 private fun Banners(state: AppState) {
+    // Los avisos se van solos al cabo de unos segundos (Opciones); los errores se quedan hasta cerrarlos.
+    val seconds = state.ui.noticeSeconds
+    LaunchedEffect(state.messageId, seconds) {
+        if (state.message != null && !state.messageIsError && seconds > 0f) {
+            kotlinx.coroutines.delay((seconds * 1000).toLong())
+            state.show(null)
+        }
+    }
     state.message?.let {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -404,7 +447,10 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         val items = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar") +
                             if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo")
                             else listOf("hipervinculo" to "Vínculo…")
-                        for ((id, label) in items) {
+                        // Clic derecho en el índice: actualizarlo, como "Actualizar campo" de Word (RF-018).
+                        val onToc = state.editor?.let { e -> e.isInTableOfContents(e.selection.focus.paragraph) } == true
+                        val allItems = if (onToc) items + ("actualizarIndice" to "Actualizar índice") else items
+                        for ((id, label) in allItems) {
                             val shortcut = state.config.shortcuts.label(id)
                             DropdownMenuItem(
                                 text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 1, softWrap = false) },

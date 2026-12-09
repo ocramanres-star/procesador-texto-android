@@ -13,3 +13,7 @@ expect fun PlatformBackHandler(onBack: () -> Unit)
 /** Cierra la app (Android: termina la actividad); null donde no se cierra así (escritorio). */
 @androidx.compose.runtime.Composable
 expect fun rememberExitApp(): (() -> Unit)?
+
+/** Pantalla completa (RF-060): oculta las barras del sistema, que vuelven al deslizar desde el borde. */
+@androidx.compose.runtime.Composable
+expect fun PlatformFullScreen(enabled: Boolean)

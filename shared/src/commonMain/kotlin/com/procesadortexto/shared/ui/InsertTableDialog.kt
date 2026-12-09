@@ -22,15 +22,19 @@ fun InsertTableDialog(state: AppState, onClose: () -> Unit) {
     val c = cols.trim().toIntOrNull()
     val r = rows.trim().toIntOrNull()
     val valid = c != null && r != null && c in 1..63 && r in 1..63
+    val accept = {
+        if (valid) {
+            onClose()
+            state.insertTable(r!!, c!!)
+        }
+    }
     MovableDialog(
         title = "Insertar tabla",
         onDismiss = onClose,
+        onConfirm = accept,
         buttons = {
             TextButton(onClick = onClose) { Text("Cancelar") }
-            TextButton(enabled = valid, onClick = {
-                onClose()
-                state.insertTable(r!!, c!!)
-            }) { Text("Aceptar") }
+            TextButton(enabled = valid, onClick = accept) { Text("Aceptar") }
         },
         maxWidth = 420,
     ) {

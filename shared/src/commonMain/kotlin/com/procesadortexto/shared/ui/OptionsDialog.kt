@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.Tab
+import com.procesadortexto.shared.config.UiConfig
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -28,56 +31,104 @@ import kotlin.math.roundToInt
 val UI_FONTS = listOf("Sistema", "Carlito", "Caladea", "Liberation Sans", "Liberation Serif")
 
 /**
- * Archivo > Opciones (RF-046, RF-024, RF-045, RF-048): lo mismo que se puede cambiar a mano
- * en interfaz.json y teclado.json. Al aceptar se escribe el archivo y se aplica al momento.
+ * Archivo > Opciones (RF-046, RF-024, RF-045, RF-048), en pestañas: lo mismo que se puede
+ * cambiar a mano en interfaz.json y teclado.json. Cada cambio se ve al momento; Aceptar lo
+ * guarda, Cancelar lo deshace y "Restaurar valores predeterminados" vuelve a los de fábrica.
  */
 @Composable
 fun OptionsDialog(state: AppState, onClose: () -> Unit) {
-    val current = state.ui
-    var ui by remember { mutableStateOf(current) }
-    var layout by remember { mutableStateOf(state.config.keyboard.active) }
+    val saved = remember { state.config.ui }
+    val savedLayout = remember { state.config.keyboard.active }
+    var ui by remember { mutableStateOf(saved) }
+    var layout by remember { mutableStateOf(savedLayout) }
+    var tab by remember { mutableStateOf(0) }
+    fun preview(new: UiConfig) {
+        ui = new
+        state.uiPreview = new
+    }
+    fun chooseLayout(id: String) {
+        layout = id
+        // El teclado se cambia al momento para poder probarlo; Cancelar vuelve al anterior.
+        if (id != state.config.keyboard.active) state.setKeyboardLayout(id)
+    }
+    val accept = {
+        state.uiPreview = null
+        if (ui != saved) state.saveUi(ui)
+        onClose()
+    }
+    val cancel = {
+        state.uiPreview = null
+        if (state.config.keyboard.active != savedLayout) state.setKeyboardLayout(savedLayout)
+        onClose()
+    }
     MovableDialog(
         title = "Opciones",
-        onDismiss = onClose,
+        onDismiss = cancel,
+        onConfirm = accept,
         buttons = {
-            TextButton(onClick = onClose) { Text("Cancelar") }
             TextButton(onClick = {
-                if (layout != state.config.keyboard.active) state.setKeyboardLayout(layout)
-                if (ui != current) state.saveUi(ui)
-                onClose()
-            }) { Text("Aceptar") }
+                preview(ui.withDefaultOptions())
+                chooseLayout(DEFAULT_LAYOUT)
+            }) { Text("Restaurar predeterminados", maxLines = 1) }
+            TextButton(onClick = cancel) { Text("Cancelar") }
+            TextButton(onClick = accept) { Text("Aceptar") }
         },
     ) {
-        Text("Interfaz (interfaz.json)", style = MaterialTheme.typography.titleSmall)
-        Text("Fuente de la interfaz")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (f in UI_FONTS) FilterChip(selected = ui.font == f, onClick = { ui = ui.copy(font = f) }, label = { Text(f, maxLines = 1, softWrap = false) })
-        }
-        Text("Tamaño del texto de la cinta: ${ui.textSize.roundToInt()}")
-        Slider(ui.textSize, { ui = ui.copy(textSize = it.roundToInt().toFloat()) }, valueRange = 8f..28f)
-        Text("Tamaño de los botones: ${ui.buttonSize.roundToInt()}")
-        Slider(ui.buttonSize, { ui = ui.copy(buttonSize = it.roundToInt().toFloat()) }, valueRange = 20f..72f)
-        Text("Tamaño de los iconos: ${ui.iconSize.roundToInt()}")
-        Slider(ui.iconSize, { ui = ui.copy(iconSize = it.roundToInt().toFloat()) }, valueRange = 10f..36f)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(ui.dark, { ui = ui.copy(dark = it) })
-            Text("Modo oscuro (el documento se sigue viendo en blanco)")
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(ui.touchMode, { ui = ui.copy(touchMode = it) })
-            Text("Modo táctil: botones grandes y teclado en pantalla")
-        }
-        Text("Teclado físico (teclado.json)", style = MaterialTheme.typography.titleSmall)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (l in state.config.keyboard.layouts.values) {
-                FilterChip(selected = layout == l.id, onClick = { layout = l.id }, label = { Text(l.name, maxLines = 1, softWrap = false) })
+        PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
+            for ((i, name) in listOf("Apariencia", "Uso", "Avisos", "Archivos").withIndex()) {
+                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(name, maxLines = 1, softWrap = false) })
             }
         }
-        Text("Carpeta de configuración", style = MaterialTheme.typography.titleSmall)
-        Text(state.configLocation, style = MaterialTheme.typography.bodySmall)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            if (state.files.canPickConfigFolder) TextButton(onClick = { state.changeConfigFolder() }) { Text("Cambiar carpeta…", maxLines = 1) }
-            TextButton(onClick = { state.reloadConfig() }) { Text("Recargar archivos", maxLines = 1) }
+        when (tab) {
+            0 -> {
+                Text("Fuente de la interfaz")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (f in UI_FONTS) FilterChip(selected = ui.font == f, onClick = { preview(ui.copy(font = f)) }, label = { Text(f, maxLines = 1, softWrap = false) })
+                }
+                Text("Tamaño del texto de la cinta: ${ui.textSize.roundToInt()}")
+                Slider(ui.textSize, { preview(ui.copy(textSize = it.roundToInt().toFloat())) }, valueRange = 8f..28f)
+                Text("Tamaño de los botones: ${ui.buttonSize.roundToInt()}")
+                Slider(ui.buttonSize, { preview(ui.copy(buttonSize = it.roundToInt().toFloat())) }, valueRange = 20f..72f)
+                Text("Tamaño de los iconos: ${ui.iconSize.roundToInt()}")
+                Slider(ui.iconSize, { preview(ui.copy(iconSize = it.roundToInt().toFloat())) }, valueRange = 10f..36f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.dark, { preview(ui.copy(dark = it)) })
+                    Text("Modo oscuro (el documento se sigue viendo en blanco)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.fullScreen, { preview(ui.copy(fullScreen = it)) })
+                    Text("Pantalla completa: oculta las barras del sistema (salen al deslizar desde el borde)")
+                }
+            }
+            1 -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.touchMode, { preview(ui.copy(touchMode = it)) })
+                    Text("Modo táctil: botones grandes y teclado en pantalla")
+                }
+                Text("Teclado físico (teclado.json)")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (l in state.config.keyboard.layouts.values) {
+                        FilterChip(selected = layout == l.id, onClick = { chooseLayout(l.id) }, label = { Text(l.name, maxLines = 1, softWrap = false) })
+                    }
+                }
+            }
+            2 -> {
+                val secs = ui.noticeSeconds.roundToInt()
+                Text(if (secs == 0) "Los avisos se quedan hasta cerrarlos" else "Los avisos se van solos a los $secs s")
+                Slider(ui.noticeSeconds, { preview(ui.copy(noticeSeconds = it.roundToInt().toFloat())) }, valueRange = 0f..30f)
+                Text("Los errores se quedan siempre hasta cerrarlos.", style = MaterialTheme.typography.bodySmall)
+            }
+            else -> {
+                Text("Carpeta de configuración", style = MaterialTheme.typography.titleSmall)
+                Text(state.configLocation, style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    if (state.files.canPickConfigFolder) TextButton(onClick = { state.changeConfigFolder() }) { Text("Cambiar carpeta…", maxLines = 1) }
+                    TextButton(onClick = { state.reloadConfig() }) { Text("Recargar archivos", maxLines = 1) }
+                }
+            }
         }
     }
 }
+
+/** Distribución de teclado de fábrica (teclado.json). */
+private const val DEFAULT_LAYOUT = "es-ES"

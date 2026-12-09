@@ -50,9 +50,27 @@ class MainActivity : ComponentActivity(), FileAccess {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val crashFile = File(filesDir, CRASH_FILE)
+        installCrashRecorder(crashFile)
+        // Error del cierre anterior: se enseña una vez para que el usuario lo pueda copiar.
+        val lastCrash = crashFile.takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull().also { f.delete() } }
         if (savedInstanceState == null) handleViewIntent(intent)
         val storage = configStorage()
-        setContent { App(files = this, incomingFile = incomingFile, configStorage = storage) }
+        setContent { App(files = this, incomingFile = incomingFile, configStorage = storage, lastCrash = lastCrash) }
+    }
+
+    /** Guarda el error que cierra la app (versión, hora y pila) antes de que Android la cierre. */
+    private fun installCrashRecorder(file: File) {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                file.writeText(
+                    "Versión ${com.procesadortexto.shared.AppInfo.VERSION} · ${java.util.Date()} · Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.MODEL})\n\n" +
+                        error.stackTraceToString().take(12000),
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
     }
 
     /** Carpeta elegida si sigue teniendo permiso; si no, la carpeta de la app. */
@@ -115,6 +133,7 @@ class MainActivity : ComponentActivity(), FileAccess {
         const val DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         const val DOCM_MIME = "application/vnd.ms-word.document.macroEnabled.12"
         const val PREFS = "procesador"
+        const val CRASH_FILE = "ultimo-error.txt"
         const val PREF_CONFIG_TREE = "carpetaConfiguracion"
     }
 }

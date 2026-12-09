@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.18 · 2026-12-09 · Ocram
+Versión 0.19 · 2026-12-09 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.18): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.19): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -46,7 +46,7 @@ Una app de Android para crear, abrir, editar y guardar documentos de Word (.docx
 
 ## Requisitos funcionales
 
-Hay 54 requisitos funcionales: 53 confirmados por Ocram y 1 descartado por ahora (RF-028).
+Hay 60 requisitos funcionales: 59 confirmados por Ocram y 1 descartado por ahora (RF-028).
 
 | ID | Requisito | Prioridad | Estado | Criterio de aceptación |
 | --- | --- | --- | --- | --- |
@@ -67,7 +67,7 @@ Hay 54 requisitos funcionales: 53 confirmados por Ocram y 1 descartado por ahora
 | RF-015 | Interfaz con cinta de pestañas como Word, cada pestaña con los botones de sus herramientas | Debe | Confirmado | Ver sección Interfaz de usuario |
 | RF-016 | Pestaña Inicio con las herramientas de edición típicas de Word | Debe | Confirmado | Ver sección Interfaz de usuario |
 | RF-017 | Panel de navegación a la izquierda con los títulos del documento, que se puede ocultar o mostrar | Debe | Confirmado | Al tocar un título el documento salta a él; el panel se actualiza al editar títulos |
-| RF-018 | Generar un índice al inicio del documento con los títulos, como campo TOC de Word con números de página y botón Actualizar | Debe | Confirmado | El índice se ve igual en Word y Word lo puede actualizar |
+| RF-018 | Generar un índice al inicio del documento con los títulos, como campo TOC de Word con números de página y botón Actualizar; también se actualiza con el clic derecho sobre el índice | Debe | Confirmado | El índice se ve igual en Word y Word lo puede actualizar |
 | RF-019 | Editor de ecuaciones como el de Word, guardado como ecuación nativa (OMML), editable en cualquier momento, incluidas las creadas en Word | Debe | Confirmado | Una ecuación creada en la app se edita en Word y viceversa |
 | RF-020 | Atajos de texto para símbolos de ecuaciones como en Word (p. ej. \alpha o \frac seguido de espacio) | Debe | Confirmado | Los atajos de la autocorrección matemática de Word producen el mismo símbolo o estructura |
 | RF-021 | Panel ocultable con los símbolos y estructuras de ecuación más típicos; al pasar el ratón se muestra el atajo de cada uno | Debe | Confirmado | Cada botón del panel muestra su atajo en un tooltip |
@@ -79,7 +79,7 @@ Hay 54 requisitos funcionales: 53 confirmados por Ocram y 1 descartado por ahora
 | RF-027 | Recortar imágenes, redimensionarlas, alinearlas y elegir su ajuste al texto (en línea, cuadrado, estrecho, arriba y abajo, detrás y delante del texto), como en Word | Debe | Confirmado | Una imagen recortada y con ajuste cuadrado en la app se ve igual en Word y Word puede deshacer el recorte |
 | RF-028 | Control de cambios editable (activar seguimiento, aceptar y rechazar) | No ahora | Descartado por ahora | Las revisiones que ya traiga un archivo de Word se conservan intactas (DOCX-010) |
 | RF-029 | Insertar salto de página (Ctrl+Enter, como Word) | Debe | Confirmado | El salto se guarda como salto de página nativo y en Word cae en el mismo sitio |
-| RF-030 | Poner partes del texto en 2 columnas (y volver a 1), mediante saltos de sección continuos y salto de columna, como en Word | Debe | Confirmado | Un fragmento a 2 columnas en mitad de una página se ve igual en Word |
+| RF-030 | Poner partes del texto en 2 columnas (y volver a 1), mediante saltos de sección continuos y salto de columna, como en Word. Un salto de sección se borra con Suprimir o Retroceso, y al volver a una columna se quitan los saltos que sobran | Debe | Confirmado | Un fragmento a 2 columnas en mitad de una página se ve igual en Word |
 | RF-031 | Mostrar u ocultar marcas de formato para depurar el documento: saltos de página, de sección y de columna, marcas de párrafo, tabulaciones y espacios, como "Mostrar todo" de Word | Debe | Confirmado | Cada tipo de salto se muestra con su etiqueta (p. ej. "Salto de sección (continuo)"); las marcas no se imprimen ni salen en el PDF |
 | RF-032 | Historial de versiones: cada guardado crea una copia en el almacenamiento privado de la app; un panel lista las versiones con fecha y hora, permite previsualizarlas y restaurarlas (restaurar crea una versión nueva). Se conservan las 50 últimas por documento (configurable) | Debe | Confirmado | Tras guardar 3 veces, se restaura la primera versión y el archivo es idéntico byte a byte al guardado entonces |
 | RF-033 | Encabezados y pies de página con número de página; primera página distinta y pares/impares | Debe | Confirmado | Ver DOCX-007 |
@@ -105,8 +105,11 @@ Hay 54 requisitos funcionales: 53 confirmados por Ocram y 1 descartado por ahora
 | RF-053 | Desplazar la cinta con el ratón: cuando la cinta no cabe entera y se desplaza en horizontal, además de arrastrarla con el dedo se puede mover con el ratón. Girar la rueda con el puntero sobre la cinta la desplaza a izquierda o derecha, y mantener pulsado el botón central (la rueda) y arrastrar la mueve como con el dedo. Funciona igual con el modo táctil activado o no | Debe | Confirmado | Con la cinta más ancha que la ventana (por ejemplo en vertical o con botones grandes), girar la rueda sobre la cinta la desplaza sin mover el documento; pulsar el botón central y arrastrar la mueve siguiendo al ratón; al soltar no se ejecuta ningún botón; arrastrar con el dedo sigue funcionando |
 | RF-054 | Regla horizontal como en Word: una regla sobre el documento, que se muestra u oculta en Vista > Mostrar > Regla, indica en cm los márgenes de la página (zonas grises) y las sangrías del párrafo donde está el cursor. Tiene los cuatro marcadores de Word: sangría de primera línea, sangría francesa, sangría izquierda (mueve las dos anteriores a la vez) y sangría derecha. Arrastrarlos cambia al momento la sangría de los párrafos seleccionados y se escribe en el .docx con w:ind, igual que Word; deshacer lo revierte en un paso. La regla sigue el zoom (RF-036). Mientras se arrastra un marcador se ve una línea vertical de puntos sobre el documento y una etiqueta con la medida y su unidad (p. ej. «Sangría izquierda: 2,25 cm») | Debe | Confirmado | Con la regla visible, arrastrar la sangría izquierda 2 cm en un párrafo lo mueve 2 cm y deja w:ind w:left="1134" en el .docx, el mismo XML que deja Word con ese cambio; la sangría de primera línea solo mueve la primera línea (w:firstLine) y la francesa produce w:hanging; Ctrl+Z lo deshace en un paso; ocultar y mostrar la regla no cambia el documento |
 | RF-055 | Copiar estilo: herramienta del grupo Portapapeles que funciona como Copiar formato (brocha), pero copia y pega el estilo con nombre (de párrafo y de carácter) en lugar del formato directo. Se pulsa con el cursor en el texto de origen y luego se selecciona (o se pulsa) el destino; Esc la cancela. El formato directo del destino se conserva, como al aplicar un estilo en Word | Debe | Confirmado | Copiar el estilo de un Título 1 y pegarlo en un párrafo normal lo convierte en Título 1 (w:pStyle) sin perder su negrita directa; el párrafo aparece en el panel de navegación |
-| RF-056 | Todo cuadro o panel emergente (Símbolo, Párrafo, Insertar tabla, cuadros de números, Opciones, guardar cambios, salir…) se mueve arrastrando su barra superior, para ver otras partes del documento. Su contenido desplazable (como la lista de símbolos) se desplaza con el dedo, con la rueda del ratón y arrastrando con el botón central | Debe | Confirmado | Con el cuadro Símbolo abierto, arrastrar su título lo mueve y la rueda desplaza la lista de símbolos |
+| RF-056 | Todo cuadro o panel emergente (Símbolo, Párrafo, Insertar tabla, cuadros de números, Opciones, guardar cambios, salir…) se mueve arrastrando su barra superior, para ver otras partes del documento. Su contenido desplazable (como la lista de símbolos) se desplaza con el dedo, con la rueda del ratón y arrastrando con el botón central. Intro equivale a Aceptar (o al botón principal del cuadro) | Debe | Confirmado | Con el cuadro Símbolo abierto, arrastrar su título lo mueve y la rueda desplaza la lista de símbolos |
 | RF-057 | Botón Atrás del sistema y Esc: si hay algo a medias (Copiar formato, Copiar estilo, menú contextual, barra Buscar), Atrás o Esc solo lo cancela, sin salir de la app. Si Atrás o Esc fueran a cerrar la app, antes se pide confirmación; si el documento tiene cambios sin guardar, el cuadro lo dice y ofrece Guardar y salir, Salir sin guardar y Cancelar | Debe | Confirmado | Con la brocha activa, Esc o Atrás la cancelan y la app sigue abierta; sin nada a medias, Atrás muestra "¿Salir de la app?" y Cancelar deja la app como estaba |
+| RF-058 | Los avisos (guardado, etc.) desaparecen solos a los 5 segundos; el tiempo se cambia en Opciones (0 = no desaparecen). Los errores se quedan hasta cerrarlos | Debe | Confirmado | Tras guardar, el aviso se va solo a los 5 s; con 10 s en Opciones, a los 10 s |
+| RF-059 | Cuadro Opciones organizado en pestañas; cada cambio se aplica al momento siempre que sea posible, Cancelar lo revierte, y hay un botón para restaurar las opciones predeterminadas | Debe | Confirmado | Mover el tamaño de los botones cambia la cinta al momento; Cancelar la deja como estaba |
+| RF-060 | Por defecto la app respeta las barras del sistema (estado y navegación) y nada queda debajo de ellas; en Opciones hay un interruptor de pantalla completa que oculta las barras del sistema, que reaparecen al deslizar desde el borde | Debe | Confirmado | En la tablet la cinta no queda bajo la hora ni las notificaciones; con pantalla completa no se ven las barras y aparecen al deslizar desde arriba |
 
 Pendiente de Ocram: las nuevas funciones que vaya dictando.
 
@@ -128,13 +131,12 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 | Párrafo | Viñetas, lista numerada, aumentar y disminuir sangría, alineación (izquierda, centro, derecha, justificada), interlineado, mostrar todo: marcas de formato y saltos (RF-031); ajustes finos en un cuadro de diálogo |
 | Estilos | Galería de estilos (Normal, Título, Subtítulo, Título 1–3, Cita, listas) |
 | Edición | Buscar, Reemplazar, Seleccionar todo |
-| Insertar | Imagen, Tabla, Ecuación, Índice, Salto de página |
 
 **Pestaña Insertar:**
 
 | Grupo | Herramientas |
 | --- | --- |
-| Páginas | Salto de página |
+| Páginas | Salto de página, Índice (RF-018) |
 | Tablas e ilustraciones | Tabla, Imagen |
 | Vínculos | Hipervínculo (RF-037) |
 | Encabezado y pie | Encabezado, pie de página, número de página (RF-033) |
@@ -369,6 +371,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-09 | 0.19 | Tras probar la 0.13.0: RF-030 (borrar saltos de sección y quitar los que sobran), RF-056 (Intro = Aceptar), RF-018 (Actualizar índice con clic derecho), la pestaña Inicio ya no repite el grupo Insertar (Índice pasa a Insertar > Páginas); añadidos RF-058 (avisos que se van solos), RF-059 (Opciones en pestañas, cambios al momento) y RF-060 (barras del sistema y pantalla completa) |
 | 2026-12-09 | 0.18 | RF-013: el foco va siempre a Buscar y Tab pasa a Reemplazar con; RF-056 se aplica a todo cuadro emergente; añadido RF-057 (Atrás y Esc cancelan lo que esté a medias y piden confirmación antes de salir de la app) |
 | 2026-12-09 | 0.17 | Cambios tras probar la 0.9.1: clic en cualquier punto de una celda y párrafo encima de una tabla inicial (RF-011), etiqueta con la medida al arrastrar la regla (RF-054), foco en Buscar y Reemplazar todo sin mover la vista (RF-013), vista previa y botones ±5 % en el cuadro Párrafo (RF-008); añadidos RF-055 (Copiar estilo) y RF-056 (cuadros flotantes movibles y con rueda) |
 | 2026-12-08 | 0.16 | RF-011 ampliado: selección y movimiento en tablas (icono para seleccionar la tabla, selectores de fila y columna, selección rectangular de celdas, flechas arriba y abajo entre celdas) |

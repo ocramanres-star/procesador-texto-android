@@ -466,6 +466,17 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun mergeParagraphs(i: Int): Boolean {
         val a = element(i)
         val b = element(i + 1)
+        val aSect = child(child(a, "pPr") ?: a, "sectPr")
+        if (aSect != null && a.parent === body && a.parent === b.parent && areMergeable(a, b, ignoreSection = true)) {
+            // Borrar un salto de sección, como Word: el texto de antes pasa a la sección siguiente.
+            val len = paragraphLength(i)
+            val b0 = body!!
+            return editIn(b0, 0, b0.children.size - 1) {
+                removeSectionBreak(aSect)
+                mergeRaw(a, b)
+                Selection(DocPos(i, len))
+            }
+        }
         if (!areMergeable(a, b)) {
             notice = "Esta fase todavía no une párrafos separados por una tabla o un salto de sección."
             return false
@@ -485,7 +496,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     /** Dos párrafos seguidos en el mismo contenedor y sin salto de sección entre ellos. */
-    private fun areMergeable(a: XmlElement, b: XmlElement): Boolean {
+    private fun areMergeable(a: XmlElement, b: XmlElement, ignoreSection: Boolean = false): Boolean {
         if (a.parent == null || a.parent !== b.parent) return false
         val parent = a.parent!!
         val ia = parent.indexOf(a)
@@ -496,7 +507,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             if (n.localName in setOf("tbl", "sdt", "p", "customXml", "altChunk")) return false
         }
         val aPPr = child(a, "pPr")
-        return aPPr == null || child(aPPr, "sectPr") == null
+        return ignoreSection || aPPr == null || child(aPPr, "sectPr") == null
     }
 
     // ------------------------------------------------------------ Operaciones sin registro (dentro de edit)
@@ -2694,6 +2705,66 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
+    /** w:sectPr de todas las secciones en orden: los de los párrafos del cuerpo y el final. */
+    private fun sectionList(): List<XmlElement> {
+        val b = body ?: return emptyList()
+        val out = ArrayList<XmlElement>()
+        for (e in b.childElements) {
+            if (e.localName == "p") child(child(e, "pPr") ?: continue, "sectPr")?.let { out += it }
+            if (e.localName == "sectPr") out += e
+        }
+        return out
+    }
+
+    /**
+     * Quita el salto de sección [sect] (un w:sectPr de párrafo), como al borrarlo en Word: lo
+     * de antes se une a la sección siguiente, que conserva su formato pero empieza donde
+     * empezaba la quitada (su w:type).
+     */
+    private fun removeSectionBreak(sect: XmlElement) {
+        val list = sectionList()
+        val next = list.getOrNull(list.indexOf(sect) + 1) ?: return
+        child(next, "type")?.let { next.removeChild(it) }
+        child(sect, "type")?.let { OoxmlEdit.setOrdered(next, it.deepCopy(), OoxmlEdit.SECTPR_ORDER) }
+        val pPr = sect.parent ?: return
+        pPr.removeChild(sect)
+        if (pPr.childElements.isEmpty() && pPr.attributes.isEmpty()) pPr.parent?.removeChild(pPr)
+    }
+
+    /** Formato de la sección sin su w:type ni marcas de revisión, para comparar secciones. */
+    private fun sectionKey(sect: XmlElement): String {
+        val c = sect.deepCopy()
+        c.childElements.filter { it.localName == "type" }.forEach { c.removeChild(it) }
+        c.attributes.filter { it.localName.startsWith("rsid") }.forEach { c.removeAttribute(it.name) }
+        return c.toXmlString()
+    }
+
+    /**
+     * Quita los saltos continuos que ya no separan nada: alrededor de [sect], si dos secciones
+     * seguidas tienen el mismo formato y la segunda empieza a continuación, sobra el salto.
+     */
+    private fun dropRedundantBreaks(sect: XmlElement) {
+        var ref = sect
+        repeat(3) {
+            val list = sectionList()
+            val k = list.indexOf(ref)
+            if (k < 0) return
+            var changed = false
+            for (i in listOf(k, k - 1)) {
+                val a = list.getOrNull(i) ?: continue
+                val b = list.getOrNull(i + 1) ?: continue
+                if (a.parent?.localName != "pPr") continue
+                if (attr(child(b, "type"), "val") != "continuous") continue
+                if (sectionKey(a) != sectionKey(b)) continue
+                removeSectionBreak(a)
+                if (a === ref) ref = b
+                changed = true
+                break
+            }
+            if (!changed) return
+        }
+    }
+
     /** Columnas de la sección del cursor (RF-030). */
     fun currentColumns(): Int = currentSection().columns
 
@@ -2714,7 +2785,16 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun setColumns(n: Int): Boolean {
         if (readOnly || paragraphs.isEmpty()) return false
         val s = selection
-        if (s.isCollapsed) return editSection { setCols(it, n) }
+        if (s.isCollapsed) {
+            val sect = sectPrAtCursor() ?: return false
+            val b = body ?: return false
+            return editIn(b, 0, b.children.size - 1) {
+                setCols(sect, n)
+                // Volver a una columna (o igualar con la sección de al lado) quita los saltos que sobran.
+                dropRedundantBreaks(sect)
+                s
+            }
+        }
         val body = root?.childElements?.firstOrNull { it.localName == "body" } ?: return false
         val p0 = element(s.start.paragraph)
         val p1 = element(s.end.paragraph)
@@ -2733,16 +2813,18 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val continuous = { e: XmlElement ->
             OoxmlEdit.setOrdered(e, OoxmlEdit.element("${w}type", "${w}val" to "continuous"), OoxmlEdit.SECTPR_ORDER)
         }
-        return edit(listOfNotNull(prev, p0, p1, owner)) {
+        return editIn(body, 0, body.children.size - 1) {
             val original = sect.deepCopy()
             // Antes de la selección: un salto continuo que cierra lo anterior como estaba.
             if (prev != null && !prevHasSection) {
                 OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(prev), original.deepCopy(), OoxmlEdit.PPR_ORDER)
             }
+            val target: XmlElement
             if (owner === p1) {
                 // La selección ya acaba donde acaba su sección.
                 setCols(sect, n)
                 if (prev != null) continuous(sect)
+                target = sect
             } else {
                 val middle = original.deepCopy()
                 setCols(middle, n)
@@ -2750,7 +2832,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(p1), middle, OoxmlEdit.PPR_ORDER)
                 // Lo que sigue a la selección empieza a continuación, en la misma página.
                 continuous(sect)
+                target = middle
             }
+            // Si la selección queda igual que lo de alrededor (p. ej. de dos columnas a una), sobran los saltos.
+            dropRedundantBreaks(target)
             s
         }
     }
@@ -2985,6 +3070,19 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             if (depth <= 0) break
         }
         return out
+    }
+
+    /** El párrafo [i] es parte del índice: su campo TOC o el w:sdt de tabla de contenido que lo contiene. */
+    fun isInTableOfContents(i: Int): Boolean {
+        if (i !in paragraphs.indices) return false
+        val p = element(i)
+        if (tocParagraphs()?.any { it === p } == true) return true
+        var n: XmlElement? = p.parent
+        while (n != null) {
+            if (n.localName == "sdt" && n.descendantsAndSelf().any { it.localName == "docPartGallery" && attr(it, "val") == "Table of Contents" }) return true
+            n = n.parent
+        }
+        return false
     }
 
     /** El documento tiene un índice (campo TOC) que se puede actualizar. */

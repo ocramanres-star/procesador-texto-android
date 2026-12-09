@@ -34,16 +34,20 @@ fun HyperlinkDialog(
     var address by remember(prompt) { mutableStateOf(prompt.address) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(prompt) { runCatching { focus.requestFocus() } }
+    val accept = {
+        if (address.isNotBlank()) {
+            onClose()
+            onAccept(text, address)
+        }
+    }
     MovableDialog(
+        onConfirm = accept,
         title = if (prompt.editing) "Modificar hipervínculo" else "Insertar hipervínculo",
         onDismiss = onClose,
         buttons = {
             if (prompt.editing) TextButton(onClick = { onClose(); onRemove() }) { Text("Quitar vínculo") }
             TextButton(onClick = onClose) { Text("Cancelar") }
-            TextButton(enabled = address.isNotBlank(), onClick = {
-                onClose()
-                onAccept(text, address)
-            }) { Text("Aceptar") }
+            TextButton(enabled = address.isNotBlank(), onClick = accept) { Text("Aceptar") }
         },
         maxWidth = 480,
     ) {

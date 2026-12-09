@@ -93,7 +93,7 @@ class ReglaTest {
         assertEquals(listOf("estiloBorde", "grosorBorde", "colorBorde", "bordesTabla"), old.tabs[1].groups[0].commands)
         // Con "version" al día no se toca nada: el usuario manda.
         val current = RibbonConfig.parse(
-            Json.parse("""{ "version": 3, "pestanas": [ { "nombre": "Vista", "grupos": [ { "nombre": "Mostrar", "botones": [] } ] } ] }"""),
+            Json.parse("""{ "version": 4, "pestanas": [ { "nombre": "Vista", "grupos": [ { "nombre": "Mostrar", "botones": [] } ] } ] }"""),
         ).withNewButtons()
         assertEquals(emptyList(), current.tabs[0].groups[0].commands)
     }
