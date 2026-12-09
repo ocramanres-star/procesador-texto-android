@@ -23,6 +23,22 @@ class PageLayout(
 
 sealed interface PageItem
 
+/**
+ * Hueco de una celda de tabla en la página (no se dibuja): para seleccionar la tabla, filas,
+ * columnas y celdas con el ratón o el dedo (RF-011). [table] es el primer párrafo de la tabla
+ * y sirve para reconocerla; [firstParagraph] y [lastParagraph], los de la celda.
+ */
+class CellBox(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val table: Int,
+    val row: Int,
+    val firstParagraph: Int,
+    val lastParagraph: Int,
+) : PageItem
+
 /** Un trozo de texto con un único formato, colocado en su línea base. */
 class TextItem(
     val x: Float,

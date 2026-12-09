@@ -34,6 +34,22 @@ internal object OoxmlEdit {
         "tcFitText", "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange",
     )
 
+    /** Orden de los hijos de w:tblPr (CT_TblPr, §17.4.60). */
+    val TBLPR_ORDER = listOf(
+        "tblStyle", "tblpPr", "tblOverlap", "bidiVisual", "tblStyleRowBandSize", "tblStyleColBandSize", "tblW", "jc",
+        "tblCellSpacing", "tblInd", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook", "tblCaption", "tblDescription",
+        "tblPrChange",
+    )
+
+    /** Orden de los hijos de w:trPr (CT_TrPr, §17.4.82). */
+    val TRPR_ORDER = listOf(
+        "cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader",
+        "tblCellSpacing", "jc", "hidden", "ins", "del", "trPrChange",
+    )
+
+    /** Orden de los bordes en w:tcBorders y w:tblBorders (left/start y right/end ocupan el mismo sitio). */
+    val BORDERS_ORDER = listOf("top", "left", "start", "bottom", "right", "end", "insideH", "insideV", "tl2br", "tr2bl")
+
     /** Contenedores de runs que se pueden partir en dos copiando sus atributos (al pulsar Intro). */
     val SPLITTABLE = setOf("hyperlink", "smartTag", "customXml", "dir", "bdo", "ins", "moveTo")
 

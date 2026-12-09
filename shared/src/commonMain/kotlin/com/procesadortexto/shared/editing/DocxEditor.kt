@@ -146,15 +146,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun selectedText(): String {
         val s = selection
         if (s.isCollapsed || paragraphs.isEmpty()) return ""
-        val sb = StringBuilder()
-        for (i in s.start.paragraph..s.end.paragraph) {
+        val segs = segments(s)
+        return segs.joinToString("\n") { (i, a, b) ->
             val text = source(i).text
-            val a = if (i == s.start.paragraph) s.start.offset else 0
-            val b = if (i == s.end.paragraph) s.end.offset else text.length
-            sb.append(text.substring(a.coerceAtMost(text.length), b.coerceIn(a, text.length)).replace("￼", ""))
-            if (i != s.end.paragraph) sb.append('\n')
+            text.substring(a.coerceAtMost(text.length), b.coerceIn(a, text.length)).replace("￼", "")
         }
-        return sb.toString()
     }
 
     /** Formato del carácter anterior al cursor (o del primero seleccionado), para el estado de los botones. */
@@ -333,7 +329,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     private fun element(i: Int): XmlElement = source(i).element
 
-    private fun selectionElements(s: Selection): List<XmlElement> = (s.start.paragraph..s.end.paragraph).map { element(it) }
+    private fun selectionElements(s: Selection): List<XmlElement> = selectedIndices(s).map { element(it) }
 
     /** Escribe [text] en el cursor (sustituye la selección). Admite tabulaciones y varias líneas (pegar). */
     fun type(text: String): Boolean {
@@ -484,6 +480,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      */
     private fun deleteSelectionRaw(s: Selection): RawPos? {
         if (s.isCollapsed) return raw(s.start)
+        cellSelection(s)?.let { return clearCells(it) }
         val a = s.start
         val b = s.end
         if (a.paragraph == b.paragraph) {
@@ -733,11 +730,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun clearFormatting(): Boolean {
         val s = selection
         val range = if (s.isCollapsed) wordAt(s.focus) ?: s else s
+        val segs = segments(range)
         return edit(selectionElements(range)) {
-            for (i in range.start.paragraph..range.end.paragraph) {
+            for ((i, a, b) in segs) {
                 val p = element(i)
-                val a = if (i == range.start.paragraph) range.start.offset else 0
-                val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
                 for (run in isolateRuns(p, a, b)) applyChange(p, run, RunChange.Clear)
                 child(p, "pPr")?.let { pPr ->
                     for (name in listOf("pStyle", "jc", "ind", "spacing", "contextualSpacing")) OoxmlEdit.removeChild(pPr, name)
@@ -766,11 +762,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             }
             range = word
         }
+        val segs = segments(range)
         return edit(selectionElements(range)) {
-            for (i in range.start.paragraph..range.end.paragraph) {
+            for ((i, a, b) in segs) {
                 val p = element(i)
-                val a = if (i == range.start.paragraph) range.start.offset else 0
-                val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
                 for (run in isolateRuns(p, a, b)) applyChange(p, run, change)
             }
             s
@@ -830,10 +825,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     /** ¿Todo el texto del tramo tiene ya el formato? */
     private fun allOn(range: Selection, t: Toggle): Boolean {
-        for (i in range.start.paragraph..range.end.paragraph) {
+        // Por segmentos: con una selección de celdas solo cuentan las celdas elegidas.
+        for ((i, a, b) in segments(range)) {
             val para = paragraphs[i]
-            val a = if (i == range.start.paragraph) range.start.offset else 0
-            val b = if (i == range.end.paragraph) range.end.offset else paragraphLength(i)
             var pos = 0
             for (inline in para.inlines) {
                 val (len, props) = when (inline) {
@@ -935,7 +929,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun align(a: ParagraphAlign): Boolean {
         val s = selection
         return edit(selectionElements(s)) {
-            for (i in s.start.paragraph..s.end.paragraph) {
+            for (i in selectedIndices(s)) {
                 val p = element(i)
                 val inherited = view.styleParagraphProps(p).alignment
                 val target = when (a) {
@@ -960,7 +954,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun forParagraphs(block: (XmlElement, Paragraph) -> Unit): Boolean {
         val s = selection
         return edit(selectionElements(s)) {
-            for (i in s.start.paragraph..s.end.paragraph) block(element(i), paragraphs[i])
+            for (i in selectedIndices(s)) block(element(i), paragraphs[i])
             s
         }
     }
@@ -1002,7 +996,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     private fun selectedParagraphs(): List<Paragraph> {
         val s = selection
-        return (s.start.paragraph..s.end.paragraph).mapNotNull { paragraphs.getOrNull(it) }
+        return selectedIndices(s).mapNotNull { paragraphs.getOrNull(it) }
     }
 
     /** Nombre interno de Word ("heading 1") del estilo del párrafo del cursor, para marcarlo en la galería. */
@@ -1030,7 +1024,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val defaultId = view.defaultParagraphStyleId
         val before = selectedParagraphs()
         return edit(selectionElements(s)) {
-            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+            for ((k, i) in selectedIndices(s).withIndex()) {
                 val p = element(i)
                 val w = ns(p)
                 val pPr = OoxmlEdit.ensurePPr(p)
@@ -1081,7 +1075,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (sel.none { it.props.listNumId != null }) return false
         val info = withDefinitions { d -> sel.map { d.numIdOfStyle(it.props.styleId) to d.wordNameOf(it.props.styleId) } }
         return edit(selectionElements(s)) {
-            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+            for ((k, i) in selectedIndices(s).withIndex()) {
                 if (sel[k].props.listNumId == null) continue
                 val p = element(i)
                 val w = ns(p)
@@ -1111,7 +1105,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val targets = sel.map { p -> p.props.listNumId?.let { (p.props.listLevel + delta).coerceIn(0, 8) } }
         if (sel.indices.none { targets[it] != null && targets[it] != sel[it].props.listLevel }) return false
         return edit(selectionElements(s)) {
-            for ((k, i) in (s.start.paragraph..s.end.paragraph).withIndex()) {
+            for ((k, i) in selectedIndices(s).withIndex()) {
                 val level = targets[k] ?: continue
                 val p = element(i)
                 OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(p), numPr(ns(p), level, sel[k].props.listNumId!!), OoxmlEdit.PPR_ORDER)
@@ -1450,6 +1444,718 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         lastTyping = false
         revision++
         return true
+    }
+
+    // ------------------------------------------------------------ Tablas: celdas, bordes, tamaño (Fase 6)
+
+    private fun rowsOf(tbl: XmlElement): List<XmlElement> = tbl.childElements.filter { it.localName == "tr" }
+
+    private fun cellsOf(tr: XmlElement): List<XmlElement> = tr.childElements.filter { it.localName == "tc" }
+
+    private fun tcPrOf(tc: XmlElement): XmlElement = child(tc, "tcPr") ?: XmlElement("${ns(tc)}tcPr").also { tc.addChild(it, 0) }
+
+    private fun trPrOf(tr: XmlElement): XmlElement = child(tr, "trPr") ?: XmlElement("${ns(tr)}trPr").also { tr.addChild(it, if (child(tr, "tblPrEx") != null) 1 else 0) }
+
+    private fun tblPrOf(tbl: XmlElement): XmlElement = child(tbl, "tblPr") ?: XmlElement("${ns(tbl)}tblPr").also { tbl.addChild(it, 0) }
+
+    private fun vMergeOf(tc: XmlElement): String? = child(child(tc, "tcPr") ?: tc, "vMerge")?.let { attr(it, "val") ?: "continue" }
+
+    /** Anchos de las columnas de la rejilla (w:gridCol), en twips. */
+    private fun gridWidths(tbl: XmlElement): MutableList<Int> =
+        child(tbl, "tblGrid")?.childElements?.filter { it.localName == "gridCol" }?.map { attr(it, "w")?.toIntOrNull() ?: 0 }.orEmpty().toMutableList()
+
+    /** Escribe la rejilla y el ancho (w:tcW) de cada celda según las columnas que ocupa. */
+    private fun writeGrid(tbl: XmlElement, widths: List<Int>) {
+        val w = ns(tbl)
+        val grid = child(tbl, "tblGrid") ?: XmlElement("${w}tblGrid").also { g ->
+            child(tbl, "tblPr")?.let { OoxmlEdit.insertAfter(it, g) } ?: tbl.addChild(g, 0)
+        }
+        grid.childElements.filter { it.localName == "gridCol" }.forEach { grid.removeChild(it) }
+        widths.reversed().forEach { grid.addChild(OoxmlEdit.element("${w}gridCol", "${w}w" to it.toString()), 0) }
+        for (tr in rowsOf(tbl)) for (tc in cellsOf(tr)) {
+            val s = gridColumn(tc)
+            val width = (s until s + span(tc)).sumOf { widths.getOrElse(it) { 0 } }
+            OoxmlEdit.setOrdered(tcPrOf(tc), OoxmlEdit.element("${w}tcW", "${w}w" to width.toString(), "${w}type" to "dxa"), OoxmlEdit.TCPR_ORDER)
+        }
+    }
+
+    /** Celda de [tbl] (de sus filas directas) que contiene [e], aunque [e] esté en una tabla anidada. */
+    private fun cellIn(e: XmlElement, tbl: XmlElement): XmlElement? {
+        var x = e.parent
+        while (x != null) {
+            if (x.localName == "tc" && x.parent?.parent === tbl) return x
+            x = x.parent
+        }
+        return null
+    }
+
+    /** Celdas seleccionadas: el rectángulo de filas [r0]..[r1] y columnas de la rejilla [c0]..[c1]. */
+    private inner class CellRange(val tbl: XmlElement, val rows: List<XmlElement>, val r0: Int, val r1: Int, val c0: Int, val c1: Int) {
+        fun inRange(tc: XmlElement): Boolean {
+            val s = gridColumn(tc)
+            return s <= c1 && s + span(tc) - 1 >= c0
+        }
+
+        fun cells(): List<XmlElement> = (r0..r1).flatMap { r -> cellsOf(rows[r]).filter(::inRange) }
+    }
+
+    /** Tabla más interna en la que están [a] y [b], cada uno en una de sus celdas. */
+    private fun commonTable(a: XmlElement, b: XmlElement): XmlElement? {
+        var x = b.parent
+        while (x != null) {
+            if (x.localName == "tbl" && cellIn(a, x) != null && cellIn(b, x) != null) return x
+            x = x.parent
+        }
+        return null
+    }
+
+    /** Rectángulo de celdas entre [ca] y [cb] de [tbl], ampliado a las combinadas que cruzan sus bordes. */
+    private fun rangeOf(tbl: XmlElement, ca: XmlElement, cb: XmlElement): CellRange? {
+        val rows = rowsOf(tbl)
+        val ra = rows.indexOf(ca.parent)
+        val rb = rows.indexOf(cb.parent)
+        if (ra < 0 || rb < 0) return null
+        val r0 = minOf(ra, rb)
+        val r1 = maxOf(ra, rb)
+        var c0 = minOf(gridColumn(ca), gridColumn(cb))
+        var c1 = maxOf(gridColumn(ca) + span(ca) - 1, gridColumn(cb) + span(cb) - 1)
+        // Como en Word, la selección se amplía a las celdas combinadas que cruzan sus bordes.
+        var changed = true
+        while (changed) {
+            changed = false
+            for (r in r0..r1) for (c in cellsOf(rows[r])) {
+                val st = gridColumn(c)
+                val e = st + span(c) - 1
+                if (e >= c0 && st <= c1) {
+                    if (st < c0) { c0 = st; changed = true }
+                    if (e > c1) { c1 = e; changed = true }
+                }
+            }
+        }
+        return CellRange(tbl, rows, r0, r1, c0, c1)
+    }
+
+    /**
+     * Selección de celdas (RF-011): si los extremos de [s] están en celdas distintas de una misma
+     * tabla, como en Word se seleccionan celdas enteras en rectángulo, no el texto seguido.
+     */
+    private fun cellSelection(s: Selection): CellRange? {
+        if (s.isCollapsed) return null
+        val a = paragraphs.getOrNull(s.anchor.paragraph)?.source?.element ?: return null
+        val b = paragraphs.getOrNull(s.focus.paragraph)?.source?.element ?: return null
+        val tbl = commonTable(a, b) ?: return null
+        val ca = cellIn(a, tbl) ?: return null
+        val cb = cellIn(b, tbl) ?: return null
+        if (ca === cb) return null
+        return rangeOf(tbl, ca, cb)
+    }
+
+    /** Párrafos de las celdas seleccionadas, si la selección es de celdas (para dibujarlas enteras). */
+    fun selectedCellParagraphs(): Set<Int>? = cellSelection(selection)?.cells()?.flatMap { paragraphsIn(it) }?.toSet()
+
+    private fun selectedCells(): CellRange? {
+        cellSelection(selection)?.let { return it }
+        val (tc, _, tbl) = focusRowAndTable() ?: return null
+        return rangeOf(tbl, tc, tc)
+    }
+
+    /** Tramos seleccionados (párrafo, desde, hasta); en una selección de celdas, sus párrafos enteros. */
+    private fun segments(s: Selection): List<Triple<Int, Int, Int>> {
+        cellSelection(s)?.let { r -> return r.cells().flatMap { paragraphsIn(it) }.sorted().map { Triple(it, 0, paragraphLength(it)) } }
+        return (s.start.paragraph..s.end.paragraph).map { i ->
+            Triple(i, if (i == s.start.paragraph) s.start.offset else 0, if (i == s.end.paragraph) s.end.offset else paragraphLength(i))
+        }
+    }
+
+    private fun selectedIndices(s: Selection = selection): List<Int> = segments(s).map { it.first }
+
+    /** Vacía las celdas de una selección de celdas (Supr, Retroceso o escribir encima), como Word. */
+    private fun clearCells(r: CellRange): RawPos {
+        var first: XmlElement? = null
+        var firstIndex = 0
+        for (tc in r.cells()) {
+            val kids = tc.childElements.filter { it.localName != "tcPr" }
+            val keep = kids.firstOrNull { it.localName == "p" }
+            if (first == null && keep != null) {
+                val removedBefore = kids.takeWhile { it !== keep }.sumOf { paragraphsIn(it).size }
+                firstIndex = paragraphs.indexOfFirst { it.source!!.element === keep } - removedBefore
+            }
+            for (k in kids) if (k !== keep) tc.removeChild(k)
+            val p = keep ?: XmlElement("${ns(tc)}p").also { tc.addChild(it) }
+            deleteInParagraph(p, 0, view.scan(p).length)
+            if (first == null) first = p
+        }
+        return RawPos(first!!, 0, firstIndex)
+    }
+
+    /** Celda, fila y tabla (las más internas) del párrafo [i]. */
+    private fun cellOfParagraph(i: Int): Triple<XmlElement, XmlElement, XmlElement>? {
+        val p = paragraphs.getOrNull(i)?.source?.element ?: return null
+        val tc = ancestor(p, "tc") ?: return null
+        val tr = tc.parent?.takeIf { it.localName == "tr" } ?: return null
+        val tbl = tr.parent?.takeIf { it.localName == "tbl" } ?: return null
+        return Triple(tc, tr, tbl)
+    }
+
+    private fun cellStart(tc: XmlElement) = DocPos(paragraphsIn(tc).first(), 0)
+
+    private fun cellEnd(tc: XmlElement) = paragraphsIn(tc).last().let { DocPos(it, paragraphLength(it)) }
+
+    /** Primer párrafo de la tabla (la más interna) del párrafo [paragraph]: la reconoce en la maquetación. */
+    fun tableKeyOf(paragraph: Int): Int? = cellOfParagraph(paragraph)?.third?.let { paragraphsIn(it).firstOrNull() }
+
+    /** La de la tabla del cursor. */
+    fun focusTableKey(): Int? = tableKeyOf(selection.focus.paragraph)
+
+    /** Toda la tabla del párrafo [paragraph] (icono de la esquina de la tabla, RF-011). */
+    fun tableSelection(paragraph: Int): Selection? {
+        val (_, _, tbl) = cellOfParagraph(paragraph) ?: return null
+        val cells = rowsOf(tbl).flatMap { cellsOf(it) }
+        return Selection(cellStart(cells.first()), cellEnd(cells.last()))
+    }
+
+    /** Filas enteras desde la del párrafo [from] hasta la de [to] (selector de fila, RF-011). */
+    fun rowSelection(from: Int, to: Int = from): Selection? {
+        val (_, trA, tbl) = cellOfParagraph(from) ?: return null
+        val trB = cellOfParagraph(to)?.takeIf { it.third === tbl }?.second ?: trA
+        val rows = rowsOf(tbl)
+        val ra = rows.indexOf(trA)
+        val rb = rows.indexOf(trB)
+        val a = cellsOf(rows[ra])
+        val b = cellsOf(rows[rb])
+        return if (rb >= ra) Selection(cellStart(a.first()), cellEnd(b.last())) else Selection(cellEnd(a.last()), cellStart(b.first()))
+    }
+
+    /** Columnas enteras desde la del párrafo [from] hasta la de [to] (selector de columna, RF-011). */
+    fun columnSelection(from: Int, to: Int = from): Selection? {
+        val (tcA, _, tbl) = cellOfParagraph(from) ?: return null
+        val tcB = cellOfParagraph(to)?.takeIf { it.third === tbl }?.first ?: tcA
+        val rows = rowsOf(tbl)
+        val top = cellAt(rows.first(), gridColumn(tcA)) ?: cellsOf(rows.first()).last()
+        val bottom = cellAt(rows.last(), gridColumn(tcB)) ?: cellsOf(rows.last()).last()
+        return Selection(cellStart(top), cellEnd(bottom))
+    }
+
+    /**
+     * Flecha arriba o abajo dentro de una tabla (RF-011): si el cursor iba a salir de la celda
+     * del párrafo [from] hacia [to], devuelve el párrafo de la celda de abajo (el primero) o de
+     * arriba (el último) en la misma columna; fuera de la tabla, el párrafo de antes o de después.
+     */
+    fun verticalCellTarget(from: Int, to: Int, down: Boolean): Int? {
+        val (tc, tr, tbl) = cellOfParagraph(from) ?: return null
+        val toEl = paragraphs.getOrNull(to)?.source?.element ?: return null
+        if (to == from || isInside(toEl, tc)) return null
+        val rows = rowsOf(tbl)
+        val col = gridColumn(tc)
+        val r = if (down) rows.indexOf(tr) + verticalExtent(tc, tr, tbl) else rows.indexOf(tr) - 1
+        val inTable = paragraphsIn(tbl)
+        if (r < 0) return (inTable.first() - 1).takeIf { it >= 0 }
+        if (r >= rows.size) return (inTable.last() + 1).takeIf { it < paragraphs.size }
+        var k = r
+        var target = cellAt(rows[k], col) ?: cellsOf(rows[k]).lastOrNull() ?: return null
+        // Al subir a una celda combinada verticalmente, se va a su principio.
+        while (!down && vMergeOf(target) == "continue" && k > 0) {
+            k--
+            target = cellAt(rows[k], gridColumn(target)) ?: break
+        }
+        val ps = paragraphsIn(target)
+        return if (down) ps.first() else ps.last()
+    }
+
+    private fun isEmptyCell(tc: XmlElement): Boolean =
+        tc.childElements.filter { it.localName != "tcPr" }.all { it.localName == "p" && view.scan(it).length == 0 }
+
+    /** Pasa el contenido de [from] al final de [to], como Word al combinar (las celdas vacías no aportan nada). */
+    private fun moveContent(from: XmlElement, to: XmlElement) {
+        if (isEmptyCell(from)) return
+        if (isEmptyCell(to)) to.childElements.filter { it.localName != "tcPr" }.forEach { to.removeChild(it) }
+        from.childElements.filter { it.localName != "tcPr" }.forEach { from.removeChild(it); to.addChild(it) }
+        from.addChild(XmlElement("${ns(from)}p"))
+    }
+
+    private fun focusCellStart(tc: XmlElement?) {
+        tc?.childElements?.firstOrNull { it.localName == "p" }?.let { focusOn(it) }
+    }
+
+    /** Hay más de una celda seleccionada (para activar "Combinar celdas"). */
+    fun canMergeCells(): Boolean = selectedCells()?.let { it.cells().size > 1 } == true
+
+    /**
+     * Combinar celdas (RF-011, DOCX-005), como Word: en cada fila, una celda con w:gridSpan; si hay
+     * varias filas, combinación vertical con w:vMerge. El texto de todas pasa a la primera.
+     */
+    fun mergeCells(): Boolean {
+        val range = selectedCells() ?: return false
+        if (range.cells().size < 2) return false
+        val w = ns(range.tbl)
+        val widths = gridWidths(range.tbl)
+        val n = range.c1 - range.c0 + 1
+        val total = (range.c0..range.c1).sumOf { widths.getOrElse(it) { 0 } }
+        var target: XmlElement? = null
+        val ok = editTable(range.tbl) {
+            val firsts = ArrayList<XmlElement>()
+            for (r in range.r0..range.r1) {
+                val row = range.rows[r]
+                val inRow = cellsOf(row).filter(range::inRange)
+                val first = inRow.firstOrNull() ?: continue
+                for (other in inRow.drop(1)) {
+                    moveContent(other, first)
+                    row.removeChild(other)
+                }
+                val tcPr = tcPrOf(first)
+                OoxmlEdit.setOrdered(tcPr, OoxmlEdit.element("${w}tcW", "${w}w" to total.toString(), "${w}type" to "dxa"), OoxmlEdit.TCPR_ORDER)
+                if (n > 1) OoxmlEdit.setOrdered(tcPr, OoxmlEdit.element("${w}gridSpan", "${w}val" to n.toString()), OoxmlEdit.TCPR_ORDER)
+                else OoxmlEdit.removeChild(tcPr, "gridSpan")
+                firsts += first
+            }
+            if (firsts.size > 1) {
+                val top = firsts.first()
+                OoxmlEdit.setOrdered(tcPrOf(top), OoxmlEdit.element("${w}vMerge", "${w}val" to "restart"), OoxmlEdit.TCPR_ORDER)
+                for (c in firsts.drop(1)) {
+                    moveContent(c, top)
+                    OoxmlEdit.setOrdered(tcPrOf(c), XmlElement("${w}vMerge"), OoxmlEdit.TCPR_ORDER)
+                }
+            }
+            target = firsts.firstOrNull()
+        }
+        if (ok) focusCellStart(target)
+        return ok
+    }
+
+    /** Valores que propone "Dividir celdas": columnas y filas de la celda combinada, o 2 × 1 como Word. */
+    fun splitCellsDefaults(): Pair<Int, Int> {
+        val (tc, tr, tbl) = focusRowAndTable() ?: return 2 to 1
+        val rows = verticalExtent(tc, tr, tbl)
+        val n = span(tc)
+        return if (n > 1 || rows > 1) n to rows else 2 to 1
+    }
+
+    /** Filas que ocupa [tc] si empieza una combinación vertical (1 si no). */
+    private fun verticalExtent(tc: XmlElement, tr: XmlElement, tbl: XmlElement): Int {
+        if (vMergeOf(tc) != "restart") return 1
+        val rows = rowsOf(tbl)
+        val col = gridColumn(tc)
+        var last = rows.indexOf(tr)
+        while (last + 1 < rows.size) {
+            val c = cellAt(rows[last + 1], col) ?: break
+            if (gridColumn(c) != col || vMergeOf(c) != "continue") break
+            last++
+        }
+        return last - rows.indexOf(tr) + 1
+    }
+
+    /**
+     * Dividir la celda del cursor en [cols] columnas y [rows] filas (RF-011), como Word. Una celda
+     * combinada verticalmente solo se puede dividir en sus mismas filas (se separa) o en una.
+     */
+    fun splitCells(cols: Int, rows: Int): Boolean {
+        val (tc, tr, tbl) = focusRowAndTable() ?: return false
+        if (cols !in 1..63 || rows !in 1..63 || (cols == 1 && rows == 1 && span(tc) == 1 && vMergeOf(tc) == null)) return false
+        val k = verticalExtent(tc, tr, tbl)
+        if (k > 1 && rows != 1 && rows != k) return false
+        if (k == 1 && vMergeOf(tc) == "continue") return false
+        val w = ns(tbl)
+        val allRows = rowsOf(tbl)
+        val r = allRows.indexOf(tr)
+        val start = gridColumn(tc)
+        val n = span(tc)
+        val old = gridWidths(tbl)
+        while (old.size < start + n) old += 0
+        val x0 = old.take(start).sum()
+        val width = old.subList(start, start + n).sum()
+        // Bordes de columna nuevos: los de las piezas, además de los que ya hay.
+        val oldBounds = old.runningFold(0) { a, b -> a + b }
+        val pieceBounds = (0..cols).map { x0 + width * it / cols }
+        val bounds = (oldBounds + pieceBounds).distinct().sorted()
+        val newWidths = bounds.zipWithNext { a, b -> b - a }
+        fun spanOf(a: Int, b: Int) = bounds.count { it > a && it <= b }.coerceAtLeast(1)
+        val oldCells = (r until r + k).map { allRows[it] to cellAt(allRows[it], start)!! }
+        var target: XmlElement? = null
+        val ok = editTable(tbl) {
+            // Las demás celdas conservan su sitio: se recalcula cuántas columnas nuevas ocupan.
+            val spans = HashMap<XmlElement, Int>()
+            for (row in allRows) for (c in cellsOf(row)) {
+                val s = gridColumn(c)
+                spans[c] = spanOf(oldBounds[s], oldBounds[(s + span(c)).coerceAtMost(oldBounds.size - 1)])
+            }
+            for (row in allRows) {
+                val trPr = child(row, "trPr")
+                for (name in listOf("gridBefore", "gridAfter")) {
+                    val e = trPr?.let { child(it, name) } ?: continue
+                    val m = attr(e, "val")?.toIntOrNull() ?: continue
+                    val (a, b) = if (name == "gridBefore") 0 to m else (old.size - m) to old.size
+                    e.setAttribute("${w}val", spanOf(oldBounds[a], oldBounds[b.coerceAtMost(oldBounds.size - 1)]).toString())
+                }
+            }
+            for ((c, sp) in spans) {
+                val tcPr = tcPrOf(c)
+                if (sp > 1) OoxmlEdit.setOrdered(tcPr, OoxmlEdit.element("${w}gridSpan", "${w}val" to sp.toString()), OoxmlEdit.TCPR_ORDER)
+                else OoxmlEdit.removeChild(tcPr, "gridSpan")
+            }
+            // Cada celda dividida se sustituye por sus piezas.
+            val piecesByRow = ArrayList<List<XmlElement>>()
+            for ((_, cell) in oldCells) {
+                val pieces = arrayListOf(cell)
+                val sp0 = spanOf(pieceBounds[0], pieceBounds[1])
+                if (sp0 > 1) OoxmlEdit.setOrdered(tcPrOf(cell), OoxmlEdit.element("${w}gridSpan", "${w}val" to sp0.toString()), OoxmlEdit.TCPR_ORDER)
+                else OoxmlEdit.removeChild(tcPrOf(cell), "gridSpan")
+                for (j in 1 until cols) {
+                    val piece = newCell(w, 0, cell)
+                    val sp = spanOf(pieceBounds[j], pieceBounds[j + 1])
+                    if (sp > 1) OoxmlEdit.setOrdered(tcPrOf(piece), OoxmlEdit.element("${w}gridSpan", "${w}val" to sp.toString()), OoxmlEdit.TCPR_ORDER)
+                    child(child(cell, "tcPr") ?: cell, "vMerge")?.let { OoxmlEdit.setOrdered(tcPrOf(piece), it.deepCopy(), OoxmlEdit.TCPR_ORDER) }
+                    OoxmlEdit.insertAfter(pieces.last(), piece)
+                    pieces += piece
+                }
+                piecesByRow += pieces
+            }
+            // Una celda combinada verticalmente dividida en sus filas se separa.
+            if (k > 1 && rows == k) piecesByRow.flatten().forEach { OoxmlEdit.removeChild(tcPrOf(it), "vMerge") }
+            if (k == 1 && rows > 1) {
+                // Filas nuevas debajo: las piezas, vacías; el resto de celdas se combinan hacia abajo.
+                val pieces = piecesByRow.first()
+                for (c in cellsOf(tr)) if (c !in pieces && vMergeOf(c) == null) {
+                    OoxmlEdit.setOrdered(tcPrOf(c), OoxmlEdit.element("${w}vMerge", "${w}val" to "restart"), OoxmlEdit.TCPR_ORDER)
+                }
+                var prevRow = tr
+                repeat(rows - 1) {
+                    val copy = XmlElement(tr.name, tr.attributes.filter { it.localName !in setOf("paraId", "textId", "rsidR", "rsidTr") })
+                    child(tr, "tblPrEx")?.let { copy.addChild(it.deepCopy()) }
+                    child(tr, "trPr")?.let { copy.addChild(it.deepCopy()) }
+                    for (c in cellsOf(tr)) {
+                        val nc = newCell(w, 0, c)
+                        if (span(c) > 1) OoxmlEdit.setOrdered(tcPrOf(nc), OoxmlEdit.element("${w}gridSpan", "${w}val" to span(c).toString()), OoxmlEdit.TCPR_ORDER)
+                        if (c !in pieces) OoxmlEdit.setOrdered(tcPrOf(nc), XmlElement("${w}vMerge"), OoxmlEdit.TCPR_ORDER)
+                        copy.addChild(nc)
+                    }
+                    OoxmlEdit.insertAfter(prevRow, copy)
+                    prevRow = copy
+                }
+            }
+            val firstPieces = piecesByRow.map { it.first() }
+            writeGrid(tbl, newWidths)
+            target = firstPieces.firstOrNull()
+        }
+        if (ok) focusCellStart(target)
+        return ok
+    }
+
+    /** Alineación de las celdas seleccionadas (RF-011): vertical (w:vAlign) y horizontal (w:jc de sus párrafos). */
+    fun setCellAlignment(vertical: String, horizontal: String): Boolean {
+        val range = selectedCells() ?: return false
+        val w = ns(range.tbl)
+        val s = selection
+        return editTable(range.tbl) {
+            for (tc in range.cells()) {
+                val tcPr = tcPrOf(tc)
+                if (vertical == "top") OoxmlEdit.removeChild(tcPr, "vAlign")
+                else OoxmlEdit.setOrdered(tcPr, OoxmlEdit.element("${w}vAlign", "${w}val" to vertical), OoxmlEdit.TCPR_ORDER)
+                for (p in tc.childElements.filter { it.localName == "p" }) {
+                    val pPr = OoxmlEdit.ensurePPr(p)
+                    if (horizontal == "left") OoxmlEdit.removeChild(pPr, "jc")
+                    else OoxmlEdit.setOrdered(pPr, OoxmlEdit.element("${w}jc", "${w}val" to horizontal), OoxmlEdit.PPR_ORDER)
+                    if (pPr.childElements.isEmpty() && pPr.attributes.isEmpty()) p.removeChild(pPr)
+                }
+            }
+        }.also { if (it) selection = s }
+    }
+
+    /** Alineación vertical y horizontal de la celda del cursor, para marcar la opción del menú. */
+    fun cellAlignment(): Pair<String, String>? {
+        val tc = focusCell() ?: return null
+        val v = attr(child(child(tc, "tcPr") ?: tc, "vAlign"), "val") ?: "top"
+        val p = paragraphs.getOrNull(selection.focus.paragraph)?.props?.alignment
+        val h = when (p) {
+            com.procesadortexto.shared.model.Alignment.CENTER -> "center"
+            com.procesadortexto.shared.model.Alignment.RIGHT -> "right"
+            else -> "left"
+        }
+        return v to h
+    }
+
+    /** Sombreado de las celdas seleccionadas (w:shd, RF-011); null = sin color. */
+    fun setCellShading(hex: String?): Boolean {
+        val range = selectedCells() ?: return false
+        val w = ns(range.tbl)
+        val s = selection
+        return editTable(range.tbl) {
+            for (tc in range.cells()) {
+                val tcPr = tcPrOf(tc)
+                if (hex == null) OoxmlEdit.removeChild(tcPr, "shd")
+                else OoxmlEdit.setOrdered(tcPr, OoxmlEdit.element("${w}shd", "${w}val" to "clear", "${w}color" to "auto", "${w}fill" to hex), OoxmlEdit.TCPR_ORDER)
+            }
+        }.also { if (it) selection = s }
+    }
+
+    /** Color de relleno de la celda del cursor (RRGGBB), o null. */
+    fun cellShading(): String? = focusCell()?.let { attr(child(child(it, "tcPr") ?: it, "shd"), "fill") }?.takeIf { it != "auto" }
+
+    /** Pluma de bordes (Bordes > estilo, grosor y color): w:val, w:sz en octavos de punto y w:color. */
+    data class BorderPen(val style: String = "single", val size: Int = 4, val color: String = "auto")
+
+    enum class BorderTarget { ALL, NONE, OUTSIDE, INSIDE, INSIDE_H, INSIDE_V, TOP, BOTTOM, LEFT, RIGHT }
+
+    private fun borderElement(w: String, side: String, pen: BorderPen?): XmlElement =
+        if (pen == null) OoxmlEdit.element("$w$side", "${w}val" to "nil")
+        else OoxmlEdit.element("$w$side", "${w}val" to pen.style, "${w}sz" to pen.size.toString(), "${w}space" to "0", "${w}color" to pen.color)
+
+    private fun setCellBorder(tc: XmlElement, side: String, pen: BorderPen?) {
+        val w = ns(tc)
+        val tcPr = tcPrOf(tc)
+        val borders = child(tcPr, "tcBorders") ?: XmlElement("${w}tcBorders").also { OoxmlEdit.setOrdered(tcPr, it, OoxmlEdit.TCPR_ORDER) }
+        when (side) {
+            "left" -> OoxmlEdit.removeChild(borders, "start")
+            "right" -> OoxmlEdit.removeChild(borders, "end")
+        }
+        OoxmlEdit.setOrdered(borders, borderElement(w, side, pen), OoxmlEdit.BORDERS_ORDER)
+    }
+
+    /**
+     * Bordes de las celdas seleccionadas (RF-011) con la pluma [pen], como Word: se escriben en
+     * w:tcBorders de cada celda, y en la vecina el lado que toca, para que se vea igual en todas partes.
+     */
+    fun applyCellBorders(target: BorderTarget, pen: BorderPen): Boolean {
+        val range = selectedCells() ?: return false
+        val s = selection
+        return editTable(range.tbl) {
+            for (r in range.r0..range.r1) for (tc in cellsOf(range.rows[r]).filter(range::inRange)) {
+                val c0 = gridColumn(tc)
+                val c1 = c0 + span(tc) - 1
+                val top = r == range.r0
+                val bottom = r == range.r1
+                val left = c0 <= range.c0
+                val right = c1 >= range.c1
+                val sides = when (target) {
+                    BorderTarget.ALL, BorderTarget.NONE -> listOf("top", "bottom", "left", "right")
+                    BorderTarget.OUTSIDE -> listOfNotNull("top".takeIf { top }, "bottom".takeIf { bottom }, "left".takeIf { left }, "right".takeIf { right })
+                    BorderTarget.INSIDE -> listOfNotNull("top".takeIf { !top }, "bottom".takeIf { !bottom }, "left".takeIf { !left }, "right".takeIf { !right })
+                    BorderTarget.INSIDE_H -> listOfNotNull("top".takeIf { !top }, "bottom".takeIf { !bottom })
+                    BorderTarget.INSIDE_V -> listOfNotNull("left".takeIf { !left }, "right".takeIf { !right })
+                    BorderTarget.TOP -> listOfNotNull("top".takeIf { top })
+                    BorderTarget.BOTTOM -> listOfNotNull("bottom".takeIf { bottom })
+                    BorderTarget.LEFT -> listOfNotNull("left".takeIf { left })
+                    BorderTarget.RIGHT -> listOfNotNull("right".takeIf { right })
+                }
+                val p = if (target == BorderTarget.NONE) null else pen
+                for (side in sides) {
+                    setCellBorder(tc, side, p)
+                    // La celda de al lado, fuera de la selección, comparte ese borde.
+                    val neighbours = when (side) {
+                        "top" -> if (top && r > 0) cellsOf(range.rows[r - 1]).filter { overlaps(it, c0, c1) } else emptyList()
+                        "bottom" -> if (bottom && r + 1 < range.rows.size) cellsOf(range.rows[r + 1]).filter { overlaps(it, c0, c1) } else emptyList()
+                        "left" -> if (left) listOfNotNull(cellsOf(range.rows[r]).firstOrNull { gridColumn(it) + span(it) == c0 }) else emptyList()
+                        else -> if (right) listOfNotNull(cellsOf(range.rows[r]).firstOrNull { gridColumn(it) == c1 + 1 }) else emptyList()
+                    }
+                    val opposite = mapOf("top" to "bottom", "bottom" to "top", "left" to "right", "right" to "left").getValue(side)
+                    neighbours.forEach { setCellBorder(it, opposite, p) }
+                }
+            }
+        }.also { if (it) selection = s }
+    }
+
+    private fun overlaps(tc: XmlElement, c0: Int, c1: Int): Boolean {
+        val s = gridColumn(tc)
+        return s <= c1 && s + span(tc) - 1 >= c0
+    }
+
+    /**
+     * Bordes de toda la tabla (RF-011): todos con la pluma [pen] o, con null, ninguno. Se escriben en
+     * w:tblBorders y se quitan los de las celdas, para que la tabla quede uniforme.
+     */
+    fun applyTableBorders(pen: BorderPen?): Boolean {
+        val (_, _, tbl) = focusRowAndTable() ?: return false
+        val w = ns(tbl)
+        val s = selection
+        return editTable(tbl) {
+            val borders = XmlElement("${w}tblBorders")
+            for (side in listOf("top", "left", "bottom", "right", "insideH", "insideV")) borders.addChild(borderElement(w, side, pen))
+            OoxmlEdit.setOrdered(tblPrOf(tbl), borders, OoxmlEdit.TBLPR_ORDER)
+            for (tr in rowsOf(tbl)) for (tc in cellsOf(tr)) child(tc, "tcPr")?.let { OoxmlEdit.removeChild(it, "tcBorders") }
+        }.also { if (it) selection = s }
+    }
+
+    private fun twipsOfCm(cm: Float): Int = kotlin.math.round(cm * 1440f / 2.54f).toInt()
+
+    /** Ancho de la columna del cursor en cm (para proponerlo en el cuadro). */
+    fun columnWidthCm(): Float? {
+        val (tc, _, tbl) = focusRowAndTable() ?: return null
+        val widths = gridWidths(tbl)
+        val s = gridColumn(tc)
+        return (s until s + span(tc)).sumOf { widths.getOrElse(it) { 0 } } * 2.54f / 1440f
+    }
+
+    /** Ancho de las columnas seleccionadas (RF-011): cada una pasa a medir [cm]; la tabla crece o mengua. */
+    fun setColumnWidth(cm: Float): Boolean {
+        val range = selectedCells() ?: return false
+        val tw = twipsOfCm(cm)
+        if (tw < 30) return false
+        val widths = gridWidths(range.tbl)
+        val n = range.c1 - range.c0 + 1
+        // Una celda combinada que se selecciona sola reparte el ancho entre sus columnas.
+        val single = range.cells().size == 1 && n > 1
+        for (c in range.c0..range.c1) if (c < widths.size) widths[c] = if (single) tw / n + if (c == range.c1) tw % n else 0 else tw
+        val s = selection
+        return editTable(range.tbl) { writeGrid(range.tbl, widths) }.also { if (it) selection = s }
+    }
+
+    /** Alto de la fila del cursor en cm (w:trHeight), o null si es automático. */
+    fun rowHeightCm(): Float? {
+        val (_, tr, _) = focusRowAndTable() ?: return null
+        return attr(child(child(tr, "trPr") ?: tr, "trHeight"), "val")?.toIntOrNull()?.let { it * 2.54f / 1440f }
+    }
+
+    /** Alto de las filas seleccionadas (RF-011): "al menos" [cm], como el cuadro de la cinta de Word; 0 = automático. */
+    fun setRowHeight(cm: Float): Boolean {
+        val range = selectedCells() ?: return false
+        val w = ns(range.tbl)
+        val tw = twipsOfCm(cm)
+        val s = selection
+        return editTable(range.tbl) {
+            for (r in range.r0..range.r1) {
+                val tr = range.rows[r]
+                if (tw <= 0) {
+                    child(tr, "trPr")?.let { trPr ->
+                        OoxmlEdit.removeChild(trPr, "trHeight")
+                        if (trPr.childElements.isEmpty()) tr.removeChild(trPr)
+                    }
+                } else {
+                    OoxmlEdit.setOrdered(trPrOf(tr), OoxmlEdit.element("${w}trHeight", "${w}val" to tw.toString()), OoxmlEdit.TRPR_ORDER)
+                }
+            }
+        }.also { if (it) selection = s }
+    }
+
+    /** Distribuir columnas (RF-011): las seleccionadas, o todas si solo está el cursor, pasan a medir lo mismo. */
+    fun distributeColumns(): Boolean {
+        val range = selectedCells() ?: return false
+        val widths = gridWidths(range.tbl)
+        if (widths.isEmpty()) return false
+        val (a, b) = if (range.cells().size <= 1) 0 to widths.size - 1 else range.c0 to minOf(range.c1, widths.size - 1)
+        val total = (a..b).sumOf { widths[it] }
+        val n = b - a + 1
+        for (c in a..b) widths[c] = total / n + if (c == b) total % n else 0
+        val s = selection
+        return editTable(range.tbl) { writeGrid(range.tbl, widths) }.also { if (it) selection = s }
+    }
+
+    /**
+     * Ajustar al contenido (RF-011), como Autoajustar de Word: cada columna mide lo que su texto
+     * necesita sin partirse, sin pasar del ancho disponible; si no cabe, se reparte sin bajar del
+     * de la palabra más larga. La tabla queda con ancho automático (w:tblW auto, w:tblLayout autofit).
+     */
+    fun autofitContents(): Boolean {
+        val (_, _, tbl) = focusRowAndTable() ?: return false
+        val w = ns(tbl)
+        val cols = gridWidths(tbl).size
+        if (cols == 0) return false
+        val tblPr = child(tbl, "tblPr")
+        val mar = tblPr?.let { child(it, "tblCellMar") }
+        val margins = listOf("left", "start", "right", "end").mapNotNull { side ->
+            mar?.let { child(it, side) }?.let { attr(it, "w")?.toIntOrNull() }
+        }.take(2).let { if (it.size == 2) it.sum() else 216 }
+        val engine = LayoutEngine(fonts)
+        val min = IntArray(cols)
+        val max = IntArray(cols)
+        for (tr in rowsOf(tbl)) for (tc in cellsOf(tr)) {
+            if (span(tc) != 1) continue
+            val c = gridColumn(tc)
+            if (c >= cols) continue
+            var lo = 0f
+            var hi = 0f
+            for (i in paragraphsIn(tc)) {
+                val (a, b) = engine.paragraphWidths(model, paragraphs[i])
+                lo = maxOf(lo, a)
+                hi = maxOf(hi, b)
+            }
+            // [SUP-T1] Una columna vacía mide como un carácter (unos 0,2 cm) más los márgenes.
+            min[c] = maxOf(min[c], (lo * 20).toInt() + margins, margins + 115)
+            max[c] = maxOf(max[c], (hi * 20).toInt() + margins + 15, margins + 115)
+        }
+        val available = availableWidth(tbl)
+        val sumMin = min.sum()
+        val sumMax = max.sum()
+        val widths = when {
+            sumMax <= available -> max.toList()
+            sumMin >= available -> min.toList()
+            else -> (0 until cols).map { min[it] + ((max[it] - min[it]).toLong() * (available - sumMin) / (sumMax - sumMin)).toInt() }
+        }
+        val s = selection
+        return editTable(tbl) {
+            val pr = tblPrOf(tbl)
+            OoxmlEdit.setOrdered(pr, OoxmlEdit.element("${w}tblW", "${w}w" to "0", "${w}type" to "auto"), OoxmlEdit.TBLPR_ORDER)
+            OoxmlEdit.removeChild(pr, "tblLayout")
+            writeGrid(tbl, widths)
+        }.also { if (it) selection = s }
+    }
+
+    /** Alineación de la tabla en la página (w:jc de w:tblPr): "left", "center" o "right". */
+    fun tableAlignment(): String? {
+        val (_, _, tbl) = focusRowAndTable() ?: return null
+        return when (attr(child(child(tbl, "tblPr") ?: tbl, "jc"), "val")) {
+            "center" -> "center"
+            "right", "end" -> "right"
+            else -> "left"
+        }
+    }
+
+    fun setTableAlignment(value: String): Boolean {
+        val (_, _, tbl) = focusRowAndTable() ?: return false
+        val w = ns(tbl)
+        val s = selection
+        return editTable(tbl) {
+            val pr = tblPrOf(tbl)
+            if (value == "left") OoxmlEdit.removeChild(pr, "jc")
+            else OoxmlEdit.setOrdered(pr, OoxmlEdit.element("${w}jc", "${w}val" to value), OoxmlEdit.TBLPR_ORDER)
+        }.also { if (it) selection = s }
+    }
+
+    /** Sangría de la tabla desde el margen izquierdo, en cm (w:tblInd). */
+    fun tableIndentCm(): Float {
+        val (_, _, tbl) = focusRowAndTable() ?: return 0f
+        val ind = child(child(tbl, "tblPr") ?: tbl, "tblInd")
+        return if (attr(ind, "type") == "pct") 0f else (attr(ind, "w")?.toIntOrNull() ?: 0) * 2.54f / 1440f
+    }
+
+    fun setTableIndent(cm: Float): Boolean {
+        val (_, _, tbl) = focusRowAndTable() ?: return false
+        val w = ns(tbl)
+        val tw = twipsOfCm(cm)
+        val s = selection
+        return editTable(tbl) {
+            val pr = tblPrOf(tbl)
+            if (tw == 0) OoxmlEdit.removeChild(pr, "tblInd")
+            else OoxmlEdit.setOrdered(pr, OoxmlEdit.element("${w}tblInd", "${w}w" to tw.toString(), "${w}type" to "dxa"), OoxmlEdit.TBLPR_ORDER)
+        }.also { if (it) selection = s }
+    }
+
+    /** La fila del cursor es de encabezado (w:tblHeader). */
+    fun isHeaderRow(): Boolean {
+        val (_, tr, _) = focusRowAndTable() ?: return false
+        return child(child(tr, "trPr") ?: return false, "tblHeader")?.let { attr(it, "val") ?: "true" }?.let { it in setOf("1", "true", "on") } == true
+    }
+
+    /**
+     * Repetir filas de encabezado (RF-011): activa o quita w:tblHeader en las filas seleccionadas.
+     * Como en Word, solo se repiten en cada página las que van seguidas desde la primera.
+     */
+    fun toggleHeaderRows(): Boolean {
+        val range = selectedCells() ?: return false
+        val w = ns(range.tbl)
+        val on = !isHeaderRow()
+        val s = selection
+        return editTable(range.tbl) {
+            for (r in range.r0..range.r1) {
+                val tr = range.rows[r]
+                if (on) {
+                    OoxmlEdit.setOrdered(trPrOf(tr), XmlElement("${w}tblHeader"), OoxmlEdit.TRPR_ORDER)
+                } else {
+                    child(tr, "trPr")?.let { trPr ->
+                        OoxmlEdit.removeChild(trPr, "tblHeader")
+                        if (trPr.childElements.isEmpty()) tr.removeChild(trPr)
+                    }
+                }
+            }
+        }.also { if (it) selection = s }
     }
 
     // ------------------------------------------------------------ Movimiento por texto

@@ -174,7 +174,7 @@ internal object Defaults {
         { "nombre": "Crear", "botones": ["tabla"] },
         { "nombre": "Filas y columnas", "botones": ["insertarFilaArriba", "insertarFilaAbajo", "insertarColumnaIzquierda", "insertarColumnaDerecha", "eliminarFila", "eliminarColumna", "eliminarTabla"] },
         { "nombre": "Celdas", "botones": ["combinarCeldas", "dividirCeldas", "alineacionCelda", "sombreadoCelda"] },
-        { "nombre": "Bordes", "botones": ["bordesTabla"] },
+        { "nombre": "Bordes", "botones": ["estiloBorde", "grosorBorde", "colorBorde", "bordesTabla"] },
         { "nombre": "Tamaño", "botones": ["anchoColumna", "altoFila", "distribuirColumnas", "ajustarContenido"] },
         { "nombre": "Tabla", "botones": ["alineacionTabla", "sangriaTabla", "filaEncabezado"] }
       ]

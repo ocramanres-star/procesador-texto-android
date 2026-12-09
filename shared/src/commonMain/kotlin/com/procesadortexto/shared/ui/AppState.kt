@@ -16,6 +16,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import com.procesadortexto.shared.layout.CellBox
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
@@ -330,6 +331,100 @@ class AppState(
 
     private fun canEdit(): Boolean = editor?.readOnly == false
 
+    /** Pluma de bordes de la pestaña Tabla (estilo, grosor y color), como en Word. */
+    var borderPen by mutableStateOf(DocxEditor.BorderPen())
+
+    /** Cuadro de números abierto (dividir celdas, ancho, alto, sangría), o null. */
+    var numberPrompt by mutableStateOf<NumberPrompt?>(null)
+
+    /** Pestaña Tabla (RF-011): celdas, bordes, tamaño y tabla. */
+    private fun tableCommands(m: MutableMap<String, CommandHandler>) {
+        val inTable = { canEdit() && version.let { editor?.inTable() == true } }
+        fun prompt(title: String, fields: List<NumberField>, accept: DocxEditor.(List<Float>) -> Boolean) {
+            numberPrompt = NumberPrompt(title, fields) { values -> editing { accept(values) }; focusRequests++ }
+        }
+        m["combinarCeldas"] = CommandHandler(enabled = { inTable() && version.let { editor?.canMergeCells() == true } }) { editing { mergeCells() } }
+        m["dividirCeldas"] = CommandHandler(enabled = inTable) {
+            val (c, r) = editor?.splitCellsDefaults() ?: (2 to 1)
+            prompt(
+                "Dividir celdas",
+                listOf(NumberField("Número de columnas", c.toFloat(), 1f, 63f, integer = true), NumberField("Número de filas", r.toFloat(), 1f, 63f, integer = true)),
+            ) { splitCells(it[0].toInt(), it[1].toInt()) }
+        }
+        m["alineacionCelda"] = CommandHandler(
+            enabled = inTable,
+            menu = {
+                val current = version.let { editor?.cellAlignment() }
+                Menus.CELL_ALIGNMENTS.map { (label, v, h) ->
+                    MenuOption(label, checked = current == (v to h)) { editing { setCellAlignment(v, h) } }
+                }
+            },
+        )
+        m["sombreadoCelda"] = CommandHandler(
+            enabled = inTable,
+            menu = {
+                val current = version.let { editor?.cellShading() }
+                (Menus.SHADING + Menus.FONT_COLORS).map { (name, hex) ->
+                    MenuOption(name, checked = current.equals(hex, ignoreCase = true), swatch = 0xFF000000L or hex.toLong(16)) { editing { setCellShading(hex) } }
+                } + MenuOption("Sin color", checked = current == null) { editing { setCellShading(null) } }
+            },
+        )
+        m["estiloBorde"] = CommandHandler(
+            enabled = inTable,
+            text = { Menus.BORDER_STYLES.firstOrNull { it.second == borderPen.style }?.first },
+            menu = {
+                Menus.BORDER_STYLES.map { (label, v) -> MenuOption(label, checked = borderPen.style == v) { borderPen = borderPen.copy(style = v) } }
+            },
+        )
+        m["grosorBorde"] = CommandHandler(
+            enabled = inTable,
+            text = { Menus.BORDER_SIZES.firstOrNull { it.second == borderPen.size }?.first },
+            menu = {
+                Menus.BORDER_SIZES.map { (label, v) -> MenuOption(label, checked = borderPen.size == v) { borderPen = borderPen.copy(size = v) } }
+            },
+        )
+        m["colorBorde"] = CommandHandler(
+            enabled = inTable,
+            menu = {
+                listOf(MenuOption("Automático", checked = borderPen.color == "auto", swatch = 0xFF000000) { borderPen = borderPen.copy(color = "auto") }) +
+                    Menus.FONT_COLORS.map { (name, hex) ->
+                        MenuOption(name, checked = borderPen.color.equals(hex, ignoreCase = true), swatch = 0xFF000000L or hex.toLong(16)) {
+                            borderPen = borderPen.copy(color = hex)
+                        }
+                    }
+            },
+        )
+        m["bordesTabla"] = CommandHandler(
+            enabled = inTable,
+            menu = {
+                Menus.BORDER_TARGETS.map { (label, target) -> MenuOption(label) { editing { applyCellBorders(target, borderPen) } } } +
+                    MenuOption("Toda la tabla: todos los bordes") { editing { applyTableBorders(borderPen) } } +
+                    MenuOption("Toda la tabla: sin bordes") { editing { applyTableBorders(null) } }
+            },
+        )
+        m["anchoColumna"] = CommandHandler(enabled = inTable) {
+            prompt("Ancho de columna", listOf(NumberField("Ancho (cm)", editor?.columnWidthCm() ?: 3f, 0.05f, 55.87f))) { setColumnWidth(it[0]) }
+        }
+        m["altoFila"] = CommandHandler(enabled = inTable) {
+            prompt("Alto de fila", listOf(NumberField("Alto mínimo (cm), 0 = automático", editor?.rowHeightCm() ?: 0f, 0f, 55.87f))) { setRowHeight(it[0]) }
+        }
+        m["distribuirColumnas"] = CommandHandler(enabled = inTable) { editing { distributeColumns() } }
+        m["ajustarContenido"] = CommandHandler(enabled = inTable) { editing { autofitContents() } }
+        m["alineacionTabla"] = CommandHandler(
+            enabled = inTable,
+            menu = {
+                val current = version.let { editor?.tableAlignment() }
+                listOf("Izquierda" to "left", "Centro" to "center", "Derecha" to "right").map { (label, v) ->
+                    MenuOption(label, checked = current == v) { editing { setTableAlignment(v) } }
+                }
+            },
+        )
+        m["sangriaTabla"] = CommandHandler(enabled = inTable) {
+            prompt("Sangría de la tabla", listOf(NumberField("Desde la izquierda (cm)", editor?.tableIndentCm() ?: 0f, -55.87f, 55.87f))) { setTableIndent(it[0]) }
+        }
+        m["filaEncabezado"] = CommandHandler(enabled = inTable, checked = { version.let { editor?.isHeaderRow() == true } }) { editing { toggleHeaderRows() } }
+    }
+
     private fun buildHandlers(): Map<String, CommandHandler> {
         val m = LinkedHashMap<String, CommandHandler>()
         val hasDoc = { doc != null }
@@ -431,6 +526,7 @@ class AppState(
         table("eliminarFila") { deleteRows() }
         table("eliminarColumna") { deleteColumn() }
         table("eliminarTabla") { deleteTable() }
+        tableCommands(m)
         // Estilos y listas (RF-009, RF-010).
         m["estilos"] = CommandHandler(
             enabled = ::canEdit,
@@ -459,6 +555,38 @@ class AppState(
     private object Menus {
         /** Fuentes de Word con equivalente libre de las mismas medidas (DT-004). */
         val FONT_MENU = listOf("Calibri", "Calibri Light", "Cambria", "Arial", "Times New Roman", "Courier New")
+
+        /** Sombreados claros de la paleta de Word, para celdas. */
+        val SHADING = listOf("Blanco" to "FFFFFF", "Gris 5 %" to "F2F2F2", "Gris 15 %" to "D9D9D9", "Gris 25 %" to "BFBFBF")
+
+        /** Las nueve alineaciones de celda de Word: (nombre, w:vAlign, w:jc). */
+        val CELL_ALIGNMENTS = listOf(
+            Triple("Arriba a la izquierda", "top", "left"), Triple("Arriba en el centro", "top", "center"), Triple("Arriba a la derecha", "top", "right"),
+            Triple("Centro a la izquierda", "center", "left"), Triple("Centro", "center", "center"), Triple("Centro a la derecha", "center", "right"),
+            Triple("Abajo a la izquierda", "bottom", "left"), Triple("Abajo en el centro", "bottom", "center"), Triple("Abajo a la derecha", "bottom", "right"),
+        )
+
+        /** Estilos de línea de la pluma de bordes (w:val). */
+        val BORDER_STYLES = listOf("Sencillo" to "single", "Doble" to "double", "Punteado" to "dotted", "Discontinuo" to "dashed")
+
+        /** Grosores de la pluma, como en Word (w:sz en octavos de punto). */
+        val BORDER_SIZES = listOf(
+            "¼ pt" to 2, "½ pt" to 4, "¾ pt" to 6, "1 pt" to 8, "1 ½ pt" to 12, "2 ¼ pt" to 18, "3 pt" to 24, "4 ½ pt" to 36, "6 pt" to 48,
+        )
+
+        /** Opciones del botón Bordes, que se aplican a las celdas seleccionadas. */
+        val BORDER_TARGETS = listOf(
+            "Todos los bordes" to DocxEditor.BorderTarget.ALL,
+            "Bordes externos" to DocxEditor.BorderTarget.OUTSIDE,
+            "Bordes internos" to DocxEditor.BorderTarget.INSIDE,
+            "Borde superior" to DocxEditor.BorderTarget.TOP,
+            "Borde inferior" to DocxEditor.BorderTarget.BOTTOM,
+            "Borde izquierdo" to DocxEditor.BorderTarget.LEFT,
+            "Borde derecho" to DocxEditor.BorderTarget.RIGHT,
+            "Borde horizontal interior" to DocxEditor.BorderTarget.INSIDE_H,
+            "Borde vertical interior" to DocxEditor.BorderTarget.INSIDE_V,
+            "Sin borde" to DocxEditor.BorderTarget.NONE,
+        )
 
         /** Colores estándar de la paleta de Word. */
         val FONT_COLORS = listOf(
@@ -591,7 +719,12 @@ class AppState(
                 } else if (map != null) {
                     val x = desiredX ?: map.xOf(focus) ?: 0f
                     desiredX = x
-                    move(map.vertical(focus, x, down), keepX = true)
+                    var to = map.vertical(focus, x, down)
+                    // En una tabla, al salir de la celda se pasa a la de abajo o la de arriba (RF-011).
+                    e.verticalCellTarget(focus.paragraph, to.paragraph, down)?.let { p ->
+                        map.inParagraph(p, x, first = down)?.let { to = it }
+                    }
+                    move(to, keepX = true)
                 }
                 return true
             }
@@ -717,8 +850,97 @@ class AppState(
     private var dragMode = 1
     private var dragAnchor: Selection? = null
 
+    /** Zona de tabla bajo el ratón (para el puntero) y tabla sobre la que está (para su icono). */
+    var hoverZone by mutableStateOf<TableZone?>(null)
+    var hoverTable by mutableStateOf<Int?>(null)
+    private var tableDrag: TableZone? = null
+
+    /** Página y y del puntero, siguiendo a otras páginas si se sale de la suya. */
+    private fun pageOf(p: PagePointer): Pair<Int, Float> {
+        val e = editor ?: return p.page to p.y
+        var page = p.page
+        var y = p.y
+        while (y < 0 && page > 0) {
+            page--
+            y += e.pages[page].height + p.gapPt
+        }
+        while (page < e.pages.size - 1 && y > e.pages[page].height) {
+            y -= e.pages[page].height + p.gapPt
+            page++
+        }
+        return page to y
+    }
+
+    private fun boxes(page: Int): List<CellBox> = editor?.pages?.getOrNull(page)?.items?.filterIsInstance<CellBox>().orEmpty()
+
+    private fun tableZone(page: Int, x: Float, y: Float): TableZone? = tableZoneAt(boxes(page), x, y)
+
+    private fun tableAt(page: Int, x: Float, y: Float): Int? = tableAtPoint(boxes(page), x, y)
+
+    /**
+     * Seleccionar con el icono de la tabla o los selectores de fila y columna no mueve la vista,
+     * como en Word (el cursor queda en la última celda, que puede estar fuera de la pantalla).
+     */
+    private var keepView = false
+
+    /** true una sola vez tras una selección que no debe desplazar el documento. */
+    fun consumeKeepView(): Boolean = keepView.also { keepView = false }
+
+    /** Tabla cuyo icono de selección se ve: la del ratón o, si no, la del cursor (en modo táctil no hay ratón). */
+    fun handleTable(): Int? = hoverTable ?: version.let { editor?.focusTableKey() }
+
+    /** Se arrastra desde un selector de fila o de columna: amplía por filas o columnas, como Word. */
+    private fun dragTable(zone: TableZone, p: PagePointer): Boolean {
+        val e = editor ?: return false
+        val (page, y) = pageOf(p)
+        val bs = boxes(page).filter { cellTable(it, zone) }
+        val sel = when (zone) {
+            is TableZone.Row -> bs.firstOrNull { y >= it.y && y < it.y + it.height }?.let { e.rowSelection(zone.paragraph, it.firstParagraph) }
+            is TableZone.Column -> bs.firstOrNull { p.x >= it.x && p.x < it.x + it.width }?.let { e.columnSelection(zone.paragraph, it.firstParagraph) }
+            is TableZone.Handle -> null
+        } ?: return true
+        e.select(sel)
+        keepView = true
+        changed()
+        return true
+    }
+
+    private fun cellTable(box: CellBox, zone: TableZone): Boolean {
+        val e = editor ?: return false
+        return e.tableKeyOf(box.firstParagraph) == e.tableKeyOf(zone.paragraph)
+    }
+
     fun onPointer(p: PagePointer) {
         val e = editor ?: return
+        if (p.kind == PagePointer.Kind.HOVER) {
+            val (page, y) = pageOf(p)
+            hoverZone = tableZone(page, p.x, y)
+            hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
+            return
+        }
+        if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP) {
+            tableDrag = null
+            val (page, y) = pageOf(p)
+            val zone = if (p.shift) null else tableZone(page, p.x, y)
+            val sel = when (zone) {
+                is TableZone.Handle -> e.tableSelection(zone.paragraph)
+                is TableZone.Row -> e.rowSelection(zone.paragraph)
+                is TableZone.Column -> e.columnSelection(zone.paragraph)
+                null -> null
+            }
+            if (sel != null) {
+                composer.reset()
+                desiredX = null
+                contextMenuAt = null
+                tableDrag = zone
+                e.select(sel)
+                keepView = true
+                changed()
+                return
+            }
+        }
+        if (p.kind == PagePointer.Kind.DRAG) tableDrag?.let { if (dragTable(it, p)) return }
+        if (p.kind == PagePointer.Kind.RELEASE) tableDrag = null
         val pos = hit(p) ?: return
         composer.reset()
         desiredX = null

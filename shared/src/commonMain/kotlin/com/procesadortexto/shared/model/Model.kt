@@ -76,7 +76,13 @@ class TableProps(
     val cellMarginBottom: Float = 0f,
 )
 
-class TableRow(val cells: List<TableCell>, val height: Float = 0f, val heightExact: Boolean = false)
+class TableRow(
+    val cells: List<TableCell>,
+    val height: Float = 0f,
+    val heightExact: Boolean = false,
+    /** Fila de encabezado que se repite al principio de cada página (w:tblHeader, RF-011). */
+    val header: Boolean = false,
+)
 
 class TableCell(
     val blocks: List<Block>,
@@ -91,7 +97,20 @@ class TableCell(
 enum class VerticalMerge { NONE, RESTART, CONTINUE }
 enum class VerticalAlign { TOP, CENTER, BOTTOM }
 
-class Border(val width: Float, val color: Long, val double: Boolean = false)
+class Border(
+    val width: Float,
+    val color: Long,
+    val double: Boolean = false,
+    val pattern: BorderPattern = BorderPattern.SOLID,
+    /** Borde quitado expresamente (w:val="nil"/"none"): no se dibuja ni se hereda el de la tabla. */
+    val none: Boolean = false,
+) {
+    companion object {
+        val NONE = Border(0f, 0L, none = true)
+    }
+}
+
+enum class BorderPattern { SOLID, DOTTED, DASHED }
 
 data class BorderSet(
     val top: Border? = null,
