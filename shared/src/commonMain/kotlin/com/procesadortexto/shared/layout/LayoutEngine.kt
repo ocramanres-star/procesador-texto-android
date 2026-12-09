@@ -178,22 +178,29 @@ class LayoutEngine(private val fonts: FontCatalog) {
             }.toFloat()
             val pageBottom = setup.pageHeight - setup.marginBottom
             val start = State()
-            var height = total / n
-            if (colTop + height > pageBottom) return placeAll(measured)
-            while (colTop + height <= pageBottom) {
-                limit = colTop + height
+            // Intenta repartir con columnas de alto [h]; deja el estado como estaba si no cabe.
+            fun attempt(h: Float, keep: Boolean): Boolean {
+                limit = colTop + h
                 overflowed = false
                 placeAll(measured)
                 val fits = !overflowed && pages.size == start.pages
                 limit = null
-                if (fits) {
-                    colMaxY = maxOf(colMaxY, y)
-                    return
-                }
-                start.restore()
-                height += 3f
+                if (fits && keep) colMaxY = maxOf(colMaxY, y) else start.restore()
+                return fits
             }
-            placeAll(measured)
+            var lo = total / n
+            val hi = pageBottom - colTop
+            if (lo > hi) return placeAll(measured)
+            if (attempt(lo, keep = true)) return
+            // Si ni con toda la página cabe (p. ej. hay un salto de página), no se equilibra: como Word.
+            if (!attempt(hi, keep = false)) return placeAll(measured)
+            // Búsqueda binaria del alto más pequeño que cabe, con 1 pt de precisión.
+            var best = hi
+            while (best - lo > 1f) {
+                val mid = (lo + best) / 2
+                if (attempt(mid, keep = false)) best = mid else lo = mid
+            }
+            attempt(best, keep = true)
         }
 
         /** Copia del estado de la paginación, para deshacer un intento de equilibrar columnas. */
