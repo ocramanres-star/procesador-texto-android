@@ -153,4 +153,35 @@ class ImagenesTest {
         assertEquals(18f, img.height, 0.01f)
         assertContentEquals(png, img.data)
     }
+
+    @Test
+    fun duplicarConservaLosCambios() {
+        val e = editor()
+        e.insertImage(imagen(96, 48, "png"))
+        e.select(e.imageSelection(0, 0)!!)
+        e.resizeImage(200f, 30f)
+        val copy = assertNotNull(e.selectedDrawingCopy())
+        e.select(Selection(DocPos(0, 1)))
+        assertTrue(e.pasteDrawing(copy))
+        val xml = e.body()
+        assertEquals(2, Regex("<wp:extent cx=\"2540000\" cy=\"381000\"/>").findAll(xml).count(), xml)
+        val ids = Regex("<wp:docPr id=\"(\\d+)\"").findAll(xml).map { it.groupValues[1] }.toList()
+        assertEquals(2, ids.toSet().size)
+        // Las dos usan la misma imagen de word/media.
+        assertEquals(1, Regex("r:embed=\"(rId\\d+)\"").findAll(xml).map { it.groupValues[1] }.toSet().size)
+        assertEquals(null, e.document.pkg.part("/word/media/image2.png"))
+        assertTrue(e.undo())
+        assertEquals(1, Regex("<wp:docPr ").findAll(e.body()).count())
+    }
+
+    @Test
+    fun tamanoOriginal() {
+        val e = editor()
+        e.insertImage(imagen(96, 48, "png"))
+        e.select(e.imageSelection(0, 0)!!)
+        e.resizeImage(10f, 10f)
+        val (w, h) = assertNotNull(e.selectedImageOriginalSize())
+        assertEquals(72f, w, 0.01f)
+        assertEquals(36f, h, 0.01f)
+    }
 }

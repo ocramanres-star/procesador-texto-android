@@ -20,7 +20,7 @@ android {
         minSdk = libs.versions.android.minSdk.get().toInt() // RNF-004: Android 8.0
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = 21
-        versionName = "0.15.0" // igual que AppInfo.VERSION
+        versionName = "0.15.1" // igual que AppInfo.VERSION
     }
 
     // Clave de depuración fija guardada en el repositorio: así cada APK nuevo de

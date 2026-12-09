@@ -89,6 +89,7 @@ import com.procesadortexto.shared.ui.MIN_ZOOM
 import com.procesadortexto.shared.ui.InsertTableDialog
 import com.procesadortexto.shared.ui.NumberDialog
 import com.procesadortexto.shared.ui.ImageFrame
+import com.procesadortexto.shared.ui.ImageSizeDialog
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
@@ -177,6 +178,9 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
+            state.imageSizeDialog?.let {
+                ImageSizeDialog(it, onPreview = state::previewImageSize, onAccept = state::acceptImageSize, onCancel = state::cancelImageSize)
+            }
             state.paragraphDialog?.let {
                 ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
             }
@@ -449,7 +453,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     highlights = state.findMatches(),
                     imageFrame = state.selectedImageItem()?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
                     imagePreview = state.imageResizePreview,
-                    pointerIcon = when (state.hoverZone) {
+                    pointerIcon = state.hoverImage?.let { (hx, hy) -> com.procesadortexto.shared.imagePointerIcon(hx, hy) }
+                        ?: PointerIcon.Default.takeIf { state.hoverOnImage } ?: when (state.hoverZone) {
                         is TableZone.Handle -> PointerIcon.Hand
                         is TableZone.Row, is TableZone.Column -> PointerIcon.Default
                         null -> PointerIcon.Text

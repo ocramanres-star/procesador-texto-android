@@ -10,3 +10,14 @@ actual fun rememberExitApp(): (() -> Unit)? = null
 
 @androidx.compose.runtime.Composable
 actual fun PlatformFullScreen(enabled: Boolean) {}
+
+actual fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer.PointerIcon {
+    val type = when {
+        hx == 0 && hy == 0 -> java.awt.Cursor.MOVE_CURSOR
+        hx == 0 -> java.awt.Cursor.N_RESIZE_CURSOR
+        hy == 0 -> java.awt.Cursor.E_RESIZE_CURSOR
+        hx == hy -> java.awt.Cursor.NW_RESIZE_CURSOR
+        else -> java.awt.Cursor.NE_RESIZE_CURSOR
+    }
+    return androidx.compose.ui.input.pointer.PointerIcon(java.awt.Cursor(type))
+}

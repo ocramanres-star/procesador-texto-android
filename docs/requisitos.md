@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.21 · 2026-12-09 · Ocram
+Versión 0.22 · 2026-12-09 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -14,7 +14,7 @@ Este documento es la especificación única y viva de la app; se exporta a Markd
 - Cada requisito lleva criterios de aceptación comprobables; sin ellos no está listo para programarse.
 - Las suposiciones van marcadas con **[SUP-n]** y se listan en su sección.
 
-Estado actual (versión 0.21): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
+Estado actual (versión 0.22): todos los requisitos vigentes están **Confirmados** por Ocram. Lo que queda por decidir aparece como "Pendiente de Ocram".
 
 ## Visión y alcance
 
@@ -76,7 +76,7 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-024 | Idioma de la distribución del teclado físico elegible en un menú; por defecto español de España | Debe | Confirmado | Con un teclado español, ñ, tildes y símbolos salen como en Windows |
 | RF-025 | Cambiar el símbolo que produce una tecla desde el archivo teclado.json | Debe | Confirmado | Un cambio en el archivo surte efecto al recargar la configuración o reiniciar la app |
 | RF-026 | Exportar a PDF e imprimir | Debe | Confirmado | El PDF coincide con la vista en pantalla |
-| RF-027 | Recortar imágenes, redimensionarlas, alinearlas y elegir su ajuste al texto (en línea, cuadrado, estrecho, arriba y abajo, detrás y delante del texto), como en Word | Debe | Confirmado | Una imagen recortada y con ajuste cuadrado en la app se ve igual en Word y Word puede deshacer el recorte |
+| RF-027 | Recortar imágenes, redimensionarlas, alinearlas y elegir su ajuste al texto (en línea, cuadrado, estrecho, arriba y abajo, detrás y delante del texto), como en Word. El cuadro Tamaño de imagen tiene ▲▼ en ancho y alto, "Bloquear relación de aspecto" y "Restablecer" (tamaño original), con vista previa al momento que Cancelar revierte; Recortar y Tamaño de imagen están en el menú del clic derecho sobre la imagen; sobre los tiradores el puntero muestra la flecha de cambiar el tamaño; al copiar y pegar una imagen se conservan su tamaño, recorte y ajuste | Debe | Confirmado | Una imagen recortada y con ajuste cuadrado en la app se ve igual en Word y Word puede deshacer el recorte |
 | RF-028 | Control de cambios editable (activar seguimiento, aceptar y rechazar) | No ahora | Descartado por ahora | Las revisiones que ya traiga un archivo de Word se conservan intactas (DOCX-010) |
 | RF-029 | Insertar salto de página (Ctrl+Enter, como Word) | Debe | Confirmado | El salto se guarda como salto de página nativo y en Word cae en el mismo sitio |
 | RF-030 | Poner partes del texto en 2 columnas (y volver a 1), mediante saltos de sección continuos y salto de columna, como en Word. Un salto de sección se borra con Suprimir o Retroceso, y al volver a una columna se quitan los saltos que sobran | Debe | Confirmado | Un fragmento a 2 columnas en mitad de una página se ve igual en Word |
@@ -373,6 +373,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-09 | 0.22 | Tras probar la 0.15.0: RF-027 (cuadro Tamaño de imagen con ▲▼, proporción bloqueable, Restablecer y vista previa; Recortar en el clic derecho; puntero sobre los tiradores; copiar y pegar conserva los cambios) |
 | 2026-12-09 | 0.21 | Tras probar la 0.14.0: RF-031 (la etiqueta de un salto llega solo hasta el borde de su columna), RF-059 (tamaño de toda la cinta en Opciones), RF-060 (arranca en pantalla completa y botón en la cinta para cambiarla); Índice se queda solo en Referencias |
 | 2026-12-09 | 0.20 | Añadidos RF-061 (iconos en los botones de la cinta y modo de visualización en Opciones, prioridad baja) y RF-062 (cuadro Estilos para crear, modificar y eliminar estilos) |
 | 2026-12-09 | 0.19 | Tras probar la 0.13.0: RF-030 (borrar saltos de sección y quitar los que sobran), RF-056 (Intro = Aceptar), RF-018 (Actualizar índice con clic derecho), la pestaña Inicio ya no repite el grupo Insertar (Índice pasa a Insertar > Páginas); añadidos RF-058 (avisos que se van solos), RF-059 (Opciones en pestañas, cambios al momento) y RF-060 (barras del sistema y pantalla completa) |
