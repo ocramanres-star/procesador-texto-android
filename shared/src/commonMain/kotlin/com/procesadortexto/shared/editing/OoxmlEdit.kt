@@ -19,6 +19,13 @@ internal object OoxmlEdit {
     )
 
     /** Orden de los hijos de w:pPr (CT_PPr, §17.3.1). */
+    /** Orden de los hijos de w:sectPr según el esquema. */
+    val SECTPR_ORDER = listOf(
+        "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc",
+        "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg",
+        "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange",
+    )
+
     val PPR_ORDER = listOf(
         "pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
         "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",

@@ -35,7 +35,7 @@ internal data class TextStyle(
     val descent: Float get() = maxOf(0f, face.descentPt(size) - raise)
 }
 
-internal enum class TokenKind { TEXT, SPACE, TAB, LINE_BREAK, PAGE_BREAK, IMAGE }
+internal enum class TokenKind { TEXT, SPACE, TAB, LINE_BREAK, PAGE_BREAK, COLUMN_BREAK, IMAGE }
 
 /** Pieza mínima que el partidor de líneas coloca: una palabra (o parte), espacios, tabulación, salto o imagen. */
 internal class Token(
@@ -64,7 +64,7 @@ internal class Token(
 /** Una pieza colocada en una línea; [x] es relativa al borde izquierdo del área de texto. */
 internal class Placed(val token: Token, var x: Float, var width: Float, val leader: TabLeader = TabLeader.NONE)
 
-internal enum class LineEnd { WRAP, LINE_BREAK, PAGE_BREAK, PARAGRAPH_END }
+internal enum class LineEnd { WRAP, LINE_BREAK, PAGE_BREAK, COLUMN_BREAK, PARAGRAPH_END }
 
 /** Una línea ya partida y alineada. */
 internal class LineBox(
@@ -140,7 +140,7 @@ internal class LineBreaker(
                 is LineBreak -> out += Token(TokenKind.LINE_BREAK, "", styleFor(inline.props), 0f, srcStart = pos++)
                 // [SUP-L2] Mientras no haya columnas (RF-030), el salto de columna actúa como salto de página.
                 is PageBreak -> out += Token(TokenKind.PAGE_BREAK, "", styleFor(inline.props), 0f, srcStart = pos++)
-                is ColumnBreak -> out += Token(TokenKind.PAGE_BREAK, "", styleFor(inline.props), 0f, srcStart = pos++)
+                is ColumnBreak -> out += Token(TokenKind.COLUMN_BREAK, "", styleFor(inline.props), 0f, srcStart = pos++)
                 is InlineImage -> {
                     out.lastOrNull()?.breakAfter = true
                     out += Token(TokenKind.IMAGE, "", styleFor(inline.props), inline.width, breakAfter = true, image = inline, srcStart = pos++)
@@ -276,9 +276,9 @@ internal class LineBreaker(
                     finish(LineEnd.LINE_BREAK)
                     i++
                 }
-                TokenKind.PAGE_BREAK -> {
+                TokenKind.PAGE_BREAK, TokenKind.COLUMN_BREAK -> {
                     placed += Placed(t, x, 0f)
-                    finish(LineEnd.PAGE_BREAK)
+                    finish(if (t.kind == TokenKind.COLUMN_BREAK) LineEnd.COLUMN_BREAK else LineEnd.PAGE_BREAK)
                     i++
                 }
                 TokenKind.TAB -> {
@@ -340,7 +340,7 @@ internal class LineBreaker(
             }
         }
         // La última línea; tras un salto de página final no queda una línea vacía en la página siguiente.
-        if (placed.isNotEmpty() || lines.isEmpty() || lines.last().end != LineEnd.PAGE_BREAK) finish(LineEnd.PARAGRAPH_END)
+        if (placed.isNotEmpty() || lines.isEmpty() || (lines.last().end != LineEnd.PAGE_BREAK && lines.last().end != LineEnd.COLUMN_BREAK)) finish(LineEnd.PARAGRAPH_END)
         return lines
     }
 
@@ -470,7 +470,7 @@ internal class LineBreaker(
             Alignment.RIGHT -> free
             else -> 0f
         }
-        val justify = (alignment == Alignment.JUSTIFY && end != LineEnd.PARAGRAPH_END && end != LineEnd.PAGE_BREAK) ||
+        val justify = (alignment == Alignment.JUSTIFY && end != LineEnd.PARAGRAPH_END && end != LineEnd.PAGE_BREAK && end != LineEnd.COLUMN_BREAK) ||
             alignment == Alignment.DISTRIBUTE
         if (free > EPS || alignment == Alignment.CENTER || alignment == Alignment.RIGHT) {
             when {
@@ -503,7 +503,7 @@ internal class LineBreaker(
     }
 
     private companion object {
-        val BREAKERS = setOf(TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK, TokenKind.TAB)
+        val BREAKERS = setOf(TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK, TokenKind.COLUMN_BREAK, TokenKind.TAB)
     }
 }
 

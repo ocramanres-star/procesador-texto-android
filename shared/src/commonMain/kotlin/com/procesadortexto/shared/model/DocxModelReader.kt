@@ -313,7 +313,8 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                 "nextColumn" -> SectionStart.NEXT_COLUMN
                 else -> SectionStart.NEXT_PAGE
             },
-            columns = sectPr.child("cols")?.attr("num")?.toIntOrNull() ?: 1,
+            columns = (sectPr.child("cols")?.attr("num")?.toIntOrNull() ?: 1).coerceIn(1, 45),
+            columnSpace = Ooxml.twips(sectPr.child("cols")?.attr("space")) ?: 36f,
         )
         return s
     }
