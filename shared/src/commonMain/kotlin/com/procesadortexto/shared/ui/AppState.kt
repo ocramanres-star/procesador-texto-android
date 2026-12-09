@@ -581,6 +581,9 @@ class AppState(
     private fun hyperlinkCommands(m: MutableMap<String, CommandHandler>) {
         m["hipervinculo"] = CommandHandler(enabled = { canEdit() }) { openHyperlinkDialog() }
         m["abrirVinculo"] = CommandHandler(enabled = { hyperlinkAtSelection() != null }) { hyperlinkAtSelection()?.let { followHyperlink(it) } }
+        // Referencias > Índice (RF-018).
+        m["indice"] = CommandHandler(enabled = { canEdit() }) { editing { insertTableOfContents() } }
+        m["actualizarIndice"] = CommandHandler(enabled = { canEdit() && editor?.hasTableOfContents() == true }) { editing { updateTableOfContents() } }
         m["quitarVinculo"] = CommandHandler(enabled = { canEdit() && hyperlinkAtSelection() != null }) { editing { removeHyperlink() } }
     }
 

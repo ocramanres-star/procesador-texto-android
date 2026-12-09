@@ -176,6 +176,62 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
     /** styleId del estilo de carácter Hyperlink, o null si el documento no lo tiene. */
     fun hyperlinkStyleId(): String? = find(stylesRoot(create = false), "character", "Hyperlink")
 
+    /**
+     * Estilos del índice como los de Word (RF-018): "TOC Heading" (Título de TDC, basado en
+     * Título 1) y "toc N" (TDC N, sangría de 220 twips por nivel). Devuelve sus styleId:
+     * [0] = título y [n] = nivel n; null si no se pueden crear.
+     */
+    fun ensureTocStyles(maxLevel: Int): List<String?> {
+        val r = stylesRoot(create = true) ?: return List(maxLevel + 1) { null }
+        val w = prefix(r)
+        val normalId = findStyleId("Normal")
+        fun unique(base: String): String {
+            val used = r.childElements.mapNotNull { attr(it, "styleId") }.toSet()
+            var id = base
+            var k = 1
+            while (id in used) id = "$base${k++}"
+            return id
+        }
+        val out = ArrayList<String?>()
+        out += findStyleId("TOC Heading") ?: run {
+            val basedOn = ensureStyle("heading 1")
+            val id = unique("TtuloTDC")
+            r.addChild(XmlElement("${w}style").apply {
+                setAttribute("${w}type", "paragraph")
+                setAttribute("${w}styleId", id)
+                addChild(el("${w}name", "${w}val" to "TOC Heading"))
+                basedOn?.let { addChild(el("${w}basedOn", "${w}val" to it)) }
+                normalId?.let { addChild(el("${w}next", "${w}val" to it)) }
+                addChild(el("${w}uiPriority", "${w}val" to "39"))
+                addChild(XmlElement("${w}unhideWhenUsed"))
+                addChild(XmlElement("${w}qFormat"))
+                addChild(XmlElement("${w}pPr").apply { addChild(el("${w}outlineLvl", "${w}val" to "9")) })
+            })
+            id
+        }
+        for (n in 1..maxLevel) {
+            out += findStyleId("toc $n") ?: run {
+                val id = unique("TDC$n")
+                r.addChild(XmlElement("${w}style").apply {
+                    setAttribute("${w}type", "paragraph")
+                    setAttribute("${w}styleId", id)
+                    addChild(el("${w}name", "${w}val" to "toc $n"))
+                    normalId?.let { addChild(el("${w}basedOn", "${w}val" to it)) }
+                    normalId?.let { addChild(el("${w}next", "${w}val" to it)) }
+                    addChild(XmlElement("${w}autoRedefine"))
+                    addChild(el("${w}uiPriority", "${w}val" to "39"))
+                    addChild(XmlElement("${w}unhideWhenUsed"))
+                    addChild(XmlElement("${w}pPr").apply {
+                        addChild(el("${w}spacing", "${w}after" to "100"))
+                        if (n > 1) addChild(el("${w}ind", "${w}left" to ((n - 1) * 220).toString()))
+                    })
+                })
+                id
+            }
+        }
+        return out
+    }
+
     // ------------------------------------------------------------ numbering.xml
 
     private fun numberingRoot(create: Boolean): XmlElement? {

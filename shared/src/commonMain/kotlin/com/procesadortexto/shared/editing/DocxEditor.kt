@@ -8,6 +8,7 @@ import com.procesadortexto.shared.docx.xml.XmlNode
 import com.procesadortexto.shared.editing.OoxmlEdit.child
 import com.procesadortexto.shared.editing.OoxmlEdit.ns
 import com.procesadortexto.shared.fonts.FontCatalog
+import com.procesadortexto.shared.layout.CaretLine
 import com.procesadortexto.shared.layout.LayoutEngine
 import com.procesadortexto.shared.layout.PageLayout
 import com.procesadortexto.shared.model.Alignment
@@ -2947,6 +2948,227 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             if (p.descendantsAndSelf().any { it.localName == "bookmarkStart" && attr(it, "name") == name }) return DocPos(i, 0)
         }
         return null
+    }
+
+    // ------------------------------------------------------------ Índice (RF-018, DOCX-012)
+
+    private val body: XmlElement? get() = root?.childElements?.firstOrNull { it.localName == "body" }
+
+    /** Hijo directo de w:body que contiene [e]. */
+    private fun topLevel(e: XmlElement): XmlElement? {
+        val b = body ?: return null
+        var n: XmlElement? = e
+        while (n != null && n.parent !== b) n = n.parent
+        return n
+    }
+
+    private fun fieldChars(e: XmlElement) = e.descendantsAndSelf().filter { it.localName == "fldChar" }
+
+    private fun isTocInstruction(t: String) = t.trim().startsWith("TOC ") || t.trim() == "TOC"
+
+    /** Párrafos del campo TOC del documento: del que tiene su w:fldChar begin al de su end. */
+    private fun tocParagraphs(): List<XmlElement>? {
+        val b = body ?: return null
+        val first = b.descendantsAndSelf().firstOrNull { it.localName == "instrText" && isTocInstruction(OoxmlEdit.textOf(it)) } ?: return null
+        var p0: XmlElement? = first
+        while (p0 != null && p0.localName != "p") p0 = p0.parent
+        val container = p0?.parent ?: return null
+        val siblings = container.childElements
+        val out = ArrayList<XmlElement>()
+        var depth = 0
+        for (sib in siblings.subList(siblings.indexOf(p0), siblings.size)) {
+            out += sib
+            for (f in fieldChars(sib)) when (attr(f, "fldCharType")) {
+                "begin" -> depth++
+                "end" -> depth--
+            }
+            if (depth <= 0) break
+        }
+        return out
+    }
+
+    /** El documento tiene un índice (campo TOC) que se puede actualizar. */
+    fun hasTableOfContents(): Boolean = tocParagraphs() != null
+
+    /** Niveles del modificador \o "1-3" de la instrucción TOC (1-3 si no lo lleva, como Word). */
+    private fun tocLevels(instruction: String): IntRange {
+        val m = Regex("\\\\o\\s*\"(\\d)-(\\d)\"").find(instruction) ?: return 1..3
+        return m.groupValues[1].toInt()..m.groupValues[2].toInt()
+    }
+
+    private var bookmarkCounter = 0
+
+    /** Marcador _Toc del título [p] (lo crea alrededor de su texto si no lo tiene, como Word). */
+    private fun tocBookmark(p: XmlElement): String {
+        p.childElements.firstOrNull { it.localName == "bookmarkStart" && attr(it, "name")?.startsWith("_Toc") == true }?.let { return attr(it, "name")!! }
+        val w = ns(p)
+        val all = root!!.descendantsAndSelf().filter { it.localName == "bookmarkStart" }.toList()
+        val id = (all.mapNotNull { attr(it, "id")?.toIntOrNull() }.maxOrNull() ?: -1) + 1
+        val names = all.mapNotNull { attr(it, "name") }.toSet()
+        var name: String
+        do {
+            name = "_Toc" + (100000000 + (revision * 7919 + ++bookmarkCounter * 104729) % 900000000)
+        } while (name in names)
+        val start = OoxmlEdit.element("${w}bookmarkStart", "${w}id" to id.toString(), "${w}name" to name)
+        p.addChild(start, child(p, "pPr")?.let { p.indexOf(it) + 1 } ?: 0)
+        p.addChild(OoxmlEdit.element("${w}bookmarkEnd", "${w}id" to id.toString()))
+        return name
+    }
+
+    /** Resultado (w:t) del número de página de cada entrada, con su marcador. */
+    private var tocPageTexts: List<Pair<String, XmlElement>> = emptyList()
+
+    /**
+     * Párrafos del campo TOC como los escribe Word: el primero abre el campo, cada entrada es
+     * un vínculo al marcador del título con tabulación derecha de puntos y un campo PAGEREF,
+     * y el último cierra el campo.
+     */
+    private fun buildTocParagraphs(w: String, instruction: String, levels: IntRange, styles: List<String?>, tabPos: Float): List<XmlElement> {
+        val entries = headings().filter { it.level in levels }
+        val pageTexts = ArrayList<Pair<String, XmlElement>>()
+        fun run(vararg children: XmlElement, webHidden: Boolean = false): XmlElement = XmlElement("${w}r").apply {
+            addChild(XmlElement("${w}rPr").apply {
+                addChild(XmlElement("${w}noProof"))
+                if (webHidden) addChild(XmlElement("${w}webHidden"))
+            })
+            children.forEach { addChild(it) }
+        }
+        fun fld(type: String) = OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to type)
+        fun instr(t: String) = XmlElement("${w}instrText").also { OoxmlEdit.setText(it, t) }
+        fun paragraph(level: Int): XmlElement = XmlElement("${w}p").apply {
+            addChild(XmlElement("${w}pPr").apply {
+                styles.getOrNull(level)?.let { addChild(OoxmlEdit.element("${w}pStyle", "${w}val" to it)) }
+                addChild(XmlElement("${w}tabs").apply {
+                    addChild(OoxmlEdit.element("${w}tab", "${w}val" to "right", "${w}leader" to "dot", "${w}pos" to twips(tabPos)))
+                })
+                addChild(XmlElement("${w}rPr").apply { addChild(XmlElement("${w}noProof")) })
+            })
+        }
+        val open = listOf(run(fld("begin")), run(instr(instruction)), run(fld("separate")))
+        val out = ArrayList<XmlElement>()
+        if (entries.isEmpty()) {
+            val p = paragraph(1)
+            open.forEach { p.addChild(it) }
+            p.addChild(XmlElement("${w}r").apply { addChild(OoxmlEdit.newText(w, "No se encontraron entradas de tabla de contenido.")) })
+            p.addChild(run(fld("end")))
+            tocPageTexts = emptyList()
+            return listOf(p)
+        }
+        for ((k, h) in entries.withIndex()) {
+            val bookmark = tocBookmark(element(h.paragraph))
+            val p = paragraph(h.level - levels.first + 1)
+            if (k == 0) open.forEach { p.addChild(it) }
+            val page = OoxmlEdit.newText(w, "1")
+            pageTexts += bookmark to page
+            p.addChild(OoxmlEdit.element("${w}hyperlink", "${w}anchor" to bookmark, "${w}history" to "1").apply {
+                addChild(run(OoxmlEdit.newText(w, h.text)))
+                addChild(run(XmlElement("${w}tab"), webHidden = true))
+                addChild(run(fld("begin"), webHidden = true))
+                addChild(run(instr(" PAGEREF $bookmark \\h "), webHidden = true))
+                addChild(run(fld("separate"), webHidden = true))
+                addChild(run(page, webHidden = true))
+                addChild(run(fld("end"), webHidden = true))
+            })
+            out += p
+        }
+        // El campo TOC se cierra en un párrafo propio, como Word.
+        out += XmlElement("${w}p").apply { addChild(run(fld("end"))) }
+        tocPageTexts = pageTexts
+        return out
+    }
+
+    /** Pone en las entradas el número de página de cada título; repite hasta que no cambia. */
+    private fun fixTocPageNumbers() {
+        repeat(3) {
+            var changed = false
+            val pageOf = HashMap<Int, Int>()
+            for ((i, page) in pages.withIndex()) for (item in page.items) if (item is CaretLine) pageOf.putIfAbsent(item.paragraph, i + 1)
+            for ((bookmark, t) in tocPageTexts) {
+                val pos = bookmarkPosition(bookmark) ?: continue
+                val n = (pageOf[pos.paragraph] ?: continue).toString()
+                if (OoxmlEdit.textOf(t) != n) {
+                    OoxmlEdit.setText(t, n)
+                    changed = true
+                }
+            }
+            if (!changed) return
+            refresh()
+        }
+    }
+
+    /**
+     * Referencias > Índice (RF-018): inserta en el cursor una tabla de contenido como la
+     * "Tabla automática" de Word (w:sdt de galería "Table of Contents" con el campo
+     * TOC \o "1-3" \h \z \u), con los títulos 1-3 y sus números de página. Si ya hay un
+     * índice, lo actualiza.
+     */
+    fun insertTableOfContents(): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        if (hasTableOfContents()) return updateTableOfContents()
+        val b = body ?: return false
+        val s = selection
+        val cursorTop = topLevel(element(s.start.paragraph)) ?: return false
+        val before = s.start.offset == 0 && cursorTop === element(s.start.paragraph)
+        val insertAt = b.indexOf(cursorTop) + if (before) 0 else 1
+        val headingTops = headings().mapNotNull { topLevel(element(it.paragraph)) }.map { b.indexOf(it) }
+        val i0 = (headingTops + insertAt).min()
+        val i1 = (headingTops + (insertAt - 1)).max().coerceAtLeast(i0)
+        val w = ns(b)
+        val instruction = " TOC \\o \"1-3\" \\h \\z \\u "
+        val styles = withDefinitions { it.ensureTocStyles(3) }
+        val tabPos = currentSection().columnWidth
+        var sdt: XmlElement? = null
+        val ok = editIn(b, i0, i1) {
+            val content = XmlElement("${w}sdtContent")
+            content.addChild(XmlElement("${w}p").apply {
+                addChild(XmlElement("${w}pPr").apply { styles[0]?.let { addChild(OoxmlEdit.element("${w}pStyle", "${w}val" to it)) } })
+                addChild(XmlElement("${w}r").apply { addChild(OoxmlEdit.newText(w, "Contenido")) })
+            })
+            buildTocParagraphs(w, instruction, 1..3, styles, tabPos).forEach { content.addChild(it) }
+            sdt = XmlElement("${w}sdt").apply {
+                addChild(XmlElement("${w}sdtPr").apply {
+                    addChild(OoxmlEdit.element("${w}id", "${w}val" to (-1000000000 - revision).toString()))
+                    addChild(XmlElement("${w}docPartObj").apply {
+                        addChild(OoxmlEdit.element("${w}docPartGallery", "${w}val" to "Table of Contents"))
+                        addChild(XmlElement("${w}docPartUnique"))
+                    })
+                })
+                addChild(content)
+            }
+            b.addChild(sdt!!, insertAt)
+            s
+        }
+        if (!ok) return false
+        fixTocPageNumbers()
+        // El cursor queda en el párrafo que sigue al índice.
+        val after = sdt?.let { e -> b.childElements.getOrNull(b.indexOf(e) + 1) }
+        val i = paragraphs.indexOfFirst { p -> p.source?.element?.let { topLevel(it) } === after }
+        if (i >= 0) select(Selection(DocPos(i, 0)))
+        return true
+    }
+
+    /** Actualizar índice (RF-018): rehace las entradas y los números de página, como "Actualizar toda la tabla". */
+    fun updateTableOfContents(): Boolean {
+        if (readOnly) return false
+        val old = tocParagraphs() ?: return false
+        val b = body ?: return false
+        val instruction = old.first().descendantsAndSelf().first { it.localName == "instrText" && isTocInstruction(OoxmlEdit.textOf(it)) }.let { OoxmlEdit.textOf(it) }
+        val levels = tocLevels(instruction)
+        val tops = (old.mapNotNull { topLevel(it) } + headings().mapNotNull { topLevel(element(it.paragraph)) }).map { b.indexOf(it) }
+        val styles = withDefinitions { it.ensureTocStyles(levels.last - levels.first + 1) }
+        val tabPos = old.first().descendantsAndSelf().firstOrNull { it.localName == "tab" && attr(it, "val") == "right" && it.parent?.localName == "tabs" }
+            ?.let { attr(it, "pos")?.toFloatOrNull()?.div(20f) } ?: currentSection().columnWidth
+        val s = selection
+        val ok = editIn(b, tops.min(), tops.max()) {
+            val container = old.first().parent!!
+            val at = container.indexOf(old.first())
+            val fresh = buildTocParagraphs(ns(b), instruction, levels, styles, tabPos)
+            old.forEach { container.removeChild(it) }
+            fresh.forEachIndexed { k, p -> container.addChild(p, at + k) }
+            s
+        }
+        if (ok) fixTocPageNumbers()
+        return ok
     }
 
     // ------------------------------------------------------------ Movimiento por texto
