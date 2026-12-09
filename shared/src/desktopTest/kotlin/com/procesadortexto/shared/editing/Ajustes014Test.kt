@@ -9,7 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Cambios pedidos tras probar la 0.14.0 (RF-031, RF-059). */
+/** Cambios pedidos tras probar la 0.14.0 (RF-031, RF-059, RF-060). */
 class Ajustes014Test {
     @Test
     fun laEtiquetaDelSaltoDeColumnaLlegaAlBordeDeSuColumna() {
@@ -29,5 +29,12 @@ class Ajustes014Test {
         assertEquals(100f, UiConfig.parse(Json.parse("{}")).ribbonScale)
         assertEquals(150f, UiConfig.parse(Json.parse(ui.toJson())).ribbonScale)
         assertEquals(100f, ui.withDefaultOptions().ribbonScale)
+    }
+
+    @Test
+    fun arrancaEnPantallaCompleta() {
+        assertTrue(UiConfig().fullScreen)
+        assertTrue(UiConfig.parse(Json.parse("{}")).fullScreen)
+        assertEquals(false, UiConfig.parse(Json.parse("""{ "pantallaCompleta": false }""")).fullScreen)
     }
 }

@@ -27,7 +27,7 @@ object FormattingMarks {
             val size = ((line.ascent + line.descent) / 1.25f).coerceIn(4f, 72f)
             val centerY = line.baseline - line.ascent * 0.35f
             fun x(o: Int) = line.xOf(o)
-            // Las etiquetas de salto llegan hasta el borde derecho de su columna, no de la página (RF-030).
+            // Las etiquetas de salto llegan hasta el borde derecho de su columna, no de la página (RF-031).
             val right = columnRight(editor, line.paragraph, line.xOf(line.start), page.contentRight)
             for (o in line.start until minOf(line.end, src.text.length)) {
                 when (src.text[o]) {

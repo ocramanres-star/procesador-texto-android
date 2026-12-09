@@ -116,8 +116,8 @@ data class UiConfig(
     val recentSymbols: List<String> = emptyList(),
     /** Segundos que se ven los avisos (guardado, etc.) antes de irse solos; 0 = no se van. */
     val noticeSeconds: Float = 5f,
-    /** Pantalla completa (RF-060): barras del sistema ocultas. */
-    val fullScreen: Boolean = false,
+    /** Pantalla completa (RF-060): barras del sistema ocultas; así arranca la app por omisión. */
+    val fullScreen: Boolean = true,
     /** Tamaño de toda la cinta, en % (Opciones > Apariencia). */
     val ribbonScale: Float = 100f,
 ) {
@@ -174,7 +174,7 @@ data class UiConfig(
                 recentSymbols = (o["simbolosRecientes"] ?: emptyList<Any?>()).asList("\"simbolosRecientes\"")
                     .map { it.asText("Cada símbolo de \"simbolosRecientes\"") }.take(MAX_RECENT_SYMBOLS),
                 noticeSeconds = num("segundosAviso", d.noticeSeconds, 0f..120f),
-                fullScreen = (o["pantallaCompleta"] ?: false) as? Boolean ?: throw ConfigException("\"pantallaCompleta\" debe ser true o false"),
+                fullScreen = (o["pantallaCompleta"] ?: d.fullScreen) as? Boolean ?: throw ConfigException("\"pantallaCompleta\" debe ser true o false"),
                 ribbonScale = num("tamanoCinta", d.ribbonScale, 50f..200f),
             )
         }

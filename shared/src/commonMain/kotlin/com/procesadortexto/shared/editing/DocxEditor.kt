@@ -2590,6 +2590,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     // ------------------------------------------------------------ Página y secciones (DOCX-007, RF-029, RF-030)
 
+    /** Formato de página de la sección del párrafo [i]. */
+    fun sectionOf(i: Int): SectionSetup {
+        for (k in i until paragraphs.size) paragraphs[k].sectionEnd?.let { return it }
+        return model.finalSection
+    }
+
     /** Formato de página de la sección del cursor (la que cierra el primer w:sectPr desde el cursor). */
     fun currentSection(): SectionSetup {
         val from = selection.focus.paragraph
@@ -3428,12 +3434,6 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             return sectionOf(i) to floatArrayOf(item.x, item.y, paraTop)
         }
         return null
-    }
-
-    /** Formato de página de la sección del párrafo [i]. */
-    fun sectionOf(i: Int): SectionSetup {
-        for (k in i until paragraphs.size) paragraphs[k].sectionEnd?.let { return it }
-        return model.finalSection
     }
 
     /** Inicio de la zona de referencia horizontal de Word ("column", "margin", "page"…) para la x [x]. */
