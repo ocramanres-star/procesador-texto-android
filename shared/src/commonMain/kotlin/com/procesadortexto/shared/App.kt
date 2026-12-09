@@ -1,5 +1,11 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
@@ -148,7 +154,9 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
-            state.paragraphDialog?.let { ParagraphDialog(it, onAccept = state::applyParagraphFormat) { state.paragraphDialog = null } }
+            state.paragraphDialog?.let {
+                ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
+            }
             if (state.symbolDialogOpen) {
                 SymbolDialog(ui.recentSymbols, onInsert = state::insertSymbol) {
                     state.symbolDialogOpen = false
@@ -234,6 +242,7 @@ private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: 
 
 @Composable
 private fun DocumentArea(state: AppState, modifier: Modifier) {
+    val guideText = rememberTextMeasurer()
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     var caretOn by remember { mutableStateOf(true) }
@@ -314,6 +323,16 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                                 Color(0xFF555555), Offset(x, 0f), Offset(x, size.height), 1f,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 3f)),
                             )
+                            // Medida con su unidad, como una etiqueta junto a la guía.
+                            state.rulerGuideLabel?.let { label ->
+                                val density = this.density
+                                val t = guideText.measure(label, TextStyle(fontSize = 13.sp, color = Color.White))
+                                val pad = 6f * density
+                                val w = t.size.width + 2 * pad
+                                val left = (x + 8f * density).coerceAtMost(size.width - w).coerceAtLeast(0f)
+                                drawRoundRect(Color(0xE0303030), Offset(left, 6f * density), Size(w, t.size.height + pad), CornerRadius(4f * density))
+                                drawText(t, topLeft = Offset(left + pad, 6f * density + pad / 2))
+                            }
                         }
                     }
                     .onKeyEvent { state.onDocumentKey(it) }

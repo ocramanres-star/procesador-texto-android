@@ -3,7 +3,6 @@ package com.procesadortexto.shared.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,34 +31,32 @@ fun NumberDialog(prompt: NumberPrompt, onClose: () -> Unit) {
         parseNumber(texts[i])?.takeIf { v -> v >= prompt.fields[i].min && v <= prompt.fields[i].max && (!prompt.fields[i].integer || v == kotlin.math.floor(v)) }
     }
     val valid = values.all { it != null }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(prompt.title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                prompt.fields.forEachIndexed { i, f ->
-                    OutlinedTextField(
-                        texts[i], { texts[i] = it.filter { c -> c.isDigit() || c == ',' || c == '.' || c == '-' }.take(8) },
-                        label = { Text(f.label) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = if (f.integer) KeyboardType.Number else KeyboardType.Decimal),
-                    )
-                }
-                if (!valid) {
-                    Text(
-                        prompt.fields.joinToString(" ") { f ->
-                            "${f.label}: entre ${formatNumber(f.min, f.integer)} y ${formatNumber(f.max, f.integer)}."
-                        },
-                    )
-                }
-            }
-        },
-        confirmButton = {
+    MovableDialog(
+        title = prompt.title,
+        onDismiss = onClose,
+        buttons = {
+            TextButton(onClick = onClose) { Text("Cancelar") }
             TextButton(enabled = valid, onClick = {
                 onClose()
                 prompt.accept(values.map { it!! })
             }) { Text("Aceptar") }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
-    )
+        maxWidth = 420,
+    ) {
+        prompt.fields.forEachIndexed { i, f ->
+            OutlinedTextField(
+                texts[i], { texts[i] = it.filter { c -> c.isDigit() || c == ',' || c == '.' || c == '-' }.take(8) },
+                label = { Text(f.label) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = if (f.integer) KeyboardType.Number else KeyboardType.Decimal),
+            )
+        }
+        if (!valid) {
+            Text(
+                prompt.fields.joinToString(" ") { f ->
+                    "${f.label}: entre ${formatNumber(f.min, f.integer)} y ${formatNumber(f.max, f.integer)}."
+                },
+            )
+        }
+    }
 }

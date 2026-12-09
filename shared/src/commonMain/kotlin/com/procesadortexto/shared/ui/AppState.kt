@@ -375,6 +375,8 @@ class AppState(
         if (e.readOnly) return
         val n = e.replaceAll(findQuery, replaceText, findMatchCase, findWholeWord)
         show(if (n == 0) "No se encuentra \"$findQuery\"." else "Se han reemplazado $n coincidencias.")
+        // Reemplazar todo no mueve la vista del documento.
+        keepView = true
         changed()
     }
 
@@ -392,6 +394,7 @@ class AppState(
             if (!s.isCollapsed && s.start.paragraph == s.end.paragraph) e.selectedText().takeIf { it.length in 1..80 }?.let { findQuery = it }
         }
         findFocusRequests++
+        ownFocus = true
     }
 
     // ---------------------------------------------------------- Cuadro Párrafo y brocha (RF-008, RF-039)
@@ -399,8 +402,37 @@ class AppState(
     /** Cuadro Párrafo abierto con estos valores iniciales, o null. */
     var paragraphDialog by mutableStateOf<DocxEditor.ParagraphFormat?>(null)
 
-    fun applyParagraphFormat(f: DocxEditor.ParagraphFormat) {
-        editing { applyParagraphFormat(f) }
+    /** La vista previa del cuadro Párrafo ha dejado un paso de deshacer que hay que quitar al cambiarla. */
+    private var paragraphPreviewed = false
+
+    /** Vista previa en vivo (RF-008): deshace la anterior y aplica [f]; null = como estaba. */
+    fun previewParagraphFormat(f: DocxEditor.ParagraphFormat?) {
+        val e = editor ?: return
+        if (e.readOnly) return
+        if (paragraphPreviewed) {
+            e.undo()
+            paragraphPreviewed = false
+        }
+        if (f != null) {
+            val depth = e.undoDepth
+            e.applyParagraphFormat(f)
+            paragraphPreviewed = e.undoDepth > depth
+        }
+        keepView = true
+        changed()
+    }
+
+    /** Aceptar: lo que se ve en la vista previa se queda (un paso de deshacer). */
+    fun acceptParagraphFormat() {
+        paragraphPreviewed = false
+        paragraphDialog = null
+        focusRequests++
+    }
+
+    /** Cancelar o Esc: se quita la vista previa y el párrafo queda como estaba. */
+    fun cancelParagraphFormat() {
+        previewParagraphFormat(null)
+        paragraphDialog = null
         focusRequests++
     }
 
@@ -409,11 +441,20 @@ class AppState(
 
     /** Con la brocha armada, al soltar el ratón (o tocar) se pega el formato, como en Word. */
     private fun applyBrush() {
+        if (styleBrushArmed) {
+            styleBrushArmed = false
+            show(null)
+            editing { pasteStyle() }
+            return
+        }
         if (!brushArmed) return
         brushArmed = false
         show(null)
         editing { pasteFormat() }
     }
+
+    /** Brocha de Copiar estilo (RF-055) armada: la próxima selección recibe el estilo copiado. */
+    var styleBrushArmed by mutableStateOf(false)
 
     // ---------------------------------------------------------- Símbolos y navegación (RF-042, RF-017)
 
@@ -445,6 +486,9 @@ class AppState(
      * borde izquierdo de la vista; se dibuja de arriba abajo sobre el documento, como en Word.
      */
     var rulerGuide by mutableStateOf<Float?>(null)
+
+    /** Medida que se enseña junto a la guía de la regla (p. ej. "Sangría izquierda: 2,25 cm"). */
+    var rulerGuideLabel by mutableStateOf<String?>(null)
 
     /** Sangrías arrastradas en la regla (RF-054), en puntos; un solo paso de deshacer. */
     fun applyIndents(left: Float?, firstLine: Float?, right: Float?) {
@@ -577,8 +621,20 @@ class AppState(
             if (brushArmed) {
                 brushArmed = false
             } else if (editor?.copyFormat() == true) {
+                styleBrushArmed = false
                 brushArmed = true
                 show("Copiar formato: selecciona el texto que debe tomar el formato (Esc para cancelar).")
+            }
+        }
+        // Copiar estilo (RF-055): como la brocha, pero con los estilos con nombre.
+        m["copiarEstilo"] = CommandHandler(enabled = { canEdit() }, checked = { styleBrushArmed }) {
+            if (styleBrushArmed) {
+                styleBrushArmed = false
+                show(null)
+            } else if (editor?.copyStyle() == true) {
+                brushArmed = false
+                styleBrushArmed = true
+                show("Copiar estilo (${editor?.copiedStyleName ?: "Normal"}): selecciona dónde aplicarlo (Esc para cancelar).")
             }
         }
         m["pegarFormato"] = CommandHandler(enabled = { canEdit() && version.let { editor?.hasCopiedFormat == true } }) {
@@ -770,8 +826,12 @@ class AppState(
         }
         if (!h.enabled()) return
         h.run()
-        focusRequests++
+        // Un comando que abre su propio campo de texto (Buscar) se queda con el foco.
+        if (ownFocus) ownFocus = false else focusRequests++
     }
+
+    /** El último comando ha llevado el foco a un campo suyo: no se devuelve al documento. */
+    private var ownFocus = false
 
     fun copy() {
         val text = editor?.selectedText().orEmpty()
@@ -842,6 +902,11 @@ class AppState(
         val focus = e.selection.focus
         when (event.key) {
             Key.DirectionLeft -> {
+                // Al principio de una tabla sin nada encima no hay adónde ir: Intro abre un párrafo (RF-011).
+                if (!shift && !ctrl && e.selection.isCollapsed && e.tableToOpenAbove() != null) {
+                    show("Pulsa Intro para añadir un párrafo encima de la tabla.")
+                    return true
+                }
                 // Sin Mayús, con selección, la flecha va a su principio (como Word).
                 if (!shift && !e.selection.isCollapsed && !ctrl) move(e.selection.start) else move(if (ctrl) e.wordLeft(focus) else e.step(focus, false))
                 return true
@@ -894,8 +959,9 @@ class AppState(
             }
             Key.Escape -> {
                 composer.reset()
-                if (brushArmed) {
+                if (brushArmed || styleBrushArmed) {
                     brushArmed = false
+                    styleBrushArmed = false
                     show(null)
                     return true
                 }

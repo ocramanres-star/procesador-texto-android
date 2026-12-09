@@ -47,6 +47,7 @@ object CommandCatalog {
         CommandInfo("copiar", "Copiar", null, "RF-005"),
         CommandInfo("copiarFormato", "Copiar formato", null, "RF-039"),
         CommandInfo("pegarFormato", "Pegar formato", null, "RF-039"),
+        CommandInfo("copiarEstilo", "Copiar estilo", null, "RF-055"),
         // Fuente
         CommandInfo("fuente", "Fuente", null, "RF-007"),
         CommandInfo("tamanoFuente", "Tamaño", null, "RF-007"),

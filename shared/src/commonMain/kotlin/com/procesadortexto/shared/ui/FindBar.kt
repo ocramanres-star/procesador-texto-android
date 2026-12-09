@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +38,12 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun FindBar(state: AppState) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(state.findFocusRequests) { runCatching { focus.requestFocus() } }
+    // Ctrl+F y Ctrl+H dejan el cursor en el campo Buscar para escribir sin tocarlo (RF-013).
+    // Se espera un fotograma: la primera vez el campo aún no está colocado.
+    LaunchedEffect(state.findFocusRequests) {
+        withFrameNanos { }
+        runCatching { focus.requestFocus() }
+    }
     @Suppress("UNUSED_VARIABLE") val v = state.version
     val keys = Modifier.onPreviewKeyEvent { ev ->
         if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

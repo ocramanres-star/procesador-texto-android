@@ -55,6 +55,19 @@ internal fun rulerIndents(marker: RulerMarker, x: Float, left: Float, firstLine:
         RulerMarker.RIGHT -> Triple(null, null, textWidth - x)
     }
 
+/** Texto de la medida mientras se arrastra un marcador: qué sangría queda y cuánto, en cm. */
+internal fun rulerLabel(marker: RulerMarker, indents: Triple<Float?, Float?, Float?>): String {
+    fun cm(pt: Float) = formatNumber(pt / CM, false) + " cm"
+    val (l, f, r) = indents
+    return when (marker) {
+        RulerMarker.FIRST_LINE -> if ((f ?: 0f) < 0f) "Francesa: ${cm(-f!!)}" else "Primera línea: ${cm(f ?: 0f)}"
+        RulerMarker.HANGING -> "Sangría izquierda: ${cm(l ?: 0f)} · " +
+            if ((f ?: 0f) < 0f) "francesa ${cm(-f!!)}" else "primera línea ${cm(f ?: 0f)}"
+        RulerMarker.LEFT -> "Sangría izquierda: ${cm(l ?: 0f)}"
+        RulerMarker.RIGHT -> "Sangría derecha: ${cm(r ?: 0f)}"
+    }
+}
+
 /** Ajusta [x] (puntos) a la rejilla de 0,25 cm de la regla. */
 internal fun snapRuler(x: Float): Float = (x / SNAP).roundToInt() * SNAP
 
@@ -121,6 +134,7 @@ fun RulerBar(state: AppState, hScroll: ScrollState, viewportWidthDp: Float, dark
                             val value = valueAt(xPx)
                             drag = marker to value
                             state.rulerGuide = px(value)
+                            state.rulerGuideLabel = rulerLabel(marker, rulerIndents(marker, value, l, f, en - o))
                         }
                         move(down.position.x)
                         while (true) {
@@ -133,6 +147,7 @@ fun RulerBar(state: AppState, hScroll: ScrollState, viewportWidthDp: Float, dark
                         val result = drag
                         drag = null
                         state.rulerGuide = null
+                        state.rulerGuideLabel = null
                         if (result != null) {
                             val (nl, nf, nr) = rulerIndents(result.first, result.second, l, f, en - o)
                             state.applyIndents(nl, nf, nr)

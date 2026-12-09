@@ -1,6 +1,7 @@
 package com.procesadortexto.shared.editing
 
 import com.procesadortexto.shared.layout.CaretLine
+import com.procesadortexto.shared.layout.CellBox
 import com.procesadortexto.shared.layout.PageLayout
 import kotlin.math.abs
 
@@ -62,7 +63,15 @@ class CaretMap(val pages: List<PageLayout>) {
     fun hit(page: Int, x: Float, y: Float): DocPos? {
         var best: CaretLine? = null
         var bestScore = Float.MAX_VALUE
-        for (l in pages.getOrNull(page)?.lines ?: return null) {
+        val layout = pages.getOrNull(page) ?: return null
+        // Dentro de una celda solo cuentan sus líneas: un clic en la parte derecha de una celda
+        // con poco texto no salta a la celda siguiente (RF-011).
+        val cell = layout.items.filterIsInstance<CellBox>()
+            .filter { x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height }
+            .minByOrNull { it.width * it.height }
+        val candidates = if (cell == null) layout.lines
+        else layout.lines.filter { it.paragraph in cell.firstParagraph..cell.lastParagraph }.ifEmpty { layout.lines }
+        for (l in candidates) {
             val dy = when {
                 y < l.top -> l.top - y
                 y >= l.top + l.height -> y - (l.top + l.height) + 0.01f
