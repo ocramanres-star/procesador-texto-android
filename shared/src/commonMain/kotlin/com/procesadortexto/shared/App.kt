@@ -48,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -74,6 +75,7 @@ import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
 import com.procesadortexto.shared.ui.MovableDialog
 import com.procesadortexto.shared.ui.SymbolDialog
+import com.procesadortexto.shared.ui.HyperlinkDialog
 import com.procesadortexto.shared.ui.RULER_HEIGHT_DP
 import com.procesadortexto.shared.ui.RulerBar
 import com.procesadortexto.shared.ui.DocumentView
@@ -81,6 +83,7 @@ import com.procesadortexto.shared.ui.MAX_ZOOM
 import com.procesadortexto.shared.ui.MIN_ZOOM
 import com.procesadortexto.shared.ui.InsertTableDialog
 import com.procesadortexto.shared.ui.NumberDialog
+import com.procesadortexto.shared.ui.HyperlinkDialog
 import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
 import com.procesadortexto.shared.ui.PT_TO_DP
@@ -164,6 +167,14 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 }
             }
             state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
+            state.hyperlinkPrompt?.let {
+                HyperlinkDialog(it, onAccept = state::acceptHyperlink, onRemove = state::removeHyperlink) {
+                    state.hyperlinkPrompt = null
+                    state.focusRequests++
+                }
+            }
+            val uriHandler = LocalUriHandler.current
+            state.uriOpener = { uri -> if (runCatching { uriHandler.openUri(uri) }.isFailure) state.show("No se puede abrir $uri.") }
             // Atrás del sistema (y Esc sin otro uso): nunca sale de la app sin preguntar.
             val exitApp = rememberExitApp()
             if (exitApp != null) PlatformBackHandler { state.onBack() }
@@ -389,7 +400,11 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
             state.contextMenuAt?.let { (x, y) ->
                 Box(Modifier.offset(x.dp, (y + rulerShift).dp).size(1.dp)) {
                     DropdownMenu(expanded = true, onDismissRequest = { state.contextMenuAt = null }) {
-                        for ((id, label) in listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar")) {
+                        val onLink = state.handlers["abrirVinculo"]?.enabled?.invoke() == true
+                        val items = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar") +
+                            if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo")
+                            else listOf("hipervinculo" to "Vínculo…")
+                        for ((id, label) in items) {
                             val shortcut = state.config.shortcuts.label(id)
                             DropdownMenuItem(
                                 text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 1, softWrap = false) },

@@ -90,6 +90,8 @@ object CommandCatalog {
         CommandInfo("saltoSeccionPagina", "Salto de sección (página siguiente)", null, "RF-030"),
         CommandInfo("saltoSeccionContinuo", "Salto de sección (continuo)", null, "RF-030"),
         CommandInfo("hipervinculo", "Hipervínculo", "🔗", "RF-037"),
+        CommandInfo("abrirVinculo", "Abrir hipervínculo", null, "RF-037"),
+        CommandInfo("quitarVinculo", "Quitar hipervínculo", null, "RF-037"),
         CommandInfo("encabezado", "Encabezado", null, "RF-033"),
         CommandInfo("piePagina", "Pie de página", null, "RF-033"),
         CommandInfo("numeroPagina", "Número de página", "#", "RF-033"),
