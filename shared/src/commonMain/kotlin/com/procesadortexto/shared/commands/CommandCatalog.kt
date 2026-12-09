@@ -131,6 +131,7 @@ object CommandCatalog {
         CommandInfo("alineacionCelda", "Alineación", null, "RF-011"),
         CommandInfo("sombreadoCelda", "Sombreado", null, "RF-011"),
         CommandInfo("regla", "Regla", null, "RF-054"),
+        CommandInfo("pantallaCompleta", "Pantalla completa", null, "RF-060"),
         CommandInfo("estiloBorde", "Estilo de borde", null, "RF-011"),
         CommandInfo("grosorBorde", "Grosor de pluma", null, "RF-011"),
         CommandInfo("colorBorde", "Color de pluma", null, "RF-011"),
