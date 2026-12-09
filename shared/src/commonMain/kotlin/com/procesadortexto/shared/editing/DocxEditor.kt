@@ -583,6 +583,16 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (format.isEmpty() && '\t' !in text) {
             // Lo normal al escribir: el texto entra en el w:t del carácter anterior (toma su formato, como Word).
             val prev = src.pieces.lastOrNull { it.start < pos.offset && it.end >= pos.offset }
+            val linkBefore = prev?.takeIf { it.end == pos.offset }?.let { enclosingHyperlink(it.node, p) }
+            if (linkBefore != null && src.pieces.none { it.start >= pos.offset && enclosingHyperlink(it.node, p) === linkBefore }) {
+                // Lo que se escribe justo detrás de un vínculo no forma parte de él, como en Word.
+                return insertBesideHyperlink(pos, linkBefore, OoxmlEdit.runOf(prev.node), text, after = true)
+            }
+            if (prev == null) {
+                val next = src.pieces.firstOrNull { it.start == pos.offset }
+                val linkAfter = next?.let { enclosingHyperlink(it.node, p) }
+                if (linkAfter != null) return insertBesideHyperlink(pos, linkAfter, OoxmlEdit.runOf(next.node), text, after = false)
+            }
             if (prev != null && prev.kind == PieceKind.TEXT) {
                 val t = OoxmlEdit.textOf(prev.node)
                 val k = pos.offset - prev.start
@@ -611,6 +621,19 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         if (sb.isNotEmpty()) nodes += OoxmlEdit.newText(w, sb.toString())
         return insertNodesRaw(pos, nodes, text.length, format, src)
+    }
+
+    /** Run nuevo con [text] al lado de un vínculo, con el formato de [ref] sin el estilo del vínculo. */
+    private fun insertBesideHyperlink(pos: RawPos, link: XmlElement, ref: XmlElement?, text: String, after: Boolean): RawPos {
+        val w = ns(pos.p)
+        val run = OoxmlEdit.newRun(w, ref?.let { child(it, "rPr") })
+        child(run, "rPr")?.let { rPr ->
+            child(rPr, "rStyle")?.takeIf { attr(it, "val") == definitions().hyperlinkStyleId() }?.let { rPr.removeChild(it) }
+            if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+        }
+        run.addChild(OoxmlEdit.newText(w, text))
+        if (after) OoxmlEdit.insertAfter(link, run) else OoxmlEdit.insertBefore(link, run)
+        return RawPos(pos.p, pos.offset + text.length, pos.index)
     }
 
     /**
@@ -2744,6 +2767,188 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
+    // ------------------------------------------------------------ Hipervínculos (RF-037, DOCX-008)
+
+    /** Vínculo del documento: texto, dirección (web, correo) o marcador ("#nombre"), y su tramo. */
+    data class HyperlinkInfo(val text: String, val address: String, val range: Selection)
+
+    private val mainPartName: String get() = document.mainPart.name
+
+    /** w:hyperlink que contiene [node] dentro del párrafo [p], o null. */
+    private fun enclosingHyperlink(node: XmlElement, p: XmlElement): XmlElement? {
+        var n: XmlElement? = node
+        while (n != null && n !== p) {
+            if (n.localName == "hyperlink") return n
+            n = n.parent
+        }
+        return null
+    }
+
+    private fun hyperlinkElementAt(pos: DocPos): XmlElement? {
+        if (pos.paragraph !in paragraphs.indices) return null
+        val p = element(pos.paragraph)
+        val pieces = view.scan(p).pieces
+        val piece = pieces.firstOrNull { it.start <= pos.offset && pos.offset < it.end }?.takeIf { enclosingHyperlink(it.node, p) != null }
+            ?: pieces.lastOrNull { it.end == pos.offset && it.length > 0 }
+            ?: return null
+        return enclosingHyperlink(piece.node, p)
+    }
+
+    private fun addressOf(h: XmlElement): String {
+        val id = h.attributes.firstOrNull { it.localName == "id" && it.prefix.isNotEmpty() && it.prefix != h.prefix }?.value
+        val anchor = attr(h, "anchor")
+        val target = id?.let { rid -> document.pkg.relationships(mainPartName).firstOrNull { it.id == rid }?.target } ?: ""
+        return when {
+            anchor != null && target.isEmpty() -> "#$anchor"
+            anchor != null -> "$target#$anchor"
+            else -> target
+        }
+    }
+
+    /** Vínculo en [pos] (dentro o justo al final), o null. */
+    fun hyperlinkAt(pos: DocPos = selection.focus): HyperlinkInfo? {
+        val h = hyperlinkElementAt(pos) ?: return null
+        val p = element(pos.paragraph)
+        val src = view.scan(p)
+        val inside = src.pieces.filter { enclosingHyperlink(it.node, p) === h }
+        if (inside.isEmpty()) return null
+        val a = inside.minOf { it.start }
+        val b = inside.maxOf { it.end }
+        return HyperlinkInfo(src.text.substring(a, b), addressOf(h), Selection(DocPos(pos.paragraph, a), DocPos(pos.paragraph, b)))
+    }
+
+    /** Prefijo del espacio de nombres de las relaciones en el documento (lo declara si falta). */
+    private fun relPrefix(): String {
+        val r = root ?: return "r"
+        r.attributes.firstOrNull { it.name.startsWith("xmlns:") && it.value == REL_NS }?.let { return it.name.removePrefix("xmlns:") }
+        r.setAttribute("xmlns:r", REL_NS)
+        return "r"
+    }
+
+    private fun setHyperlinkTarget(h: XmlElement, address: String) {
+        val w = ns(h)
+        h.attributes.filter { it.localName == "id" && it.prefix.isNotEmpty() && it.prefix != h.prefix }.forEach { h.removeAttribute(it.name) }
+        h.attributes.filter { it.localName == "anchor" || it.localName == "history" }.forEach { h.removeAttribute(it.name) }
+        if (address.startsWith("#")) {
+            h.setAttribute("${w}anchor", address.substring(1))
+        } else {
+            val rid = document.pkg.addExternalRelationship(mainPartName, HYPERLINK_REL, address)
+            extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(mainPartName).removePrefix("/")
+            h.setAttribute("${relPrefix()}:id", rid)
+        }
+        h.setAttribute("${w}history", "1")
+    }
+
+    private fun setRunStyle(run: XmlElement, styleId: String?) {
+        if (styleId == null) return
+        val w = ns(run)
+        OoxmlEdit.setOrdered(OoxmlEdit.ensureRPr(run), OoxmlEdit.element("${w}rStyle", "${w}val" to styleId), OoxmlEdit.RPR_ORDER)
+    }
+
+    /**
+     * Insertar o modificar un vínculo (Ctrl+K, RF-037), como Word: con el cursor en un vínculo,
+     * cambia su dirección y su texto; si no, convierte la selección (o el texto nuevo) en un
+     * w:hyperlink con su relación externa (o w:anchor para un marcador) y el estilo Hipervínculo.
+     */
+    fun setHyperlink(display: String, address: String): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val addr = normalizeAddress(address)
+        if (addr.isEmpty()) return false
+        val s = selection
+        val existing = hyperlinkAt(s.start)?.takeIf {
+            s.isCollapsed || (s.start.paragraph == s.end.paragraph && it.range.start <= s.start && s.end <= it.range.end)
+        }
+        val styleId = withDefinitions { it.ensureHyperlinkStyle() }
+        if (existing != null) {
+            val i = existing.range.start.paragraph
+            val h = hyperlinkElementAt(existing.range.start) ?: return false
+            val text = display.ifEmpty { existing.text }
+            return edit(listOf(element(i))) {
+                setHyperlinkTarget(h, addr)
+                if (text != existing.text) {
+                    val w = ns(h)
+                    val first = h.descendantsAndSelf().firstOrNull { it.localName == "r" }
+                    val run = OoxmlEdit.newRun(w, first?.let { child(it, "rPr") })
+                    run.addChild(OoxmlEdit.newText(w, text))
+                    for (n in h.childElements) if (n.localName != "bookmarkStart" && n.localName != "bookmarkEnd") h.removeChild(n)
+                    h.addChild(run)
+                    setRunStyle(run, styleId)
+                }
+                Selection(DocPos(i, existing.range.start.offset + text.length))
+            }
+        }
+        if (s.start.paragraph != s.end.paragraph || cellSelection(s) != null) {
+            notice = "Para crear un vínculo, selecciona texto de un solo párrafo."
+            return false
+        }
+        val i = s.start.paragraph
+        val selected = source(i).text.substring(s.start.offset, s.end.offset)
+        val text = display.ifEmpty { selected.ifEmpty { address.trim() } }
+        return edit(listOf(element(i))) {
+            val p = element(i)
+            val w = ns(p)
+            val h = XmlElement("${w}hyperlink")
+            setHyperlinkTarget(h, addr)
+            if (!s.isCollapsed && text == selected) {
+                // Se envuelven los runs seleccionados: conservan su formato, como en Word.
+                val runs = isolateRuns(p, s.start.offset, s.end.offset)
+                val parent = runs.firstOrNull()?.parent
+                if (parent != null && runs.all { it.parent === parent } && enclosingHyperlink(runs.first(), p) == null) {
+                    val idx = runs.map { parent.indexOf(it) }
+                    val slice = parent.children.subList(idx.min(), idx.max() + 1).toList()
+                    parent.addChild(h, idx.min())
+                    for (n in slice) h.addChild(n)
+                    for (r in runs) setRunStyle(r, styleId)
+                    return@edit Selection(s.end)
+                }
+            }
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            val t = OoxmlEdit.newText(w, text)
+            insertNodesRaw(pos, listOf(t), text.length, emptyList())
+            val run = t.parent ?: return@edit null
+            enclosingHyperlink(run, p)?.let { outer ->
+                // Dentro de otro vínculo no puede ir uno nuevo: se pone detrás.
+                OoxmlEdit.insertAfter(outer, run)
+            }
+            OoxmlEdit.insertBefore(run, h)
+            h.addChild(run)
+            setRunStyle(run, styleId)
+            Selection(DocPos(i, s.start.offset + text.length))
+        }
+    }
+
+    /** Quitar vínculo: el texto se queda, sin el w:hyperlink ni el estilo Hipervínculo. */
+    fun removeHyperlink(): Boolean {
+        if (readOnly) return false
+        val info = hyperlinkAt(selection.start) ?: return false
+        val i = info.range.start.paragraph
+        val h = hyperlinkElementAt(info.range.start) ?: return false
+        val styleId = definitions().hyperlinkStyleId()
+        val s = selection
+        return edit(listOf(element(i))) {
+            val parent = h.parent ?: return@edit null
+            var idx = parent.indexOf(h)
+            val moved = h.children.toList()
+            for (n in moved) parent.addChild(n, idx++)
+            parent.removeChild(h)
+            for (n in moved) if (n is XmlElement) for (r in n.descendantsAndSelf().filter { it.localName == "r" }) {
+                val rPr = child(r, "rPr") ?: continue
+                child(rPr, "rStyle")?.takeIf { attr(it, "val") == styleId }?.let { rPr.removeChild(it) }
+                if (rPr.childElements.isEmpty()) r.removeChild(rPr)
+            }
+            s
+        }
+    }
+
+    /** Posición del marcador [name] (w:bookmarkStart), para seguir vínculos internos (DOCX-008). */
+    fun bookmarkPosition(name: String): DocPos? {
+        for (i in paragraphs.indices) {
+            val p = element(i)
+            if (p.descendantsAndSelf().any { it.localName == "bookmarkStart" && attr(it, "name") == name }) return DocPos(i, 0)
+        }
+        return null
+    }
+
     // ------------------------------------------------------------ Movimiento por texto
 
     private fun isSurrogatePairAt(text: String, i: Int) = i > 0 && i < text.length && text[i].isLowSurrogate() && text[i - 1].isHighSurrogate()
@@ -2883,5 +3088,20 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     companion object {
         /** Pasos de deshacer que se guardan (RF-006 pide al menos 100). */
         const val MAX_UNDO = 300
+
+        const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        const val HYPERLINK_REL = "$REL_NS/hyperlink"
+
+        /**
+         * Dirección como la completa Word: "www.x.com" → "http://www.x.com", "a@b.es" →
+         * "mailto:a@b.es"; "#nombre" es un marcador del documento.
+         */
+        fun normalizeAddress(address: String): String {
+            val a = address.trim()
+            if (a.isEmpty() || a.startsWith("#")) return a
+            if (Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(a)) return a
+            if ('@' in a && '/' !in a && ' ' !in a) return "mailto:$a"
+            return "http://$a"
+        }
     }
 }

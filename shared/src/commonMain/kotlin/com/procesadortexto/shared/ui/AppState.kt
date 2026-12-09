@@ -523,6 +523,67 @@ class AppState(
     /** Cuadro de números abierto (dividir celdas, ancho, alto, sangría), o null. */
     var numberPrompt by mutableStateOf<NumberPrompt?>(null)
 
+    // ---------------------------------------------------------- Hipervínculos (RF-037, DOCX-008)
+
+    /** Cuadro Insertar/Modificar hipervínculo abierto, o null. */
+    var hyperlinkPrompt by mutableStateOf<HyperlinkPrompt?>(null)
+
+    /** Abre una dirección web o de correo en el navegador del sistema (lo pone App). */
+    var uriOpener: ((String) -> Unit)? = null
+
+    /** Vínculo en el cursor (o que contiene toda la selección), o null. */
+    private fun hyperlinkAtSelection(): DocxEditor.HyperlinkInfo? {
+        val e = editor ?: return null
+        val s = e.selection
+        return e.hyperlinkAt(s.start)?.takeIf { s.isCollapsed || (it.range.start <= s.start && s.end <= it.range.end) }
+    }
+
+    fun openHyperlinkDialog() {
+        val e = editor ?: return
+        val link = hyperlinkAtSelection()
+        val s = e.selection
+        hyperlinkPrompt = when {
+            link != null -> HyperlinkPrompt(link.text, link.address, editing = true)
+            s.start.paragraph == s.end.paragraph -> HyperlinkPrompt(e.selectedText(), "", editing = false)
+            else -> HyperlinkPrompt("", "", editing = false)
+        }
+        ownFocus = true
+    }
+
+    fun acceptHyperlink(text: String, address: String) {
+        editing { setHyperlink(text, address) }
+        focusRequests++
+    }
+
+    fun removeHyperlink() {
+        editing { removeHyperlink() }
+        focusRequests++
+    }
+
+    /** Sigue un vínculo (Ctrl+clic, como Word): un marcador lleva a su sitio; lo demás se abre fuera. */
+    fun followHyperlink(link: DocxEditor.HyperlinkInfo) {
+        val e = editor ?: return
+        if (link.address.startsWith("#")) {
+            val pos = e.bookmarkPosition(link.address.substring(1))
+            if (pos == null) {
+                show("No se encuentra el marcador ${link.address.substring(1)}.")
+                return
+            }
+            e.select(Selection(pos))
+            desiredX = null
+            changed()
+            return
+        }
+        val opener = uriOpener
+        if (opener == null) show("No se puede abrir ${link.address}.") else opener(link.address)
+    }
+
+    private fun hyperlinkCommands(m: MutableMap<String, CommandHandler>) {
+        m["hipervinculo"] = CommandHandler(enabled = { canEdit() }) { openHyperlinkDialog() }
+        m["abrirVinculo"] = CommandHandler(enabled = { hyperlinkAtSelection() != null }) { hyperlinkAtSelection()?.let { followHyperlink(it) } }
+        m["quitarVinculo"] = CommandHandler(enabled = { canEdit() && hyperlinkAtSelection() != null }) { editing { removeHyperlink() } }
+    }
+
     /** Disposición > Saltos y Página (RF-029, RF-030, DOCX-007), como en Word. */
     private fun pageCommands(m: MutableMap<String, CommandHandler>) {
         val cm = 72f / 2.54f
@@ -822,6 +883,7 @@ class AppState(
         m["mostrarTodo"] = CommandHandler(checked = { showMarks }) { showMarks = !showMarks }
         m["saltoPagina"] = CommandHandler(enabled = ::canEdit) { editing { insertPageBreak() } }
         pageCommands(m)
+        hyperlinkCommands(m)
         m["zoom100"] = CommandHandler { zoom = 1f }
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
@@ -1273,6 +1335,12 @@ class AppState(
             }
             PagePointer.Kind.PRESS -> {
                 contextMenuAt = null
+                // Ctrl+clic en un vínculo lo sigue, como en Word (RF-037).
+                if (p.ctrl && !p.shift && p.clicks == 1) e.hyperlinkAt(pos)?.let { link ->
+                    dragAnchor = null
+                    followHyperlink(link)
+                    return
+                }
                 dragMode = p.clicks
                 val sel = when {
                     p.shift -> Selection(e.selection.anchor, pos)

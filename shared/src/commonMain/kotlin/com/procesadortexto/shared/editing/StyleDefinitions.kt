@@ -141,6 +141,41 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         return id
     }
 
+    /**
+     * Estilo de carácter "Hipervínculo" (Hyperlink), el que pone Word a los vínculos (RF-037):
+     * azul del tema y subrayado. Devuelve su styleId.
+     */
+    fun ensureHyperlinkStyle(): String? {
+        hyperlinkStyleId()?.let { return it }
+        val r = stylesRoot(create = true) ?: return null
+        val w = prefix(r)
+        val used = r.childElements.mapNotNull { attr(it, "styleId") }.toSet()
+        var id = "Hipervnculo"
+        var k = 1
+        while (id in used) id = "Hipervnculo${k++}"
+        val st = XmlElement("${w}style")
+        st.setAttribute("${w}type", "character")
+        st.setAttribute("${w}styleId", id)
+        st.addChild(el("${w}name", "${w}val" to "Hyperlink"))
+        find(r, "character", "Default Paragraph Font")?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) }
+        st.addChild(el("${w}uiPriority", "${w}val" to "99"))
+        st.addChild(XmlElement("${w}unhideWhenUsed"))
+        st.addChild(XmlElement("${w}rPr").apply {
+            addChild(el("${w}color", "${w}val" to "0563C1", "${w}themeColor" to "hyperlink"))
+            addChild(el("${w}u", "${w}val" to "single"))
+        })
+        r.addChild(st)
+        return id
+    }
+
+    private fun find(r: XmlElement?, type: String, name: String) = r?.childElements?.firstOrNull { s ->
+        s.localName == "style" && attr(s, "type") == type &&
+            s.childElements.firstOrNull { it.localName == "name" }?.let { attr(it, "val") }.equals(name, ignoreCase = true)
+    }?.let { attr(it, "styleId") }
+
+    /** styleId del estilo de carácter Hyperlink, o null si el documento no lo tiene. */
+    fun hyperlinkStyleId(): String? = find(stylesRoot(create = false), "character", "Hyperlink")
+
     // ------------------------------------------------------------ numbering.xml
 
     private fun numberingRoot(create: Boolean): XmlElement? {

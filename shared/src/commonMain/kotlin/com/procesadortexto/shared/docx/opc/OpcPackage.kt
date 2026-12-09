@@ -98,6 +98,37 @@ class OpcPackage private constructor(private val archive: ZipArchive) {
     }
 
     /**
+     * Relación externa de [sourcePartName] (p. ej. un hipervínculo, RF-037), con TargetMode="External"
+     * como la escribe Word. Si ya hay una del mismo tipo y destino, se reutiliza. Devuelve su Id.
+     */
+    fun addExternalRelationship(sourcePartName: String, relationshipType: String, target: String): String {
+        relationships(sourcePartName).firstOrNull { it.isExternal && it.type == relationshipType && it.target == target }?.let { return it.id }
+        val relsName = relationshipsPartName(sourcePartName)
+        if (part(relsName) == null) {
+            partList += OpcPart(
+                this,
+                ZipEntry.create(
+                    relsName.removePrefix("/"),
+                    ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n" +
+                        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>").encodeToByteArray(),
+                ),
+            )
+        }
+        val rels = part(relsName)?.xml?.root ?: error("No se puede leer $relsName")
+        val used = rels.childElements.mapNotNull { it.attribute("Id") }.toSet()
+        var k = 1
+        while ("rId$k" in used) k++
+        val rel = com.procesadortexto.shared.docx.xml.XmlElement(if (rels.prefix.isEmpty()) "Relationship" else "${rels.prefix}:Relationship")
+        rel.setAttribute("Id", "rId$k")
+        rel.setAttribute("Type", relationshipType)
+        rel.setAttribute("Target", target)
+        rel.setAttribute("TargetMode", "External")
+        rels.addChild(rel)
+        relationshipCache.clear()
+        return "rId$k"
+    }
+
+    /**
      * Escribe el paquete. Las partes sin cambios se copian tal cual (incluidos sus
      * bytes comprimidos); las que tengan XML interpretado se vuelven a escribir desde
      * su árbol, y solo se recomprimen si el resultado es distinto del original.
