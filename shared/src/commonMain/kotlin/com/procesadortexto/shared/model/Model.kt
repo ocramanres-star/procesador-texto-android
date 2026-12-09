@@ -173,6 +173,8 @@ data class ParagraphProps(
     val listLevel: Int = 0,
     /** La lista es de viñetas (w:numFmt="bullet"). */
     val listBullet: Boolean = false,
+    /** Nivel de esquema (w:outlineLvl): 0 = Título 1 … 8; 9 o null = texto independiente (RF-017). */
+    val outlineLevel: Int? = null,
 )
 
 /** Borde de párrafo y su separación del texto ([space], en puntos). */

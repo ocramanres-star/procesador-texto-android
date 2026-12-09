@@ -2416,6 +2416,41 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
+    // ------------------------------------------------------------ Panel de navegación (RF-017)
+
+    /** Título del panel de navegación: párrafo, nivel (1 = Título 1) y texto. */
+    data class Heading(val paragraph: Int, val level: Int, val text: String)
+
+    /**
+     * Títulos del documento, como el panel de navegación de Word: los párrafos con nivel de
+     * esquema 1-9 (w:outlineLvl directo o del estilo; los estilos "heading N" de Word lo llevan).
+     * Los títulos vacíos no aparecen.
+     */
+    fun headings(): List<Heading> {
+        val defs = definitions()
+        val out = ArrayList<Heading>()
+        for ((i, para) in paragraphs.withIndex()) {
+            val outline = para.props.outlineLevel
+            val level = (if (outline != null) outline.takeIf { it in 0..8 }?.plus(1) else defs.wordNameOf(para.props.styleId)?.lowercase()?.let { n ->
+                    if (n.startsWith("heading ")) n.removePrefix("heading ").toIntOrNull()?.takeIf { it in 1..9 } else null
+                })
+                ?: continue
+            val text = (para.source ?: continue).text
+                .replace('\t', ' ').replace('\n', ' ').replace("\uFFFC", "").trim()
+            if (text.isNotEmpty()) out += Heading(i, level, text)
+        }
+        return out
+    }
+
+    /** Título en el que está el cursor (el último que empieza antes o en su párrafo), o null. */
+    fun currentHeading(list: List<Heading> = headings()): Heading? =
+        list.lastOrNull { it.paragraph <= selection.focus.paragraph }
+
+    // ------------------------------------------------------------ Insertar símbolo (RF-042)
+
+    /** Inserta un símbolo como texto normal con el formato del cursor, como Word con "(texto normal)". */
+    fun insertSymbol(symbol: String): Boolean = symbol.isNotEmpty() && type(symbol)
+
     // ------------------------------------------------------------ Movimiento por texto
 
     private fun isSurrogatePairAt(text: String, i: Int) = i > 0 && i < text.length && text[i].isLowSurrogate() && text[i - 1].isHighSurrogate()

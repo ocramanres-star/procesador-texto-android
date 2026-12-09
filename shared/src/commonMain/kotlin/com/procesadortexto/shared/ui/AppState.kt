@@ -415,6 +415,31 @@ class AppState(
         editing { pasteFormat() }
     }
 
+    // ---------------------------------------------------------- Símbolos y navegación (RF-042, RF-017)
+
+    /** Cuadro Insertar símbolo abierto. */
+    var symbolDialogOpen by mutableStateOf(false)
+
+    /** Inserta [symbol] en el cursor y lo pone el primero de los usados recientemente (interfaz.json). */
+    fun insertSymbol(symbol: String) {
+        if (!editing { insertSymbol(symbol) }) return
+        val recent = (listOf(symbol) + ui.recentSymbols.filter { it != symbol }).take(UiConfig.MAX_RECENT_SYMBOLS)
+        if (recent != ui.recentSymbols) saveUi(ui.copy(recentSymbols = recent))
+    }
+
+    /** Títulos del panel de navegación; se recalculan con cada cambio del documento. */
+    fun headings(): List<DocxEditor.Heading> = version.let { editor?.headings().orEmpty() }
+
+    /** Clic en un título del panel: el cursor va a su principio y el documento salta a él, como en Word. */
+    fun goToHeading(h: DocxEditor.Heading) {
+        val e = editor ?: return
+        if (h.paragraph >= e.paragraphs.size) return
+        e.select(Selection(DocPos(h.paragraph, 0)))
+        desiredX = null
+        changed()
+        focusRequests++
+    }
+
     /**
      * Línea guía mientras se arrastra un marcador de la regla (RF-054), en píxeles desde el
      * borde izquierdo de la vista; se dibuja de arriba abajo sobre el documento, como en Word.
@@ -665,6 +690,9 @@ class AppState(
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
         m["regla"] = CommandHandler(checked = { ui.ruler }) { saveUi(ui.copy(ruler = !ui.ruler)) }
+        // Panel de navegación (RF-017) e Insertar símbolo (RF-042).
+        m["panelNavegacion"] = CommandHandler(checked = { ui.navigationPane }) { saveUi(ui.copy(navigationPane = !ui.navigationPane)) }
+        m["simbolo"] = CommandHandler(enabled = { canEdit() }) { symbolDialogOpen = true }
         return m
     }
 

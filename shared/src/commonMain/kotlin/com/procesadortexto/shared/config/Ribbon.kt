@@ -99,6 +99,10 @@ data class UiConfig(
     val historyVersions: Int = 50,
     /** Regla sobre el documento (RF-054, Vista > Mostrar > Regla). */
     val ruler: Boolean = false,
+    /** Panel de navegación con los títulos a la izquierda (RF-017, Vista > Mostrar). */
+    val navigationPane: Boolean = false,
+    /** Símbolos usados recientemente en Insertar símbolo (RF-042), el más reciente primero. */
+    val recentSymbols: List<String> = emptyList(),
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -110,10 +114,15 @@ data class UiConfig(
             "modoTactil" to touchMode,
             "versionesHistorial" to historyVersions,
             "regla" to ruler,
+            "panelNavegacion" to navigationPane,
+            "simbolosRecientes" to recentSymbols,
         ),
     )
 
     companion object {
+        /** Word recuerda los 20 últimos símbolos. */
+        const val MAX_RECENT_SYMBOLS = 20
+
         fun parse(json: Any?): UiConfig {
             val o = json.asObject("El archivo")
             val d = UiConfig()
@@ -134,6 +143,10 @@ data class UiConfig(
                 touchMode = (o["modoTactil"] ?: false) as? Boolean ?: throw ConfigException("\"modoTactil\" debe ser true o false"),
                 historyVersions = num("versionesHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
                 ruler = (o["regla"] ?: false) as? Boolean ?: throw ConfigException("\"regla\" debe ser true o false"),
+                navigationPane = (o["panelNavegacion"] ?: false) as? Boolean
+                    ?: throw ConfigException("\"panelNavegacion\" debe ser true o false"),
+                recentSymbols = (o["simbolosRecientes"] ?: emptyList<Any?>()).asList("\"simbolosRecientes\"")
+                    .map { it.asText("Cada símbolo de \"simbolosRecientes\"") }.take(MAX_RECENT_SYMBOLS),
             )
         }
     }
