@@ -91,8 +91,16 @@ fun RulerBar(state: AppState, hScroll: ScrollState, viewportWidthDp: Float, dark
     // Zona del texto: la celda si el cursor está en una tabla, si no los márgenes de la página.
     val cell = page.items.filterIsInstance<CellBox>()
         .filter { focus.paragraph in it.firstParagraph..it.lastParagraph }.minByOrNull { it.width }
-    val origin = cell?.let { it.x + 5.4f } ?: page.contentLeft
-    val end = cell?.let { it.x + it.width - 5.4f } ?: page.contentRight
+    // En una sección con columnas, la regla mide la columna del cursor (RF-030).
+    val section = e.currentSection()
+    val column = if (cell == null && section.columns > 1) {
+        val x = map?.find(focus)?.line?.left ?: page.contentLeft
+        val step = section.columnWidth + section.columnSpace
+        val k = ((x - page.contentLeft + 1f) / step).toInt().coerceIn(0, section.columns - 1)
+        (page.contentLeft + k * step).let { it to it + section.columnWidth }
+    } else null
+    val origin = cell?.let { it.x + 5.4f } ?: column?.first ?: page.contentLeft
+    val end = cell?.let { it.x + it.width - 5.4f } ?: column?.second ?: page.contentRight
     val props = e.paragraphs.getOrNull(focus.paragraph)?.props
     val left = props?.indentLeft ?: 0f
     val first = props?.indentFirstLine ?: 0f

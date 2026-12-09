@@ -38,8 +38,13 @@ data class SectionSetup(
     /** Cómo empieza la sección: en página nueva, a continuación, en página par o impar. */
     val start: SectionStart = SectionStart.NEXT_PAGE,
     val columns: Int = 1,
+    /** Separación entre columnas (w:cols w:space), en puntos. */
+    val columnSpace: Float = 36f,
 ) {
     val contentWidth: Float get() = pageWidth - marginLeft - marginRight - gutter
+
+    /** Ancho de cada columna (todas iguales, como "Dos" y "Tres" de Word). */
+    val columnWidth: Float get() = if (columns <= 1) contentWidth else (contentWidth - (columns - 1) * columnSpace) / columns
 }
 
 enum class SectionStart { NEXT_PAGE, CONTINUOUS, EVEN_PAGE, ODD_PAGE, NEXT_COLUMN }

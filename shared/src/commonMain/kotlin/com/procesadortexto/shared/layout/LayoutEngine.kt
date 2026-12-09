@@ -44,7 +44,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
         var spaces = 0f
         for (t in tokens) {
             when (t.kind) {
-                TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK -> {
+                TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK, TokenKind.COLUMN_BREAK -> {
                     widest = maxOf(widest, line)
                     line = 0f
                     word = 0f
@@ -118,8 +118,16 @@ class LayoutEngine(private val fonts: FontCatalog) {
         private var pendingAfter = 0f
         private var previous: Paragraph? = null
 
-        private val left get() = setup.marginLeft + setup.gutter
-        private val bottom get() = setup.pageHeight - setup.marginBottom
+        // Columnas (RF-030): la que se está llenando, dónde empiezan en esta página y hasta dónde
+        // ha llegado la más larga. [limit] es el alto de columnas equilibradas (sección continua).
+        private var colIndex = 0
+        private var colTop = 0f
+        private var colMaxY = 0f
+        private var limit: Float? = null
+        private var overflowed = false
+
+        private val left get() = setup.marginLeft + setup.gutter + colIndex * (setup.columnWidth + setup.columnSpace)
+        private val bottom get() = limit ?: (setup.pageHeight - setup.marginBottom)
         private val pageContentHeight get() = setup.pageHeight - setup.marginTop - setup.marginBottom
 
         fun execute(): List<PageLayout> {
@@ -129,20 +137,90 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 if (index == 0) {
                     setup = section
                     y = section.marginTop
+                    colTop = y
+                    colMaxY = y
                 } else {
                     startSection(section)
                 }
-                val measured = blocks.map { measure(it, section.contentWidth) }
-                for (i in measured.indices) {
-                    when (val m = measured[i]) {
-                        is MParagraph -> placeParagraph(m, measured, i)
-                        is MTable -> placeTable(m)
-                        else -> {}
-                    }
-                }
+                val measured = blocks.map { measure(it, section.columnWidth) }
+                // Como Word: las columnas de una sección seguida de un salto continuo se equilibran.
+                val next = groups.getOrNull(index + 1)?.first
+                if (section.columns > 1 && next != null && next.start == SectionStart.CONTINUOUS &&
+                    next.pageWidth == section.pageWidth && next.pageHeight == section.pageHeight
+                ) placeBalanced(measured) else placeAll(measured)
             }
             closePage()
             return pages
+        }
+
+        private fun placeAll(measured: List<Measured>) {
+            for (i in measured.indices) {
+                when (val m = measured[i]) {
+                    is MParagraph -> placeParagraph(m, measured, i)
+                    is MTable -> placeTable(m)
+                    else -> {}
+                }
+            }
+        }
+
+        /**
+         * Columnas equilibradas: se prueba un alto de columna desde el reparto exacto y se sube
+         * poco a poco hasta que todo cabe en las columnas de esta página sin pasar a otra.
+         */
+        private fun placeBalanced(measured: List<Measured>) {
+            val n = setup.columns
+            val total = measured.sumOf { m ->
+                when (m) {
+                    is MParagraph -> (m.linesHeight + m.props.spaceBefore + m.props.spaceAfter).toDouble()
+                    is MTable -> m.rows.sumOf { it.height.toDouble() }
+                    else -> 0.0
+                }
+            }.toFloat()
+            val pageBottom = setup.pageHeight - setup.marginBottom
+            val start = State()
+            var height = total / n
+            if (colTop + height > pageBottom) return placeAll(measured)
+            while (colTop + height <= pageBottom) {
+                limit = colTop + height
+                overflowed = false
+                placeAll(measured)
+                val fits = !overflowed && pages.size == start.pages
+                limit = null
+                if (fits) {
+                    colMaxY = maxOf(colMaxY, y)
+                    return
+                }
+                start.restore()
+                height += 3f
+            }
+            placeAll(measured)
+        }
+
+        /** Copia del estado de la paginación, para deshacer un intento de equilibrar columnas. */
+        private inner class State {
+            val pages = this@Run.pages.size
+            private val items = ArrayList(this@Run.items)
+            private val y = this@Run.y
+            private val fresh = this@Run.fresh
+            private val forcedTop = this@Run.forcedTop
+            private val pendingAfter = this@Run.pendingAfter
+            private val previous = this@Run.previous
+            private val colIndex = this@Run.colIndex
+            private val colTop = this@Run.colTop
+            private val colMaxY = this@Run.colMaxY
+
+            fun restore() {
+                while (this@Run.pages.size > pages) this@Run.pages.removeAt(this@Run.pages.size - 1)
+                this@Run.items = ArrayList(items)
+                this@Run.y = y
+                this@Run.fresh = fresh
+                this@Run.forcedTop = forcedTop
+                this@Run.pendingAfter = pendingAfter
+                this@Run.previous = previous
+                this@Run.colIndex = colIndex
+                this@Run.colTop = colTop
+                this@Run.colMaxY = colMaxY
+            }
         }
 
         /** Agrupa los bloques por secciones: cada w:sectPr de párrafo cierra la suya. */
@@ -164,8 +242,16 @@ class LayoutEngine(private val fonts: FontCatalog) {
         private fun startSection(section: SectionSetup) {
             val sameSize = section.pageWidth == setup.pageWidth && section.pageHeight == setup.pageHeight
             if (section.start == SectionStart.CONTINUOUS && sameSize) {
-                // [SUP-L5] Sección continua: sigue en la misma página (las columnas llegarán con RF-030).
+                // [SUP-L5] Sección continua: sigue en la misma página, debajo de la columna más larga
+                // de la sección anterior, con sus propias columnas (RF-030).
+                if (setup.columns > 1 || section.columns > 1) {
+                    y = maxOf(y, colMaxY)
+                    if (setup.columns != section.columns) pendingAfter = 0f
+                }
                 setup = section.copy(marginTop = setup.marginTop, marginBottom = setup.marginBottom)
+                colIndex = 0
+                colTop = y
+                colMaxY = y
                 return
             }
             closePage()
@@ -181,12 +267,15 @@ class LayoutEngine(private val fonts: FontCatalog) {
         }
 
         private fun closePage() {
-            pages += PageLayout(setup.pageWidth, setup.pageHeight, items, left, setup.pageWidth - setup.marginRight)
+            pages += PageLayout(setup.pageWidth, setup.pageHeight, items, setup.marginLeft + setup.gutter, setup.pageWidth - setup.marginRight)
             items = ArrayList()
         }
 
         private fun startPage(forced: Boolean) {
             y = setup.marginTop
+            colIndex = 0
+            colTop = y
+            colMaxY = y
             fresh = true
             forcedTop = forced
             pendingAfter = 0f
@@ -195,6 +284,21 @@ class LayoutEngine(private val fonts: FontCatalog) {
         private fun newPage(forced: Boolean) {
             closePage()
             startPage(forced)
+        }
+
+        /** La columna siguiente de la página o, desde la última, una página nueva (RF-030). */
+        private fun nextColumn(forced: Boolean) {
+            if (colIndex < setup.columns - 1) {
+                colMaxY = maxOf(colMaxY, y)
+                colIndex++
+                y = colTop
+                fresh = true
+                forcedTop = forced
+                pendingAfter = 0f
+            } else {
+                if (limit != null) overflowed = true
+                newPage(forced)
+            }
         }
 
         // -------------------------------------------------------- Medir
@@ -375,7 +479,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     else -> null
                 }
                 if (needed != null && y + gap + needed > bottom + EPS && needed <= pageContentHeight) {
-                    newPage(forced = false)
+                    nextColumn(forced = false)
                     gap = gapBefore(m.para)
                 }
             }
@@ -390,7 +494,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 while (idx + k < lines.size && top + h + lines[idx + k].height <= bottom + EPS) {
                     h += lines[idx + k].height
                     k++
-                    if (lines[idx + k - 1].end == LineEnd.PAGE_BREAK) {
+                    if (lines[idx + k - 1].end == LineEnd.PAGE_BREAK || lines[idx + k - 1].end == LineEnd.COLUMN_BREAK) {
                         forcedBreak = true
                         break
                     }
@@ -405,7 +509,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     }
                     if (k == 0 && fresh) k = 1 // una línea más alta que la página: se coloca igualmente
                     if (k == 0 && !fresh && idx == 0) {
-                        newPage(forced = false)
+                        nextColumn(forced = false)
                         gap = gapBefore(m.para)
                         continue
                     }
@@ -419,8 +523,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 val lastPlaced = lines[idx - 1]
                 if (lastPlaced.end == LineEnd.PAGE_BREAK) {
                     newPage(forced = true)
+                } else if (lastPlaced.end == LineEnd.COLUMN_BREAK) {
+                    // Salto de columna: en una sola columna es como un salto de página, como en Word.
+                    nextColumn(forced = true)
                 } else if (idx < lines.size) {
-                    newPage(forced = false)
+                    nextColumn(forced = false)
                 }
             }
             previous = m.para
@@ -447,7 +554,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
             }
         }
 
-        private fun areaWidthAt(originX: Float): Float = setup.pageWidth - setup.marginRight - originX
+        private fun areaWidthAt(originX: Float): Float = left + setup.columnWidth - originX
 
         // -------------------------------------------------------- Tablas
 
@@ -473,7 +580,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
             for ((r, row) in t.rows.withIndex()) {
                 if (y + row.height <= bottom + EPS || t.table.rows[r].heightExact) {
                     if (!fresh && y + row.height > bottom + EPS) {
-                        newPage(forced = false)
+                        nextColumn(forced = false)
                         repeatHeader(r)
                     }
                     emitRow(t, r, left + t.offsetX, y, items, row.height, null)
@@ -497,7 +604,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     val take = IntArray(row.cells.size) { ci -> fitting(row.cells[ci], progress[ci], room, firstPiece) }
                     if (take.all { it == 0 }) {
                         if (!fresh) {
-                            newPage(forced = false)
+                            nextColumn(forced = false)
                             repeatHeader(r)
                             continue
                         }
@@ -508,7 +615,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     emitRow(t, r, left + t.offsetX, y, items, pieceHeight, progress, take)
                     for (ci in take.indices) progress[ci] += take[ci]
                     firstPiece = false
-                    newPage(forced = false)
+                    nextColumn(forced = false)
                     repeatHeader(r)
                     if (row.cells.indices.all { progress[it] >= row.cells[it].flow.size }) break
                 }
@@ -758,7 +865,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     offsets += t.srcStart + 1
                     xs += x + pl.width
                 }
-                TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK -> {
+                TokenKind.LINE_BREAK, TokenKind.PAGE_BREAK, TokenKind.COLUMN_BREAK -> {
                     offsets += t.srcStart
                     xs += x
                 }

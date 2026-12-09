@@ -1,5 +1,6 @@
 package com.procesadortexto.shared.editing
 
+import com.procesadortexto.shared.model.SectionSetup
 import com.procesadortexto.shared.config.StylesConfig
 import com.procesadortexto.shared.docx.DocxDocument
 import com.procesadortexto.shared.docx.xml.XmlElement
@@ -2549,6 +2550,198 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             s
         } || changed
         return changed
+    }
+
+    // ------------------------------------------------------------ Página y secciones (DOCX-007, RF-029, RF-030)
+
+    /** Formato de página de la sección del cursor (la que cierra el primer w:sectPr desde el cursor). */
+    fun currentSection(): SectionSetup {
+        val from = selection.focus.paragraph
+        for (i in from until paragraphs.size) paragraphs[i].sectionEnd?.let { return it }
+        return model.finalSection
+    }
+
+    /** w:sectPr de la sección del cursor: el de un párrafo de cuerpo o el último del cuerpo. */
+    private fun sectPrAtCursor(): XmlElement? {
+        val body = root?.childElements?.firstOrNull { it.localName == "body" } ?: return null
+        val from = selection.focus.paragraph
+        for (i in from until paragraphs.size) {
+            val p = element(i)
+            if (p.parent !== body) continue
+            child(child(p, "pPr") ?: continue, "sectPr")?.let { return it }
+        }
+        return body.childElements.lastOrNull { it.localName == "sectPr" }
+            ?: XmlElement("${ns(body)}sectPr").also { body.addChild(it) }
+    }
+
+    /** Cambia el w:sectPr de la sección del cursor en un paso de deshacer. */
+    private fun editSection(change: (XmlElement) -> Unit): Boolean {
+        if (readOnly) return false
+        val sect = sectPrAtCursor() ?: return false
+        val owner = sect.parent?.takeIf { it.localName == "pPr" }?.parent ?: sect
+        val s = selection
+        return edit(listOf(owner)) {
+            change(sect)
+            s
+        }
+    }
+
+    private fun sectChild(sect: XmlElement, name: String): XmlElement =
+        child(sect, name) ?: XmlElement("${ns(sect)}$name").also { OoxmlEdit.setOrdered(sect, it, OoxmlEdit.SECTPR_ORDER) }
+
+    private fun twips(pt: Float): String = (pt * 20f).roundToInt().toString()
+
+    /** Márgenes de la sección en puntos (w:pgMar), como Disposición > Márgenes de Word. */
+    fun setMargins(top: Float, bottom: Float, left: Float, right: Float): Boolean = editSection { sect ->
+        val mar = sectChild(sect, "pgMar")
+        val w = ns(sect)
+        mar.setAttribute("${w}top", twips(top))
+        mar.setAttribute("${w}right", twips(right))
+        mar.setAttribute("${w}bottom", twips(bottom))
+        mar.setAttribute("${w}left", twips(left))
+        // Word siempre escribe los siete atributos.
+        if (mar.attributes.none { it.localName == "header" }) mar.setAttribute("${w}header", "708")
+        if (mar.attributes.none { it.localName == "footer" }) mar.setAttribute("${w}footer", "708")
+        if (mar.attributes.none { it.localName == "gutter" }) mar.setAttribute("${w}gutter", "0")
+    }
+
+    /** Orientación (w:pgSz w:orient): intercambia ancho y alto y gira los márgenes, como Word. */
+    fun setLandscape(landscape: Boolean): Boolean {
+        val cur = currentSection()
+        if ((cur.pageWidth > cur.pageHeight) == landscape) return false
+        return editSection { sect ->
+            val w = ns(sect)
+            val sz = sectChild(sect, "pgSz")
+            sz.setAttribute("${w}w", twips(cur.pageHeight))
+            sz.setAttribute("${w}h", twips(cur.pageWidth))
+            if (landscape) sz.setAttribute("${w}orient", "landscape")
+            else if (sz.attributes.any { it.localName == "orient" }) sz.removeAttribute("${w}orient")
+            val mar = sectChild(sect, "pgMar")
+            // Al girar la hoja, cada margen pasa al lado siguiente.
+            val (t, r, b, l) = listOf(cur.marginTop, cur.marginRight, cur.marginBottom, cur.marginLeft)
+            if (landscape) {
+                mar.setAttribute("${w}top", twips(l)); mar.setAttribute("${w}right", twips(t))
+                mar.setAttribute("${w}bottom", twips(r)); mar.setAttribute("${w}left", twips(b))
+            } else {
+                mar.setAttribute("${w}top", twips(r)); mar.setAttribute("${w}right", twips(b))
+                mar.setAttribute("${w}bottom", twips(l)); mar.setAttribute("${w}left", twips(t))
+            }
+        }
+    }
+
+    /** Tamaño de papel en puntos (vertical); se respeta la orientación actual. */
+    fun setPaperSize(width: Float, height: Float): Boolean {
+        val landscape = currentSection().let { it.pageWidth > it.pageHeight }
+        return editSection { sect ->
+            val w = ns(sect)
+            val sz = sectChild(sect, "pgSz")
+            sz.setAttribute("${w}w", twips(if (landscape) maxOf(width, height) else minOf(width, height)))
+            sz.setAttribute("${w}h", twips(if (landscape) minOf(width, height) else maxOf(width, height)))
+        }
+    }
+
+    /**
+     * Salto de sección (RF-030), como Word: el párrafo se parte en el cursor y el de antes
+     * cierra una sección con una copia del w:sectPr actual; la sección que sigue empieza en
+     * página nueva o a continuación ([continuous], w:type="continuous").
+     */
+    fun insertSectionBreak(continuous: Boolean): Boolean {
+        if (paragraphs.isEmpty() || readOnly) return false
+        val body = root?.childElements?.firstOrNull { it.localName == "body" } ?: return false
+        val s = selection
+        val p = element(s.start.paragraph)
+        if (p.parent !== body) {
+            notice = "Los saltos de sección no se pueden poner dentro de una tabla."
+            return false
+        }
+        val sect = sectPrAtCursor() ?: return false
+        val owner = sect.parent?.takeIf { it.localName == "pPr" }?.parent ?: sect
+        return edit(listOf(p, owner)) {
+            var pos = deleteSelectionRaw(s) ?: return@edit null
+            val copy = sect.deepCopy()
+            pos = splitRaw(pos)
+            // El primer párrafo (el de antes del cursor) cierra la sección nueva.
+            val first = pos.p.parent!!.childElements.let { it[it.indexOf(pos.p) - 1] }
+            OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(first), copy, OoxmlEdit.PPR_ORDER)
+            val w = ns(sect)
+            if (continuous) OoxmlEdit.setOrdered(sect, OoxmlEdit.element("${w}type", "${w}val" to "continuous"), OoxmlEdit.SECTPR_ORDER)
+            else child(sect, "type")?.let { sect.removeChild(it) }
+            Selection(pos.docPos)
+        }
+    }
+
+    /** Columnas de la sección del cursor (RF-030). */
+    fun currentColumns(): Int = currentSection().columns
+
+    private fun setCols(sect: XmlElement, n: Int) {
+        val w = ns(sect)
+        val cols = sectChild(sect, "cols")
+        cols.setAttribute("${w}space", "708")
+        if (n > 1) cols.setAttribute("${w}num", n.toString())
+        else if (cols.attributes.any { it.localName == "num" }) cols.removeAttribute("${w}num")
+    }
+
+    /**
+     * Columnas (RF-030), como Disposición > Columnas de Word: sin selección cambian toda la
+     * sección del cursor; con selección, los párrafos seleccionados pasan a una sección propia
+     * entre dos saltos de sección continuos (w:type="continuous"), y así el resto de la página
+     * sigue como estaba.
+     */
+    fun setColumns(n: Int): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val s = selection
+        if (s.isCollapsed) return editSection { setCols(it, n) }
+        val body = root?.childElements?.firstOrNull { it.localName == "body" } ?: return false
+        val p0 = element(s.start.paragraph)
+        val p1 = element(s.end.paragraph)
+        if (p0.parent !== body || p1.parent !== body) {
+            notice = "Para poner columnas, la selección tiene que empezar y acabar fuera de una tabla."
+            return false
+        }
+        select(Selection(s.end))
+        val sect = sectPrAtCursor() ?: return false
+        select(s)
+        val owner = sect.parent?.takeIf { it.localName == "pPr" }?.parent ?: sect
+        val siblings = body.childElements
+        val prev = siblings.getOrNull(siblings.indexOf(p0) - 1)?.takeIf { it.localName == "p" }
+        val prevHasSection = prev?.let { child(child(it, "pPr") ?: it, "sectPr") } != null
+        val w = ns(body)
+        val continuous = { e: XmlElement ->
+            OoxmlEdit.setOrdered(e, OoxmlEdit.element("${w}type", "${w}val" to "continuous"), OoxmlEdit.SECTPR_ORDER)
+        }
+        return edit(listOfNotNull(prev, p0, p1, owner)) {
+            val original = sect.deepCopy()
+            // Antes de la selección: un salto continuo que cierra lo anterior como estaba.
+            if (prev != null && !prevHasSection) {
+                OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(prev), original.deepCopy(), OoxmlEdit.PPR_ORDER)
+            }
+            if (owner === p1) {
+                // La selección ya acaba donde acaba su sección.
+                setCols(sect, n)
+                if (prev != null) continuous(sect)
+            } else {
+                val middle = original.deepCopy()
+                setCols(middle, n)
+                if (prev != null) continuous(middle)
+                OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(p1), middle, OoxmlEdit.PPR_ORDER)
+                // Lo que sigue a la selección empieza a continuación, en la misma página.
+                continuous(sect)
+            }
+            s
+        }
+    }
+
+    /** Salto de columna (Ctrl+Mayús+Intro, w:br w:type="column"), como el salto de página. */
+    fun insertColumnBreak(): Boolean {
+        if (paragraphs.isEmpty()) return false
+        val s = selection
+        return edit(selectionElements(s)) {
+            var pos = deleteSelectionRaw(s) ?: return@edit null
+            val w = ns(pos.p)
+            pos = insertNodesRaw(pos, listOf(OoxmlEdit.element("${w}br", "${w}type" to "column")), 1, emptyList())
+            pos = splitRaw(pos)
+            Selection(pos.docPos)
+        }
     }
 
     // ------------------------------------------------------------ Movimiento por texto

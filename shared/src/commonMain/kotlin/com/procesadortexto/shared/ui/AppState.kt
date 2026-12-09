@@ -523,6 +523,67 @@ class AppState(
     /** Cuadro de números abierto (dividir celdas, ancho, alto, sangría), o null. */
     var numberPrompt by mutableStateOf<NumberPrompt?>(null)
 
+    /** Disposición > Saltos y Página (RF-029, RF-030, DOCX-007), como en Word. */
+    private fun pageCommands(m: MutableMap<String, CommandHandler>) {
+        val cm = 72f / 2.54f
+        val edit = { canEdit() }
+        m["saltoColumna"] = CommandHandler(enabled = edit) { editing { insertColumnBreak() } }
+        m["saltoSeccionPagina"] = CommandHandler(enabled = edit) { editing { insertSectionBreak(continuous = false) } }
+        m["saltoSeccionContinuo"] = CommandHandler(enabled = edit) { editing { insertSectionBreak(continuous = true) } }
+        fun current() = version.let { editor?.currentSection() }
+        for ((id, n) in listOf("unaColumna" to 1, "dosColumnas" to 2, "tresColumnas" to 3)) {
+            m[id] = CommandHandler(enabled = edit, checked = { current()?.columns == n }) { editing { setColumns(n) } }
+        }
+        fun near(a: Float, b: Float) = kotlin.math.abs(a - b) < 1f
+        m["margenes"] = CommandHandler(
+            enabled = edit,
+            menu = {
+                val c = current()
+                Menus.MARGINS.map { (name, v) ->
+                    val (t, b, l, r) = v.map { it * cm }
+                    MenuOption(
+                        "$name   ${v.joinToString(" · ") { formatNumber(it, false) }} cm",
+                        checked = c != null && near(c.marginTop, t) && near(c.marginBottom, b) && near(c.marginLeft, l) && near(c.marginRight, r),
+                    ) { editing { setMargins(t, b, l, r) } }
+                } + MenuOption("Márgenes personalizados…") {
+                    val c2 = current() ?: return@MenuOption
+                    numberPrompt = NumberPrompt(
+                        "Márgenes (cm)",
+                        listOf(
+                            NumberField("Superior", c2.marginTop / cm, 0f, 50f),
+                            NumberField("Inferior", c2.marginBottom / cm, 0f, 50f),
+                            NumberField("Izquierdo", c2.marginLeft / cm, 0f, 50f),
+                            NumberField("Derecho", c2.marginRight / cm, 0f, 50f),
+                        ),
+                    ) { v -> editing { setMargins(v[0] * cm, v[1] * cm, v[2] * cm, v[3] * cm) }; focusRequests++ }
+                }
+            },
+        )
+        m["orientacion"] = CommandHandler(
+            enabled = edit,
+            menu = {
+                val landscape = current()?.let { it.pageWidth > it.pageHeight } == true
+                listOf(
+                    MenuOption("Vertical", checked = !landscape) { editing { setLandscape(false) } },
+                    MenuOption("Horizontal", checked = landscape) { editing { setLandscape(true) } },
+                )
+            },
+        )
+        m["tamanoPapel"] = CommandHandler(
+            enabled = edit,
+            menu = {
+                val c = current()
+                Menus.PAPER.map { (name, wh) ->
+                    val (w, h) = wh.first * cm to wh.second * cm
+                    val isIt = c != null && ((near(c.pageWidth, w) && near(c.pageHeight, h)) || (near(c.pageWidth, h) && near(c.pageHeight, w)))
+                    MenuOption("$name   ${formatNumber(wh.first, false)} × ${formatNumber(wh.second, false)} cm", checked = isIt) {
+                        editing { setPaperSize(w, h) }
+                    }
+                }
+            },
+        )
+    }
+
     /** Pestaña Tabla (RF-011): celdas, bordes, tamaño y tabla. */
     private fun tableCommands(m: MutableMap<String, CommandHandler>) {
         val inTable = { canEdit() && version.let { editor?.inTable() == true } }
@@ -760,6 +821,7 @@ class AppState(
         m["listaNumerada"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = false) } }) { editing { toggleList(bullet = false) } }
         m["mostrarTodo"] = CommandHandler(checked = { showMarks }) { showMarks = !showMarks }
         m["saltoPagina"] = CommandHandler(enabled = ::canEdit) { editing { insertPageBreak() } }
+        pageCommands(m)
         m["zoom100"] = CommandHandler { zoom = 1f }
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
@@ -778,6 +840,24 @@ class AppState(
         val FONT_MENU = listOf("Calibri", "Calibri Light", "Cambria", "Arial", "Times New Roman", "Courier New")
 
         /** Sombreados claros de la paleta de Word, para celdas. */
+        /** Márgenes predefinidos de Word (superior, inferior, izquierdo, derecho), en cm. */
+        val MARGINS = listOf(
+            "Normal" to listOf(2.5f, 2.5f, 3f, 3f),
+            "Estrecho" to listOf(1.27f, 1.27f, 1.27f, 1.27f),
+            "Moderado" to listOf(2.54f, 2.54f, 1.91f, 1.91f),
+            "Ancho" to listOf(2.54f, 2.54f, 5.08f, 5.08f),
+        )
+
+        /** Tamaños de papel de Word (ancho × alto en vertical), en cm. */
+        val PAPER = listOf(
+            "Carta" to (21.59f to 27.94f),
+            "Legal" to (21.59f to 35.56f),
+            "A3" to (29.7f to 42f),
+            "A4" to (21f to 29.7f),
+            "A5" to (14.8f to 21f),
+            "B5 (JIS)" to (18.2f to 25.7f),
+        )
+
         val SHADING = listOf("Blanco" to "FFFFFF", "Gris 5 %" to "F2F2F2", "Gris 15 %" to "D9D9D9", "Gris 25 %" to "BFBFBF")
 
         /** Las nueve alineaciones de celda de Word: (nombre, w:vAlign, w:jc). */
