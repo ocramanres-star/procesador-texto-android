@@ -109,6 +109,8 @@ internal object Defaults {
     val CINTA = """
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
+  // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
+  "version": 2,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
@@ -160,7 +162,7 @@ internal object Defaults {
     {
       "nombre": "Vista",
       "grupos": [
-        { "nombre": "Mostrar", "botones": ["panelNavegacion", "panelSimbolos", "mostrarTodo"] },
+        { "nombre": "Mostrar", "botones": ["panelNavegacion", "panelSimbolos", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
         { "nombre": "Ventana", "botones": ["documentosAbiertos"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }

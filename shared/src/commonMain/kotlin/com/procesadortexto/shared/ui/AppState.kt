@@ -331,6 +331,18 @@ class AppState(
 
     private fun canEdit(): Boolean = editor?.readOnly == false
 
+    /**
+     * Línea guía mientras se arrastra un marcador de la regla (RF-054), en píxeles desde el
+     * borde izquierdo de la vista; se dibuja de arriba abajo sobre el documento, como en Word.
+     */
+    var rulerGuide by mutableStateOf<Float?>(null)
+
+    /** Sangrías arrastradas en la regla (RF-054), en puntos; un solo paso de deshacer. */
+    fun applyIndents(left: Float?, firstLine: Float?, right: Float?) {
+        editing { setIndents(left, firstLine, right) }
+        focusRequests++
+    }
+
     /** Pluma de bordes de la pestaña Tabla (estilo, grosor y color), como en Word. */
     var borderPen by mutableStateOf(DocxEditor.BorderPen())
 
@@ -549,6 +561,8 @@ class AppState(
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
         m["modoOscuro"] = CommandHandler(checked = { ui.dark }) { saveUi(ui.copy(dark = !ui.dark)) }
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
+        // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
+        m["regla"] = CommandHandler(checked = { ui.ruler }) { saveUi(ui.copy(ruler = !ui.ruler)) }
         return m
     }
 

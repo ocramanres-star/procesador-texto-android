@@ -1,5 +1,6 @@
 package com.procesadortexto.shared.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -134,6 +135,8 @@ fun DocumentView(
     overlay: Overlay = Overlay(null, null, false),
     onPointer: (PagePointer) -> Unit = {},
     dark: Boolean = false,
+    /** Desplazamiento horizontal de las páginas (la regla, RF-054, lo sigue). */
+    hScroll: ScrollState = rememberScrollState(),
 ) {
     val families = rememberDocumentFontFamilies()
     val measurer = rememberTextMeasurer(cacheSize = 0)
@@ -165,7 +168,7 @@ fun DocumentView(
         val contentWidth = maxOf(viewport, widest)
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxHeight().horizontalScroll(rememberScrollState()).width(contentWidth.dp),
+            modifier = Modifier.fillMaxHeight().horizontalScroll(hScroll).width(contentWidth.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(PAGE_GAP_DP.dp),
             contentPadding = PaddingValues(vertical = 24.dp),

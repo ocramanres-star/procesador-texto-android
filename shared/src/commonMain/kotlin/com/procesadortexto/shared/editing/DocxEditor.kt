@@ -979,6 +979,41 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
+    /**
+     * Sangrías desde la regla (RF-054), en puntos: izquierda, primera línea (negativa = francesa)
+     * y derecha, en los párrafos seleccionados. Se escriben en w:ind como Word (w:left, w:firstLine
+     * o w:hanging, w:right); un valor igual al del estilo se quita. null = no cambia.
+     */
+    fun setIndents(left: Float?, firstLine: Float?, right: Float?): Boolean = forParagraphs { p, _ ->
+        val w = ns(p)
+        val style = view.styleParagraphProps(p)
+        val pPr = OoxmlEdit.ensurePPr(p)
+        val ind = child(pPr, "ind") ?: XmlElement("${w}ind").also { OoxmlEdit.setOrdered(pPr, it, OoxmlEdit.PPR_ORDER) }
+        fun has(local: String) = ind.attributes.any { it.localName == local }
+        fun drop(vararg locals: String) = locals.forEach { l -> if (has(l)) ind.removeAttribute("$w$l") }
+        fun twips(v: Float) = (v * 20).roundToInt()
+        fun side(value: Float?, inherited: Float, name: String, alias: String) {
+            if (value == null) return
+            val attr = if (has(alias)) alias else name
+            drop("${name}Chars", "${alias}Chars")
+            if (twips(value) == twips(inherited)) drop(name, alias) else ind.setAttribute("$w$attr", twips(value).toString())
+        }
+        side(left, style.indentLeft, "left", "start")
+        side(right, style.indentRight, "right", "end")
+        if (firstLine != null) {
+            drop("firstLine", "hanging", "firstLineChars", "hangingChars")
+            val t = twips(firstLine)
+            when {
+                t == twips(style.indentFirstLine) -> {}
+                t > 0 -> ind.setAttribute("${w}firstLine", t.toString())
+                t < 0 -> ind.setAttribute("${w}hanging", (-t).toString())
+                else -> ind.setAttribute("${w}firstLine", "0")
+            }
+        }
+        if (ind.attributes.isEmpty()) pPr.removeChild(ind)
+        if (pPr.childElements.isEmpty() && pPr.attributes.isEmpty()) p.removeChild(pPr)
+    }
+
     /** Interlineado múltiple (1,0; 1,15; 1,5; 2,0…), w:spacing w:line en 240 avos con w:lineRule="auto" (RF-008). */
     fun setLineSpacing(multiple: Float): Boolean = forParagraphs { p, _ ->
         val w = ns(p)

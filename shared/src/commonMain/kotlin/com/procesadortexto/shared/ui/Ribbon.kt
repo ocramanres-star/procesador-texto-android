@@ -1,5 +1,9 @@
 package com.procesadortexto.shared.ui
 
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -88,7 +92,7 @@ fun Ribbon(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                Modifier.weight(1f).mouseScroll(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (id in ribbon.quickAccess) {
@@ -124,7 +128,7 @@ fun Ribbon(
         // Grupos de la pestaña elegida.
         val tab = tabs[selected]
         Row(
-            Modifier.fillMaxWidth().background(colors.surface).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
+            Modifier.fillMaxWidth().background(colors.surface).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.Top,
         ) {
             tab.groups.forEachIndexed { gi, group ->
@@ -144,6 +148,50 @@ fun Ribbon(
             }
         }
     }
+}
+
+/**
+ * Desplazamiento horizontal de la cinta (RF-053): con el dedo, con la rueda del ratón (sin
+ * mover el documento) y manteniendo pulsado el botón central y arrastrando, sin que al soltar
+ * se pulse ningún botón. Funciona igual con el modo táctil activado o no.
+ */
+@Composable
+private fun Modifier.mouseScroll(): Modifier {
+    val state = rememberScrollState()
+    return this
+        .pointerInput(state) {
+            awaitPointerEventScope {
+                while (true) {
+                    // Paso inicial: la cinta ve el ratón antes que sus botones.
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull() ?: continue
+                    when {
+                        event.type == PointerEventType.Scroll -> {
+                            val d = change.scrollDelta
+                            // Una muesca de la rueda mueve unos 60 dp, a izquierda o derecha.
+                            val delta = (if (kotlin.math.abs(d.x) > kotlin.math.abs(d.y)) d.x else d.y) * 60.dp.toPx()
+                            if (delta != 0f && state.maxValue > 0) {
+                                state.dispatchRawDelta(delta)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                        event.type == PointerEventType.Press && event.buttons.isTertiaryPressed -> {
+                            event.changes.forEach { it.consume() }
+                            var last = change.position
+                            while (true) {
+                                val e = awaitPointerEvent(PointerEventPass.Initial)
+                                val c = e.changes.firstOrNull { it.id == change.id } ?: break
+                                state.dispatchRawDelta(last.x - c.position.x)
+                                last = c.position
+                                e.changes.forEach { it.consume() }
+                                if (!e.buttons.isTertiaryPressed || !c.pressed) break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .horizontalScroll(state)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

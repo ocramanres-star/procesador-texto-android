@@ -1,5 +1,8 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -60,6 +63,8 @@ import com.procesadortexto.shared.resources.Res
 import com.procesadortexto.shared.resources.allFontResources
 import com.procesadortexto.shared.ui.AppState
 import com.procesadortexto.shared.ui.TableZone
+import com.procesadortexto.shared.ui.RULER_HEIGHT_DP
+import com.procesadortexto.shared.ui.RulerBar
 import com.procesadortexto.shared.ui.DocumentView
 import com.procesadortexto.shared.ui.MAX_ZOOM
 import com.procesadortexto.shared.ui.MIN_ZOOM
@@ -273,13 +278,28 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
         } else {
             val e = doc.editor
             @Suppress("UNUSED_VARIABLE") val v = state.version
+            val hScroll = rememberScrollState()
+            val rulerShift = if (state.ui.ruler) RULER_HEIGHT_DP else 0f
+            Column(Modifier.fillMaxSize()) {
+            if (state.ui.ruler) RulerBar(state, hScroll, state.viewportWidth, state.ui.dark)
             DocumentView(
                 pages = e.pages,
                 zoom = state.zoom,
                 onZoomChange = { state.zoom = it },
                 listState = state.listState,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        // Guía de la regla (RF-054): línea de puntos de arriba abajo mientras se arrastra.
+                        state.rulerGuide?.let { x ->
+                            drawLine(
+                                Color(0xFF555555), Offset(x, 0f), Offset(x, size.height), 1f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 3f)),
+                            )
+                        }
+                    }
                     .onKeyEvent { state.onDocumentKey(it) }
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
@@ -301,10 +321,12 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     state.onPointer(it)
                 },
                 dark = state.ui.dark,
+                hScroll = hScroll,
             )
+            }
             // Menú contextual (clic derecho), como en Word.
             state.contextMenuAt?.let { (x, y) ->
-                Box(Modifier.offset(x.dp, y.dp).size(1.dp)) {
+                Box(Modifier.offset(x.dp, (y + rulerShift).dp).size(1.dp)) {
                     DropdownMenu(expanded = true, onDismissRequest = { state.contextMenuAt = null }) {
                         for ((id, label) in listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar")) {
                             val shortcut = state.config.shortcuts.label(id)
