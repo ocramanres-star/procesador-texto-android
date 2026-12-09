@@ -3,7 +3,6 @@ package com.procesadortexto.shared.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,32 +22,30 @@ fun InsertTableDialog(state: AppState, onClose: () -> Unit) {
     val c = cols.trim().toIntOrNull()
     val r = rows.trim().toIntOrNull()
     val valid = c != null && r != null && c in 1..63 && r in 1..63
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Insertar tabla") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    cols, { cols = it.filter(Char::isDigit).take(2) },
-                    label = { Text("Número de columnas") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                OutlinedTextField(
-                    rows, { rows = it.filter(Char::isDigit).take(2) },
-                    label = { Text("Número de filas") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                if (!valid) Text("Entre 1 y 63 columnas y filas.")
-            }
-        },
-        confirmButton = {
+    MovableDialog(
+        title = "Insertar tabla",
+        onDismiss = onClose,
+        buttons = {
+            TextButton(onClick = onClose) { Text("Cancelar") }
             TextButton(enabled = valid, onClick = {
                 onClose()
                 state.insertTable(r!!, c!!)
             }) { Text("Aceptar") }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
-    )
+        maxWidth = 420,
+    ) {
+        OutlinedTextField(
+            cols, { cols = it.filter(Char::isDigit).take(2) },
+            label = { Text("Número de columnas") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        OutlinedTextField(
+            rows, { rows = it.filter(Char::isDigit).take(2) },
+            label = { Text("Número de filas") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        if (!valid) Text("Entre 1 y 63 columnas y filas.")
+    }
 }

@@ -65,7 +65,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 2
+        const val CURRENT_VERSION = 3
 
         /** Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final). */
         private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?)
@@ -75,6 +75,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(2, "Tabla", "Bordes", "grosorBorde", "bordesTabla"),
             NewButton(2, "Tabla", "Bordes", "colorBorde", "bordesTabla"),
             NewButton(2, "Vista", "Mostrar", "regla", null),
+            NewButton(3, "Inicio", "Portapapeles", "copiarEstilo", null),
         )
 
         /** Contextos de las pestañas que solo aparecen a veces. */

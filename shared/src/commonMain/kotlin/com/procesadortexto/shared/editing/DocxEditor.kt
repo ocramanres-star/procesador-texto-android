@@ -94,6 +94,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private val redoStack = ArrayDeque<UndoRecord>()
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
+
+    /** Pasos de deshacer guardados: la vista previa del cuadro Párrafo sabe así si su cambio dejó uno. */
+    val undoDepth: Int get() = undoStack.size
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
     // ------------------------------------------------------------ Lectura
@@ -359,11 +362,43 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      */
     fun newParagraph(): Boolean {
         val s = selection
+        if (s.isCollapsed) tableToOpenAbove()?.let { return insertParagraphBefore(it) }
         val para = paragraphs.getOrNull(s.focus.paragraph)
         if (s.isCollapsed && para != null && para.props.listNumId != null && paragraphLength(s.focus.paragraph) == 0) {
             return if (para.props.listLevel > 0) changeListLevel(-1) else removeList()
         }
         return type("\n")
+    }
+
+    /**
+     * Tabla que no tiene párrafo antes (al principio del documento o de una celda, o justo
+     * después de otra tabla) cuando el cursor está al principio de su primera celda, o null.
+     * Ahí Intro abre un párrafo vacío encima de la tabla, como Word (RF-011).
+     */
+    fun tableToOpenAbove(): XmlElement? {
+        val pos = selection.focus
+        if (pos.offset != 0) return null
+        val p = paragraphs.getOrNull(pos.paragraph)?.source?.element ?: return null
+        val tc = p.parent?.takeIf { it.localName == "tc" } ?: return null
+        if (tc.childElements.firstOrNull { it.localName == "p" || it.localName == "tbl" } !== p) return null
+        val tr = tc.parent?.takeIf { it.localName == "tr" } ?: return null
+        if (tr.childElements.firstOrNull { it.localName == "tc" } !== tc) return null
+        val tbl = tr.parent?.takeIf { it.localName == "tbl" } ?: return null
+        if (tbl.childElements.firstOrNull { it.localName == "tr" } !== tr) return null
+        val container = tbl.parent ?: return null
+        val siblings = container.childElements.filter { it.localName == "p" || it.localName == "tbl" }
+        val before = siblings.getOrNull(siblings.indexOf(tbl) - 1)
+        return tbl.takeIf { before == null || before.localName == "tbl" }
+    }
+
+    private fun insertParagraphBefore(tbl: XmlElement): Boolean {
+        val c = tbl.parent ?: return false
+        val i = c.indexOf(tbl)
+        val index = selection.focus.paragraph
+        return editIn(c, i, i) {
+            c.addChild(XmlElement("${ns(tbl)}p"), c.indexOf(tbl))
+            Selection(DocPos(index, 0))
+        }
     }
 
     /** Ctrl+Intro: salto de página nativo (w:br w:type="page") y párrafo nuevo, como Word (RF-029). */
@@ -2450,6 +2485,71 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     /** Inserta un símbolo como texto normal con el formato del cursor, como Word con "(texto normal)". */
     fun insertSymbol(symbol: String): Boolean = symbol.isNotEmpty() && type(symbol)
+
+    // ------------------------------------------------------------ Copiar estilo (RF-055)
+
+    /** Estilo copiado: nombre de Word del estilo de párrafo y styleId del de carácter (null = ninguno). */
+    private var copiedParagraphStyle: String? = null
+    private var copiedCharacterStyle: String? = null
+    private var hasCopiedStyleValue = false
+
+    val hasCopiedStyle: Boolean get() = hasCopiedStyleValue
+
+    /** Nombre del estilo copiado, para el aviso de la barra de estado. */
+    val copiedStyleName: String? get() = copiedParagraphStyle
+
+    /**
+     * Copiar estilo (RF-055): como la brocha, pero copia los estilos con nombre (el de párrafo y,
+     * si lo hay, el de carácter del primer carácter seleccionado o del anterior al cursor), no
+     * el formato directo.
+     */
+    fun copyStyle(): Boolean {
+        val s = selection
+        val para = paragraphs.getOrNull(s.start.paragraph) ?: return false
+        copiedParagraphStyle = definitions().wordNameOf(para.props.styleId) ?: "Normal"
+        val p = element(s.start.paragraph)
+        val offset = if (s.isCollapsed) (s.start.offset - 1).coerceAtLeast(0) else s.start.offset
+        val piece = view.scan(p).pieces.firstOrNull { it.kind != PieceKind.PROTECTED && it.start <= offset && offset < it.end }
+        copiedCharacterStyle = piece?.let { OoxmlEdit.runOf(it.node) }?.let { run -> child(run, "rPr")?.let { attr(child(it, "rStyle"), "val") } }
+        hasCopiedStyleValue = true
+        return true
+    }
+
+    /**
+     * Pegar estilo: el de párrafo va a los párrafos de la selección (o al del cursor) con
+     * w:pStyle, como al elegirlo en la galería; el de carácter, a la selección o a la palabra
+     * del cursor con w:rStyle (si no se copió ninguno, se quita el que hubiera). El formato
+     * directo se conserva, como en Word.
+     */
+    fun pasteStyle(): Boolean {
+        if (!hasCopiedStyleValue || readOnly) return false
+        val s = selection
+        var changed = copiedParagraphStyle?.let { applyStyle(it) } ?: false
+        select(s)
+        val range = if (s.isCollapsed) wordAt(s.focus) ?: return changed else s
+        val segs = segments(range)
+        val style = copiedCharacterStyle
+        // Solo se toca el estilo de carácter si hay uno copiado o alguno que quitar.
+        val needed = style != null || segs.any { (i, a, b) ->
+            view.scan(element(i)).pieces.any { it.start < b && it.end > a && OoxmlEdit.runOf(it.node)?.let { r -> child(r, "rPr")?.let { pr -> child(pr, "rStyle") } } != null }
+        }
+        if (needed) changed = edit(selectionElements(range)) {
+            for ((i, a, b) in segs) {
+                val p = element(i)
+                for (run in isolateRuns(p, a, b)) {
+                    val rPr = child(run, "rPr")
+                    if (style == null) {
+                        rPr?.let { pr -> child(pr, "rStyle")?.let { pr.removeChild(it) }; if (pr.childElements.isEmpty()) run.removeChild(pr) }
+                    } else {
+                        val pr = rPr ?: XmlElement("${ns(p)}rPr").also { run.addChild(it, 0) }
+                        OoxmlEdit.setOrdered(pr, OoxmlEdit.element("${ns(p)}rStyle", "${ns(p)}val" to style), OoxmlEdit.RPR_ORDER)
+                    }
+                }
+            }
+            s
+        } || changed
+        return changed
+    }
 
     // ------------------------------------------------------------ Movimiento por texto
 

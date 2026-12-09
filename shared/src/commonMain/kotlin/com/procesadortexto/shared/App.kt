@@ -1,5 +1,11 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
@@ -21,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,6 +72,7 @@ import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.ParagraphDialog
 import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
+import com.procesadortexto.shared.ui.MovableDialog
 import com.procesadortexto.shared.ui.SymbolDialog
 import com.procesadortexto.shared.ui.RULER_HEIGHT_DP
 import com.procesadortexto.shared.ui.RulerBar
@@ -148,7 +154,9 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
-            state.paragraphDialog?.let { ParagraphDialog(it, onAccept = state::applyParagraphFormat) { state.paragraphDialog = null } }
+            state.paragraphDialog?.let {
+                ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
+            }
             if (state.symbolDialogOpen) {
                 SymbolDialog(ui.recentSymbols, onInsert = state::insertSymbol) {
                     state.symbolDialogOpen = false
@@ -156,27 +164,52 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 }
             }
             state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
+            // Atrás del sistema (y Esc sin otro uso): nunca sale de la app sin preguntar.
+            val exitApp = rememberExitApp()
+            if (exitApp != null) PlatformBackHandler { state.onBack() }
+            if (state.confirmExit && exitApp != null) {
+                val modified = state.doc?.editor?.modified == true
+                MovableDialog(
+                    title = "¿Salir de la app?",
+                    onDismiss = { state.confirmExit = false },
+                    buttons = {
+                        TextButton(onClick = { state.confirmExit = false }) { Text("Cancelar") }
+                        if (modified) {
+                            TextButton(onClick = {
+                                state.confirmExit = false
+                                state.save(then = exitApp)
+                            }) { Text("Guardar y salir") }
+                        }
+                        TextButton(onClick = {
+                            state.confirmExit = false
+                            exitApp()
+                        }) { Text(if (modified) "Salir sin guardar" else "Salir") }
+                    },
+                    maxWidth = 480,
+                ) {
+                    Text(
+                        if (modified) "${state.doc?.name} tiene cambios sin guardar. Si sales sin guardar, se perderán."
+                        else "Se cerrará la app.",
+                    )
+                }
+            }
             state.confirmDiscard?.let { next ->
-                AlertDialog(
-                    onDismissRequest = { state.confirmDiscard = null },
-                    title = { Text("¿Guardar los cambios?") },
-                    text = { Text("¿Quieres guardar los cambios de ${state.doc?.name}?") },
-                    confirmButton = {
+                MovableDialog(
+                    title = "¿Guardar los cambios?",
+                    onDismiss = { state.confirmDiscard = null },
+                    buttons = {
+                        TextButton(onClick = { state.confirmDiscard = null }) { Text("Cancelar") }
+                        TextButton(onClick = {
+                            state.confirmDiscard = null
+                            next()
+                        }) { Text("No guardar") }
                         TextButton(onClick = {
                             state.confirmDiscard = null
                             state.save(then = next)
                         }) { Text("Guardar") }
                     },
-                    dismissButton = {
-                        Row {
-                            TextButton(onClick = {
-                                state.confirmDiscard = null
-                                next()
-                            }) { Text("No guardar") }
-                            TextButton(onClick = { state.confirmDiscard = null }) { Text("Cancelar") }
-                        }
-                    },
-                )
+                    maxWidth = 460,
+                ) { Text("¿Quieres guardar los cambios de ${state.doc?.name}?") }
             }
         }
     }
@@ -234,6 +267,7 @@ private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: 
 
 @Composable
 private fun DocumentArea(state: AppState, modifier: Modifier) {
+    val guideText = rememberTextMeasurer()
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     var caretOn by remember { mutableStateOf(true) }
@@ -314,6 +348,16 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                                 Color(0xFF555555), Offset(x, 0f), Offset(x, size.height), 1f,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 3f)),
                             )
+                            // Medida con su unidad, como una etiqueta junto a la guía.
+                            state.rulerGuideLabel?.let { label ->
+                                val density = this.density
+                                val t = guideText.measure(label, TextStyle(fontSize = 13.sp, color = Color.White))
+                                val pad = 6f * density
+                                val w = t.size.width + 2 * pad
+                                val left = (x + 8f * density).coerceAtMost(size.width - w).coerceAtLeast(0f)
+                                drawRoundRect(Color(0xE0303030), Offset(left, 6f * density), Size(w, t.size.height + pad), CornerRadius(4f * density))
+                                drawText(t, topLeft = Offset(left + pad, 6f * density + pad / 2))
+                            }
                         }
                     }
                     .onKeyEvent { state.onDocumentKey(it) }

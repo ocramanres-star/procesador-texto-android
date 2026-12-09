@@ -39,6 +39,10 @@ kotlin {
             // Para abrir y guardar sin bloquear la interfaz (Apache 2.0).
             api(libs.kotlinx.coroutines.core)
         }
+        androidMain.dependencies {
+            // Botón Atrás del sistema (Apache 2.0).
+            implementation(libs.androidx.activity.compose)
+        }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
         }
