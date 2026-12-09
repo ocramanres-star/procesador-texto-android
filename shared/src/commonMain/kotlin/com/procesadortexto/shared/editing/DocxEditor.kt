@@ -3602,6 +3602,39 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             it.setAttribute("cx", cx)
             it.setAttribute("cy", cy)
         }
+    /** Copia del w:drawing de la imagen seleccionada, con su tamaño, recorte y ajuste (para duplicarla). */
+    fun selectedDrawingCopy(): XmlElement? {
+        val img = selectedImage() ?: return null
+        return drawingAt(img.paragraph, img.offset)?.deepCopy()
+    }
+
+    /**
+     * Pega en el cursor una imagen copiada de este documento (RF-012): el mismo w:drawing, con
+     * todos sus cambios, y la misma imagen de word/media; solo cambia su número (wp:docPr id).
+     */
+    fun pasteDrawing(copy: XmlElement): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val d = copy.deepCopy()
+        val all = root!!.descendantsAndSelf().filter { it.localName == "docPr" }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        d.descendantsAndSelf().firstOrNull { it.localName == "docPr" }?.let { dp ->
+            val id = ((all.maxOrNull() ?: 0) + 1).toString()
+            dp.setAttribute(dp.attributes.first { it.localName == "id" }.name, id)
+        }
+        val s = selection
+        return edit(selectionElements(s)) {
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            Selection(insertNodesRaw(pos, listOf(d), 1, emptyList()).docPos)
+        }
+    }
+
+    /** Tamaño original de la imagen seleccionada (sus píxeles a 96 ppp, menos lo recortado), en puntos. */
+    fun selectedImageOriginalSize(): Pair<Float, Float>? {
+        val bytes = selectedImageData() ?: return null
+        val px = ImageFormats.pixelSize(bytes) ?: return null
+        val img = selectedImage() ?: return null
+        val r = drawingAt(img.paragraph, img.offset)?.descendantsAndSelf()?.firstOrNull { it.localName == "srcRect" }
+        fun frac(n: String) = (attr(r, n)?.toFloatOrNull() ?: 0f) / 100000f
+        return px.first * 0.75f * (1f - frac("l") - frac("r")) to px.second * 0.75f * (1f - frac("t") - frac("b"))
     }
 
     /** Bytes de la imagen seleccionada, para copiarla y pegarla dentro de la app. */

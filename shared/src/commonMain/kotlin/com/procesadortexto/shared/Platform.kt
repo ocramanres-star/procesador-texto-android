@@ -17,3 +17,9 @@ expect fun rememberExitApp(): (() -> Unit)?
 /** Pantalla completa (RF-060): oculta las barras del sistema, que vuelven al deslizar desde el borde. */
 @androidx.compose.runtime.Composable
 expect fun PlatformFullScreen(enabled: Boolean)
+
+/**
+ * Puntero del ratón sobre una imagen (RF-027): flechas dobles sobre sus tiradores, según la
+ * esquina o el lado ([hx], [hy] = -1, 0 o 1), y flecha de mover con 0 y 0, como en Word.
+ */
+expect fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer.PointerIcon

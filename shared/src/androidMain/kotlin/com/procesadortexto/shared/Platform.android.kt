@@ -39,3 +39,14 @@ actual fun PlatformFullScreen(enabled: Boolean) {
         onDispose { }
     }
 }
+
+actual fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer.PointerIcon {
+    val type = when {
+        hx == 0 && hy == 0 -> android.view.PointerIcon.TYPE_ALL_SCROLL
+        hx == 0 -> android.view.PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW
+        hy == 0 -> android.view.PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
+        hx == hy -> android.view.PointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
+        else -> android.view.PointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
+    }
+    return androidx.compose.ui.input.pointer.PointerIcon(type)
+}

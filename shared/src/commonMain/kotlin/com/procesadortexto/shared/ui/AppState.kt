@@ -1026,12 +1026,15 @@ class AppState(
         val e = editor ?: return
         // Una imagen seleccionada se recuerda para pegarla dentro de la app (RF-012).
         copiedImage = e.selectedImageData()
+        // Con sus cambios (tamaño, recorte, ajuste) si se pega en el mismo documento.
+        copiedDrawing = e.selectedDrawingCopy()?.let { it to e }
         val text = e.selectedText()
         if (text.isNotEmpty()) clipboard?.setText(text)
         else if (copiedImage != null) clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it })
     }
 
     private var copiedImage: ByteArray? = null
+    private var copiedDrawing: Pair<com.procesadortexto.shared.docx.xml.XmlElement, DocxEditor>? = null
     private var copiedImageMark: String? = null
 
     fun cut() {
@@ -1045,7 +1048,8 @@ class AppState(
         // Lo copiado aquí mismo manda; si no, una imagen copiada en otra app (RF-012).
         val own = copiedImage
         if (own != null && text == copiedImageMark) {
-            editing { insertImage(own) }
+            val drawing = copiedDrawing?.takeIf { it.second === editor }?.first
+            editing { if (drawing != null) pasteDrawing(drawing) else insertImage(own) }
             return
         }
         if (text.isNullOrEmpty()) {
@@ -1075,28 +1079,48 @@ class AppState(
         }
     }
 
-    /**
-     * Tamaño de la imagen en centímetros (menú contextual, RF-027). Si solo cambia una medida,
-     * la otra la sigue para no deformarla, como "Bloquear relación de aspecto" de Word.
-     */
+    /** Cuadro "Tamaño de imagen" abierto: tamaño actual y original de la imagen, en puntos. */
+    class ImageSizeInit(val width: Float, val height: Float, val originalWidth: Float, val originalHeight: Float)
+
+    var imageSizeDialog by mutableStateOf<ImageSizeInit?>(null)
+    private var imageSizePreviewed = false
+
+    /** Tamaño de imagen (RF-027): ancho y alto en cm con vista previa en vivo, como el cuadro Párrafo. */
     fun openImageSize() {
-        val img = editor?.selectedImage() ?: return
-        val cm = 72f / 2.54f
-        val w0 = img.width / cm
-        val h0 = img.height / cm
-        numberPrompt = NumberPrompt(
-            "Tamaño de imagen (cm)",
-            listOf(NumberField("Ancho", w0, 0.1f, 60f), NumberField("Alto", h0, 0.1f, 60f)),
-        ) { v ->
-            fun same(a: Float, b: Float) = abs(a - b) < 0.006f
-            val (w, h) = when {
-                !same(v[0], w0) && same(v[1], h0) -> v[0] to h0 * v[0] / w0
-                same(v[0], w0) && !same(v[1], h0) -> w0 * v[1] / h0 to v[1]
-                else -> v[0] to v[1]
-            }
-            editing { resizeImage(w * cm, h * cm) }
-            focusRequests++
+        val e = editor ?: return
+        val img = e.selectedImage() ?: return
+        val (ow, oh) = e.selectedImageOriginalSize() ?: (img.width to img.height)
+        imageSizePreviewed = false
+        imageSizeDialog = ImageSizeInit(img.width, img.height, ow, oh)
+    }
+
+    /** Vista previa: deshace la anterior y aplica el tamaño [size] (puntos); null = como estaba. */
+    fun previewImageSize(size: Pair<Float, Float>?) {
+        val e = editor ?: return
+        if (e.readOnly) return
+        if (imageSizePreviewed) {
+            e.undo()
+            imageSizePreviewed = false
         }
+        if (size != null) {
+            val depth = e.undoDepth
+            e.resizeImage(size.first, size.second)
+            imageSizePreviewed = e.undoDepth > depth
+        }
+        keepView = true
+        changed()
+    }
+
+    fun acceptImageSize() {
+        imageSizePreviewed = false
+        imageSizeDialog = null
+        focusRequests++
+    }
+
+    fun cancelImageSize() {
+        previewImageSize(null)
+        imageSizeDialog = null
+        focusRequests++
     }
 
     /**
@@ -1157,7 +1181,7 @@ class AppState(
     private fun imageHandleAt(page: Int, x: Float, y: Float, touch: Boolean): ImageDrag? {
         val (p, item) = selectedImageItem() ?: return null
         if (p != page) return null
-        val r = (if (touch) 14f else 6f) / zoomFactor()
+        val r = (if (touch) 14f else 8f) / zoomFactor()
         for (hx in -1..1) for (hy in -1..1) {
             if (hx == 0 && hy == 0) continue
             val cx = item.x + item.width * (hx + 1) / 2f
@@ -1493,6 +1517,12 @@ class AppState(
     /** Zona de tabla bajo el ratón (para el puntero) y tabla sobre la que está (para su icono). */
     var hoverZone by mutableStateOf<TableZone?>(null)
     var hoverTable by mutableStateOf<Int?>(null)
+
+    /** Tirador de imagen bajo el ratón (hx, hy), o null. */
+    var hoverImage by mutableStateOf<Pair<Int, Int>?>(null)
+
+    /** El ratón está sobre una imagen: flecha normal, como en Word. */
+    var hoverOnImage by mutableStateOf(false)
     private var tableDrag: TableZone? = null
 
     /** Página y y del puntero, siguiendo a otras páginas si se sale de la suya. */
@@ -1554,6 +1584,11 @@ class AppState(
         val e = editor ?: return
         if (p.kind == PagePointer.Kind.HOVER) {
             val (page, y) = pageOf(p)
+            // Sobre los tiradores de la imagen seleccionada: flechas de cambiar el tamaño (RF-027).
+            // Sobre una imagen flotante: flecha de mover (se arrastra).
+            hoverImage = if (canEdit()) imageHandleAt(page, p.x, y, touch = false)?.let { it.hx to it.hy }
+                ?: (0 to 0).takeIf { imageAt(page, p.x, y)?.floating == true } else null
+            hoverOnImage = imageAt(page, p.x, y) != null
             hoverZone = tableZone(page, p.x, y)
             hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
             return
