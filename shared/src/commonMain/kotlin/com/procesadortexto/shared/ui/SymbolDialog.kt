@@ -83,7 +83,11 @@ fun SymbolDialog(recent: List<String>, onInsert: (String) -> Unit, onClose: () -
             }
             FilterChip(selected = group == -1, onClick = { group = -1 }, label = { Text("Caracteres especiales", maxLines = 1, softWrap = false) })
         }
-        if (group >= 0) {
+        // El grupo se copia antes de la rejilla: su contenido se vuelve a calcular cuando cambia
+        // el estado, y leer "group" dentro daba GROUPS[-1] al pasar a Caracteres especiales (cierre en Android).
+        val shown = group
+        if (shown >= 0) {
+            val symbols = SymbolSets.GROUPS[shown].symbols
             val grid = rememberLazyGridState()
             LazyVerticalGrid(
                 GridCells.Adaptive(36.dp),
@@ -91,7 +95,7 @@ fun SymbolDialog(recent: List<String>, onInsert: (String) -> Unit, onClose: () -
                 state = grid,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) { items(SymbolSets.GROUPS[group].symbols) { Cell(it) } }
+            ) { items(symbols) { Cell(it) } }
         } else {
             val list = rememberScrollState()
             Column(Modifier.width(420.dp).heightIn(max = 200.dp).mouseWheel(list).verticalScroll(list)) {

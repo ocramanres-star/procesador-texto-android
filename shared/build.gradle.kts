@@ -46,6 +46,10 @@ kotlin {
         commonTest.dependencies {
             implementation(libs.kotlin.test)
         }
+        // Pruebas de la interfaz en escritorio: pulsar y desplazar como el usuario (Apache 2.0).
+        getByName("desktopTest").dependencies {
+            implementation(libs.compose.ui.test)
+        }
     }
 }
 
