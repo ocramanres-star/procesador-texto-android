@@ -99,6 +99,8 @@ class PagePointer(
     /** Posición en la vista (para el menú contextual), en dp. */
     val viewX: Float = 0f,
     val viewY: Float = 0f,
+    /** Con el dedo (los tiradores de una imagen se cogen con más holgura). */
+    val touch: Boolean = false,
 ) {
     enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER }
 }
@@ -118,7 +120,14 @@ class Overlay(
     val pointerIcon: PointerIcon = PointerIcon.Text,
     /** Coincidencias de la búsqueda (RF-013), resaltadas en amarillo como en Word. */
     val highlights: List<Selection> = emptyList(),
+    /** Imagen seleccionada: marco con tiradores (RF-027). */
+    val imageFrame: ImageFrame? = null,
+    /** Tamaño nuevo mientras se arrastra un tirador. */
+    val imagePreview: ImageFrame? = null,
 )
+
+/** Rectángulo de una imagen en su página, en puntos. */
+data class ImageFrame(val page: Int, val x: Float, val y: Float, val width: Float, val height: Float)
 
 /**
  * Vista de diseño de página (RF-014): las páginas una debajo de otra, siempre en blanco
@@ -136,6 +145,8 @@ fun DocumentView(
     onViewportWidth: (Float) -> Unit = {},
     overlay: Overlay = Overlay(null, null, false),
     onPointer: (PagePointer) -> Unit = {},
+    /** El dedo empieza donde se arrastra algo (un tirador): no desplaza, envía PRESS/DRAG/RELEASE. */
+    capturesTouch: (PagePointer) -> Boolean = { false },
     dark: Boolean = false,
     /** Desplazamiento horizontal de las páginas (la regla, RF-054, lo sigue). */
     hScroll: ScrollState = rememberScrollState(),
@@ -144,6 +155,7 @@ fun DocumentView(
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val currentZoom = rememberUpdatedState(zoom)
     val pointer = rememberUpdatedState(onPointer)
+    val capture = rememberUpdatedState(capturesTouch)
     BoxWithConstraints(
         modifier = modifier
             .background(if (dark) DESK_COLOR_DARK else DESK_COLOR)
@@ -176,7 +188,7 @@ fun DocumentView(
             contentPadding = PaddingValues(vertical = 24.dp),
         ) {
             itemsIndexed(pages) { index, page ->
-                PageCanvas(page, index, families, measurer, zoom, overlay) { pointer.value(it) }
+                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it) }) { pointer.value(it) }
             }
         }
     }
@@ -205,6 +217,7 @@ private fun PageCanvas(
     measurer: TextMeasurer,
     zoom: Float,
     overlay: Overlay,
+    capturesTouch: (PagePointer) -> Boolean,
     onPointer: (PagePointer) -> Unit,
 ) {
     val texts = remember(page, families) {
@@ -256,7 +269,7 @@ private fun PageCanvas(
     val currentPage = rememberUpdatedState(page)
     val pointerModifier = Modifier
         .pointerHoverIcon(overlay.pointerIcon)
-        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, onPointer) }
+        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, onPointer) }
     Canvas(Modifier.size(w.dp, h.dp).shadow(2.dp).background(Color.White).then(pointerModifier)) {
         val s = size.width / page.width // píxeles por punto
         for (item in page.items) {
@@ -309,6 +322,7 @@ private val FIND_COLOR = Color(0x66FFE600)
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
 private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
     overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
+    overlay.imageFrame?.takeIf { it.page == page }?.let { drawImageFrame(it, s, overlay.imagePreview?.takeIf { p -> p.page == page }) }
     val map = overlay.caretMap ?: return
     for (h in overlay.highlights) {
         for (r in map.selectionRects(page, h)) drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
@@ -337,6 +351,26 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
 }
 
 private val HANDLE_COLOR = Color(0xFF5B6B7F)
+private val IMAGE_FRAME_COLOR = Color(0xFF2B579A)
+
+/** Imagen seleccionada (RF-027): marco y ocho tiradores, como en Word; al arrastrar, el tamaño nuevo. */
+private fun DrawScope.drawImageFrame(f: ImageFrame, s: Float, preview: ImageFrame?) {
+    val stroke = maxOf(1f, 0.6f * s)
+    if (preview != null) {
+        drawRect(
+            IMAGE_FRAME_COLOR, Offset(preview.x * s, preview.y * s), Size(preview.width * s, preview.height * s),
+            style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f * s, 2f * s))),
+        )
+    }
+    drawRect(IMAGE_FRAME_COLOR, Offset(f.x * s, f.y * s), Size(f.width * s, f.height * s), style = Stroke(stroke))
+    val r = 3.5f * s.coerceAtMost(2.5f).coerceAtLeast(1.2f)
+    for (hx in -1..1) for (hy in -1..1) {
+        if (hx == 0 && hy == 0) continue
+        val c = Offset((f.x + f.width * (hx + 1) / 2f) * s, (f.y + f.height * (hy + 1) / 2f) * s)
+        drawCircle(Color.White, r, c)
+        drawCircle(IMAGE_FRAME_COLOR, r, c, style = Stroke(stroke))
+    }
+}
 
 /** Icono de la esquina superior izquierda de la tabla (RF-011): un cuadrito con una cruz, como en Word. */
 private fun DrawScope.drawTableHandle(layout: PageLayout, key: Int, s: Float) {
@@ -362,7 +396,12 @@ private fun DrawScope.drawTableHandle(layout: PageLayout, key: Int, s: Float) {
  * botón derecho abre el menú contextual. Dedo: un toque sin desplazamiento coloca el cursor;
  * arrastrar se deja a la lista para desplazar las páginas.
  */
-private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> PageLayout, onPointer: (PagePointer) -> Unit) {
+private suspend fun PointerInputScope.pagePointerInput(
+    index: Int,
+    page: () -> PageLayout,
+    capturesTouch: (PagePointer) -> Boolean,
+    onPointer: (PagePointer) -> Unit,
+) {
     var lastPressTime = 0L
     var lastPressPos = Offset.Zero
     var clicks = 0
@@ -375,6 +414,7 @@ private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> P
                 index, pos.x / pt, pos.y / pt, kind, n,
                 event.keyboardModifiers.isShiftPressed, event.keyboardModifiers.isCtrlPressed,
                 PAGE_GAP_DP.dp.toPx() / pt, pos.x / density, pos.y / density,
+                touch = change.type == PointerType.Touch,
             )
             if (event.type == PointerEventType.Move && change.type == PointerType.Mouse && !event.buttons.isPrimaryPressed) {
                 onPointer(make(PagePointer.Kind.HOVER, change.position, 0))
@@ -409,6 +449,22 @@ private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> P
                     }
                 }
             } else {
+                // Dedo sobre un tirador: arrastrar cambia el tamaño en vez de desplazar (RF-027).
+                if (capturesTouch(make(PagePointer.Kind.PRESS, change.position, 1))) {
+                    change.consume()
+                    onPointer(make(PagePointer.Kind.PRESS, change.position, 1))
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        val c = e.changes.firstOrNull { it.id == change.id } ?: break
+                        c.consume()
+                        if (!c.pressed) {
+                            onPointer(make(PagePointer.Kind.RELEASE, c.position, 1))
+                            break
+                        }
+                        if (c.positionChanged()) onPointer(make(PagePointer.Kind.DRAG, c.position, 1))
+                    }
+                    continue
+                }
                 // Dedo: se espera a levantarlo; si no se ha movido, es un toque.
                 val down = change.position
                 var moved = false

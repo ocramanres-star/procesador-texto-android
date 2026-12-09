@@ -7,6 +7,8 @@ import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -24,6 +26,13 @@ class MainActivity : ComponentActivity(), FileAccess {
     private var onOpenPicked: ((PickedFile?) -> Unit)? = null
     private var onSavePicked: ((SaveTarget?) -> Unit)? = null
     private var onFolderPicked: ((ConfigStorage?) -> Unit)? = null
+    private var onImagePicked: ((PickedFile?) -> Unit)? = null
+
+    // Insertar > Imagen: cualquier imagen del dispositivo o de un proveedor (RF-012).
+    private val imageLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        onImagePicked?.invoke(uri?.let(::readOnlyFile))
+        onImagePicked = null
+    }
 
     // Selector del sistema: almacenamiento, Drive, OneDrive y cualquier proveedor (RF-002).
     private val openLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -102,6 +111,40 @@ class MainActivity : ComponentActivity(), FileAccess {
     override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) {
         onOpenPicked = onPicked
         openLauncher.launch(arrayOf(DOCX_MIME, DOCM_MIME, "application/octet-stream"))
+    }
+
+    override fun pickImage(onPicked: (PickedFile?) -> Unit) {
+        onImagePicked = onPicked
+        imageLauncher.launch(arrayOf("image/png", "image/jpeg", "image/gif"))
+    }
+
+    /** Imagen copiada en otra app: el portapapeles lleva su dirección content:// (RF-012). */
+    override fun clipboardImage(): PickedFile? {
+        val cm = getSystemService(android.content.ClipboardManager::class.java) ?: return null
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return null
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i).uri ?: continue
+            val type = runCatching { contentResolver.getType(uri) }.getOrNull() ?: clip.description.let { d -> (0 until d.mimeTypeCount).map(d::getMimeType).firstOrNull { it.startsWith("image/") } }
+            if (type?.startsWith("image/") == true) return readOnlyFile(uri)
+        }
+        return null
+    }
+
+    override fun acceptsDrop(event: DragAndDropEvent): Boolean {
+        val d = event.toAndroidDragEvent().clipDescription ?: return false
+        return (0 until d.mimeTypeCount).any { d.getMimeType(it).startsWith("image/") }
+    }
+
+    /** Imágenes soltadas desde otra app (pantalla dividida): se pide permiso para leerlas (RF-012). */
+    override fun droppedImages(event: DragAndDropEvent): List<PickedFile> {
+        val drag = event.toAndroidDragEvent()
+        val clip = drag.clipData ?: return emptyList()
+        runCatching { requestDragAndDropPermissions(drag) }
+        return (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.map(::readOnlyFile)
+    }
+
+    private fun readOnlyFile(uri: Uri) = PickedFile(displayName(uri)) {
+        contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("No se puede leer el archivo")
     }
 
     override fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {

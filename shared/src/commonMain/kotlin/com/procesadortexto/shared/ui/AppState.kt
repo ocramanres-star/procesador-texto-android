@@ -19,6 +19,8 @@ import androidx.compose.ui.input.key.utf16CodePoint
 import com.procesadortexto.shared.layout.CellBox
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
+import com.procesadortexto.shared.layout.ImageItem
+import kotlin.math.abs
 import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.commands.CommandCatalog
 import com.procesadortexto.shared.commands.CommandHandler
@@ -865,6 +867,8 @@ class AppState(
         )
         // Tablas (RF-011): insertar con filas y columnas, y la pestaña Tabla.
         m["tabla"] = CommandHandler(enabled = ::canEdit) { insertTableOpen = true }
+        m["imagen"] = CommandHandler(enabled = ::canEdit) { files.pickImage { it?.let { f -> insertImages(listOf(f)) } } }
+        m["tamanoImagen"] = CommandHandler(enabled = { canEdit() && version.let { editor?.selectedImage() != null } }) { openImageSize() }
         fun table(id: String, op: DocxEditor.() -> Boolean) {
             m[id] = CommandHandler(enabled = { canEdit() && version.let { editor?.inTable() == true } }) { editing(op) }
         }
@@ -1008,9 +1012,16 @@ class AppState(
     private var ownFocus = false
 
     fun copy() {
-        val text = editor?.selectedText().orEmpty()
+        val e = editor ?: return
+        // Una imagen seleccionada se recuerda para pegarla dentro de la app (RF-012).
+        copiedImage = e.selectedImageData()
+        val text = e.selectedText()
         if (text.isNotEmpty()) clipboard?.setText(text)
+        else if (copiedImage != null) clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it })
     }
+
+    private var copiedImage: ByteArray? = null
+    private var copiedImageMark: String? = null
 
     fun cut() {
         copy()
@@ -1018,8 +1029,191 @@ class AppState(
     }
 
     fun paste() {
-        val text = clipboard?.getText() ?: return
+        if (!canEdit()) return
+        val text = clipboard?.getText()
+        // Lo copiado aquí mismo manda; si no, una imagen copiada en otra app (RF-012).
+        val own = copiedImage
+        if (own != null && text == copiedImageMark) {
+            editing { insertImage(own) }
+            return
+        }
+        if (text.isNullOrEmpty()) {
+            files.clipboardImage()?.let { insertImages(listOf(it)); return }
+            return
+        }
         editing { type(text) }
+    }
+
+    // ------------------------------------------------------------ Imágenes (RF-012, RF-027)
+
+    /** Inserta imágenes en el cursor, una tras otra (Insertar > Imagen, pegar o soltar). */
+    fun insertImages(images: List<PickedFile>) {
+        if (images.isEmpty() || !canEdit()) return
+        scope.launch {
+            for (picked in images) {
+                val bytes = try {
+                    withContext(Dispatchers.Default) { picked.read() }
+                } catch (e: Exception) {
+                    show("No se ha podido leer la imagen: ${e.message}", true)
+                    continue
+                }
+                val name = picked.name.substringBeforeLast('.').ifBlank { "Imagen" }
+                editing { insertImage(bytes, name) }
+            }
+            focusRequests++
+        }
+    }
+
+    /**
+     * Tamaño de la imagen en centímetros (menú contextual, RF-027). Si solo cambia una medida,
+     * la otra la sigue para no deformarla, como "Bloquear relación de aspecto" de Word.
+     */
+    fun openImageSize() {
+        val img = editor?.selectedImage() ?: return
+        val cm = 72f / 2.54f
+        val w0 = img.width / cm
+        val h0 = img.height / cm
+        numberPrompt = NumberPrompt(
+            "Tamaño de imagen (cm)",
+            listOf(NumberField("Ancho", w0, 0.1f, 60f), NumberField("Alto", h0, 0.1f, 60f)),
+        ) { v ->
+            fun same(a: Float, b: Float) = abs(a - b) < 0.006f
+            val (w, h) = when {
+                !same(v[0], w0) && same(v[1], h0) -> v[0] to h0 * v[0] / w0
+                same(v[0], w0) && !same(v[1], h0) -> w0 * v[1] / h0 to v[1]
+                else -> v[0] to v[1]
+            }
+            editing { resizeImage(w * cm, h * cm) }
+            focusRequests++
+        }
+    }
+
+    /** Imagen seleccionada, en la página: marco y tiradores (RF-027). */
+    fun selectedImageItem(): Pair<Int, ImageItem>? {
+        val e = editor ?: return null
+        val img = e.selectedImage() ?: return null
+        for ((k, page) in e.pages.withIndex()) {
+            for (item in page.items) {
+                if (item is ImageItem && item.paragraph == img.paragraph && item.offset == img.offset) return k to item
+            }
+        }
+        return null
+    }
+
+    /** Tirador que se arrastra: [hx], [hy] = -1, 0 o 1 (izquierda/centro/derecha, arriba/centro/abajo). */
+    private class ImageDrag(val page: Int, val item: ImageItem, val hx: Int, val hy: Int)
+    private var imageDrag: ImageDrag? = null
+
+    /** Se pulsó sobre una imagen: el arrastre no selecciona texto (mover imágenes llega con el ajuste de texto). */
+    private var imagePressed = false
+
+    /** Rectángulo provisional mientras se cambia el tamaño: página, x, y, ancho, alto (puntos). */
+    var imageResizePreview by mutableStateOf<ImageFrame?>(null)
+
+    private fun imageAt(page: Int, x: Float, y: Float): ImageItem? =
+        editor?.pages?.getOrNull(page)?.items?.lastOrNull { it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height } as ImageItem?
+
+    /** Tirador de la imagen seleccionada bajo el puntero ([touch]: zona mayor para el dedo). */
+    private fun imageHandleAt(page: Int, x: Float, y: Float, touch: Boolean): ImageDrag? {
+        val (p, item) = selectedImageItem() ?: return null
+        if (p != page) return null
+        val r = (if (touch) 14f else 6f) / zoomFactor()
+        for (hx in -1..1) for (hy in -1..1) {
+            if (hx == 0 && hy == 0) continue
+            val cx = item.x + item.width * (hx + 1) / 2f
+            val cy = item.y + item.height * (hy + 1) / 2f
+            if (abs(x - cx) <= r && abs(y - cy) <= r) return ImageDrag(page, item, hx, hy)
+        }
+        return null
+    }
+
+    /** Escala del dibujo (para que los tiradores midan lo mismo en pantalla con cualquier zoom). */
+    private fun zoomFactor(): Float = zoom.coerceAtLeast(0.1f)
+
+    /** El dedo empieza sobre un tirador: el arrastre cambia el tamaño en vez de desplazar. */
+    fun capturesTouch(p: PagePointer): Boolean {
+        if (!canEdit()) return false
+        val (page, y) = pageOf(p)
+        return imageHandleAt(page, p.x, y, touch = true) != null
+    }
+
+    private fun resizeFrame(d: ImageDrag, p: PagePointer): ImageFrame {
+        var y = p.y
+        var page = p.page
+        while (page < d.page) { y -= (editor!!.pages[page].height + p.gapPt); page++ }
+        while (page > d.page) { page--; y += editor!!.pages[page].height + p.gapPt }
+        val it = d.item
+        val left = it.x
+        val top = it.y
+        val right = it.x + it.width
+        val bottom = it.y + it.height
+        var w = when (d.hx) { 1 -> p.x - left; -1 -> right - p.x; else -> it.width }.coerceAtLeast(4f)
+        var h = when (d.hy) { 1 -> y - top; -1 -> bottom - y; else -> it.height }.coerceAtLeast(4f)
+        if (d.hx != 0 && d.hy != 0) {
+            // Esquina: mantiene la proporción, como Word.
+            val k = maxOf(w / it.width, h / it.height)
+            w = it.width * k
+            h = it.height * k
+        }
+        val x = if (d.hx == -1) right - w else left
+        val ty = if (d.hy == -1) bottom - h else top
+        return ImageFrame(d.page, x, ty, w, h)
+    }
+
+    /** Pulsar, arrastrar y soltar sobre la imagen o sus tiradores; true si el puntero era suyo. */
+    private fun imagePointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        when (p.kind) {
+            PagePointer.Kind.PRESS, PagePointer.Kind.TAP -> {
+                imageDrag = null
+                imagePressed = false
+                imageResizePreview = null
+                if (p.shift) return false
+                val (page, y) = pageOf(p)
+                val handle = if (canEdit()) imageHandleAt(page, p.x, y, p.touch) else null
+                if (handle != null) {
+                    imageDrag = handle
+                    return true
+                }
+                val item = imageAt(page, p.x, y) ?: return false
+                val sel = e.imageSelection(item.paragraph, item.offset) ?: return false
+                composer.reset()
+                desiredX = null
+                contextMenuAt = null
+                dragAnchor = null
+                e.select(sel)
+                imagePressed = p.kind == PagePointer.Kind.PRESS
+                changed()
+                return true
+            }
+            PagePointer.Kind.DRAG -> {
+                if (imagePressed) return true
+                val d = imageDrag ?: return false
+                imageResizePreview = resizeFrame(d, p)
+                return true
+            }
+            PagePointer.Kind.RELEASE -> {
+                if (imagePressed) {
+                    imagePressed = false
+                    return true
+                }
+                val d = imageDrag ?: return false
+                val f = imageResizePreview
+                imageDrag = null
+                imageResizePreview = null
+                if (f != null) editing { resizeImage(f.width, f.height) }
+                return true
+            }
+            PagePointer.Kind.SECONDARY -> {
+                val (page, y) = pageOf(p)
+                val item = imageAt(page, p.x, y) ?: return false
+                e.imageSelection(item.paragraph, item.offset)?.let(e::select)
+                contextMenuAt = p.viewX to p.viewY
+                changed()
+                return true
+            }
+            else -> return false
+        }
     }
 
     // ------------------------------------------------------------ Teclado
@@ -1311,6 +1505,7 @@ class AppState(
             hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
             return
         }
+        if (imagePointer(p)) return
         if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP) {
             tableDrag = null
             val (page, y) = pageOf(p)
@@ -1398,6 +1593,8 @@ class AppState(
     }
 
     private companion object {
+        /** Texto que se deja en el portapapeles al copiar solo una imagen (para reconocerla al pegar). */
+        const val IMAGE_MARK = "\uFFFC"
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
             Key.H to "H", Key.I to "I", Key.J to "J", Key.K to "K", Key.L to "L", Key.M to "M", Key.N to "N",

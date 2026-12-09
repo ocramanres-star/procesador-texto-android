@@ -88,6 +88,10 @@ import com.procesadortexto.shared.ui.MAX_ZOOM
 import com.procesadortexto.shared.ui.MIN_ZOOM
 import com.procesadortexto.shared.ui.InsertTableDialog
 import com.procesadortexto.shared.ui.NumberDialog
+import com.procesadortexto.shared.ui.ImageFrame
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
 import com.procesadortexto.shared.ui.HyperlinkDialog
 import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
@@ -383,6 +387,15 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
             val e = doc.editor
             @Suppress("UNUSED_VARIABLE") val v = state.version
             val hScroll = rememberScrollState()
+            val dropTarget = remember(state) {
+                object : DragAndDropTarget {
+                    override fun onDrop(event: DragAndDropEvent): Boolean {
+                        val images = state.files.droppedImages(event)
+                        state.insertImages(images)
+                        return images.isNotEmpty()
+                    }
+                }
+            }
             val rulerShift = if (state.ui.ruler) RULER_HEIGHT_DP else 0f
             Column(Modifier.fillMaxSize()) {
             if (state.ui.ruler) RulerBar(state, hScroll, state.viewportWidth, state.ui.dark)
@@ -414,6 +427,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             }
                         }
                     }
+                    // Soltar imágenes arrastradas desde otra app (pantalla dividida o escritorio, RF-012).
+                    .dragAndDropTarget(shouldStartDragAndDrop = { state.files.acceptsDrop(it) }, target = dropTarget)
                     .onKeyEvent { state.onDocumentKey(it) }
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
@@ -425,6 +440,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     cellSelection = e.selectedCellParagraphs(),
                     tableHandle = state.handleTable(),
                     highlights = state.findMatches(),
+                    imageFrame = state.selectedImageItem()?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
+                    imagePreview = state.imageResizePreview,
                     pointerIcon = when (state.hoverZone) {
                         is TableZone.Handle -> PointerIcon.Hand
                         is TableZone.Row, is TableZone.Column -> PointerIcon.Default
@@ -435,6 +452,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     runCatching { focus.requestFocus() }
                     state.onPointer(it)
                 },
+                capturesTouch = state::capturesTouch,
                 dark = state.ui.dark,
                 hScroll = hScroll,
             )
@@ -449,7 +467,10 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             else listOf("hipervinculo" to "Vínculo…")
                         // Clic derecho en el índice: actualizarlo, como "Actualizar campo" de Word (RF-018).
                         val onToc = state.editor?.let { e -> e.isInTableOfContents(e.selection.focus.paragraph) } == true
-                        val allItems = if (onToc) items + ("actualizarIndice" to "Actualizar índice") else items
+                        val onImage = state.editor?.selectedImage() != null
+                        val allItems = items +
+                            (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
+                            (if (onImage) listOf("tamanoImagen" to "Tamaño de imagen…") else emptyList())
                         for ((id, label) in allItems) {
                             val shortcut = state.config.shortcuts.label(id)
                             DropdownMenuItem(

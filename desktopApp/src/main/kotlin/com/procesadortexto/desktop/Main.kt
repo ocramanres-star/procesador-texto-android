@@ -1,5 +1,7 @@
 package com.procesadortexto.desktop
 
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import com.procesadortexto.shared.App
@@ -13,6 +15,7 @@ import java.awt.Frame
 import java.io.File
 
 /** Selectores de archivos de escritorio (Windows, plataforma secundaria, RNF-004). */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private object DesktopFileAccess : FileAccess {
     override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) {
         val dialog = FileDialog(null as Frame?, "Abrir documento", FileDialog.LOAD)
@@ -29,6 +32,44 @@ private object DesktopFileAccess : FileAccess {
         val file = dialog.file?.let { File(dialog.directory, it) }
         onPicked(file?.let { f -> SaveTarget(f.name) { bytes -> writeSafely(f, bytes) } })
     }
+
+    private val IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".gif")
+
+    override fun pickImage(onPicked: (PickedFile?) -> Unit) {
+        val dialog = FileDialog(null as Frame?, "Insertar imagen", FileDialog.LOAD)
+        dialog.setFilenameFilter { _, name -> IMAGE_EXTENSIONS.any { name.lowercase().endsWith(it) } }
+        dialog.isVisible = true
+        val file = dialog.file?.let { File(dialog.directory, it) }
+        onPicked(file?.let { f -> PickedFile(f.name) { f.readBytes() } })
+    }
+
+    /** Imagen del portapapeles (p. ej. una captura): se convierte a PNG (RF-012). */
+    override fun clipboardImage(): PickedFile? {
+        val cb = runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard }.getOrNull() ?: return null
+        val image = runCatching {
+            if (cb.isDataFlavorAvailable(java.awt.datatransfer.DataFlavor.imageFlavor)) cb.getData(java.awt.datatransfer.DataFlavor.imageFlavor) as? java.awt.Image else null
+        }.getOrNull() ?: return null
+        return PickedFile("Imagen") { pngBytes(image) }
+    }
+
+    override fun acceptsDrop(event: DragAndDropEvent): Boolean =
+        event.awtTransferable.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor)
+
+    override fun droppedImages(event: DragAndDropEvent): List<PickedFile> {
+        val t = event.awtTransferable
+        val files = runCatching { t.getTransferData(java.awt.datatransfer.DataFlavor.javaFileListFlavor) as List<*> }.getOrNull().orEmpty()
+        return files.filterIsInstance<File>().filter { f -> IMAGE_EXTENSIONS.any { f.name.lowercase().endsWith(it) } }
+            .map { f -> PickedFile(f.name) { f.readBytes() } }
+    }
+}
+
+private fun pngBytes(image: java.awt.Image): ByteArray {
+    val buffered = image as? java.awt.image.BufferedImage ?: java.awt.image.BufferedImage(
+        image.getWidth(null).coerceAtLeast(1), image.getHeight(null).coerceAtLeast(1), java.awt.image.BufferedImage.TYPE_INT_ARGB,
+    ).also { b -> b.createGraphics().apply { drawImage(image, 0, 0, null); dispose() } }
+    val out = java.io.ByteArrayOutputStream()
+    javax.imageio.ImageIO.write(buffered, "png", out)
+    return out.toByteArray()
 }
 
 /** Escribe a un temporal y lo sustituye de golpe, para no dejar nunca un archivo a medias (RNF-008). */

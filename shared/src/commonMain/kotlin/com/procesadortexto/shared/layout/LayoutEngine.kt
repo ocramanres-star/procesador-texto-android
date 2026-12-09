@@ -802,7 +802,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 TokenKind.TEXT -> if (t.text.isNotEmpty()) texts += TextItem(x, baseline - s.raise, t.text, s.face, s.size, s.color, pl.width, s.props.charSpacing)
                 TokenKind.TAB -> if (pl.leader != TabLeader.NONE) leader(pl, s, x, baseline, texts)
                 TokenKind.IMAGE -> t.image?.let { img ->
-                    texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description)
+                    texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description, line.paragraph, t.srcStart)
                 }
                 else -> {}
             }

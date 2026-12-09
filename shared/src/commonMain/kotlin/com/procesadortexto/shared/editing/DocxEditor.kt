@@ -3269,6 +3269,148 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return ok
     }
 
+    // ------------------------------------------------------------ Imágenes (RF-012, RF-027, DOCX-006)
+
+    /** Imagen seleccionada (la selección abarca justo una imagen en línea), con su tamaño en puntos. */
+    data class SelectedImage(val paragraph: Int, val offset: Int, val width: Float, val height: Float)
+
+    private fun prefixFor(uri: String, preferred: String): String {
+        val r = root ?: return preferred
+        r.attributes.firstOrNull { it.name.startsWith("xmlns:") && it.value == uri }?.let { return it.name.removePrefix("xmlns:") }
+        r.setAttribute("xmlns:$preferred", uri)
+        return preferred
+    }
+
+    private fun emu(pt: Float): String = (pt * 12700f).roundToInt().toString()
+
+    /**
+     * Inserta una imagen en línea en el cursor (Insertar > Imagen, pegar o arrastrar), como Word:
+     * la imagen va a word/media con su relación y en el texto un w:drawing/wp:inline con
+     * pic:pic. Su tamaño es el de sus píxeles a 96 ppp, reducido al ancho de la columna si no cabe.
+     */
+    fun insertImage(bytes: ByteArray, name: String = "Imagen"): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val format = ImageFormats.format(bytes)
+        val px = ImageFormats.pixelSize(bytes)
+        if (format == null || px == null) {
+            notice = "Solo se pueden insertar imágenes PNG, JPEG o GIF."
+            return false
+        }
+        var w = px.first * 72f / 96f
+        var h = px.second * 72f / 96f
+        val maxW = currentSection().columnWidth
+        if (w > maxW) { h *= maxW / w; w = maxW }
+        // La imagen va a su parte del paquete (no se deshace, como los estilos: sin uso, no molesta).
+        val pkg = document.pkg
+        var k = 1
+        while (pkg.part("/word/media/image$k.${format.extension}") != null) k++
+        val partName = "/word/media/image$k.${format.extension}"
+        pkg.addPart(partName, format.contentType, bytes, mainPartName, "$REL_NS/image")
+        val rid = pkg.relationships(mainPartName).first { it.targetPartName.equals(partName, ignoreCase = true) }.id
+        extraParts += partName.removePrefix("/")
+        extraParts += "[Content_Types].xml"
+        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(mainPartName).removePrefix("/")
+        val s = selection
+        return edit(selectionElements(s)) {
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            val drawing = drawingElement(ns(pos.p), rid, w, h, name)
+            Selection(insertNodesRaw(pos, listOf(drawing), 1, emptyList()).docPos)
+        }
+    }
+
+    private fun drawingElement(w: String, rid: String, width: Float, height: Float, name: String): XmlElement {
+        val wp = prefixFor(WP_NS, "wp")
+        val r = relPrefix()
+        val all = root!!.descendantsAndSelf().filter { it.localName == "docPr" }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        val id = ((all.maxOrNull() ?: 0) + 1).toString()
+        val cx = emu(width)
+        val cy = emu(height)
+        fun e(n: String, vararg a: Pair<String, String>) = OoxmlEdit.element(n, *a)
+        val graphic = e("a:graphic", "xmlns:a" to A_NS).apply {
+            addChild(e("a:graphicData", "uri" to PIC_NS).apply {
+                addChild(e("pic:pic", "xmlns:pic" to PIC_NS).apply {
+                    addChild(e("pic:nvPicPr").apply {
+                        addChild(e("pic:cNvPr", "id" to "0", "name" to name))
+                        addChild(e("pic:cNvPicPr"))
+                    })
+                    addChild(e("pic:blipFill").apply {
+                        addChild(e("a:blip", "$r:embed" to rid))
+                        addChild(e("a:stretch").apply { addChild(e("a:fillRect")) })
+                    })
+                    addChild(e("pic:spPr").apply {
+                        addChild(e("a:xfrm").apply {
+                            addChild(e("a:off", "x" to "0", "y" to "0"))
+                            addChild(e("a:ext", "cx" to cx, "cy" to cy))
+                        })
+                        addChild(e("a:prstGeom", "prst" to "rect").apply { addChild(e("a:avLst")) })
+                    })
+                })
+            })
+        }
+        return e("${w}drawing").apply {
+            addChild(e("$wp:inline", "distT" to "0", "distB" to "0", "distL" to "0", "distR" to "0").apply {
+                addChild(e("$wp:extent", "cx" to cx, "cy" to cy))
+                addChild(e("$wp:effectExtent", "l" to "0", "t" to "0", "r" to "0", "b" to "0"))
+                addChild(e("$wp:docPr", "id" to id, "name" to "$name $id"))
+                addChild(e("$wp:cNvGraphicFramePr").apply {
+                    addChild(e("a:graphicFrameLocks", "xmlns:a" to A_NS, "noChangeAspect" to "1"))
+                })
+                addChild(graphic)
+            })
+        }
+    }
+
+    /** w:drawing (en línea) que ocupa la posición [offset] del párrafo [i], o null. */
+    private fun drawingAt(i: Int, offset: Int): XmlElement? {
+        if (i !in paragraphs.indices) return null
+        val piece = view.scan(element(i)).pieces.firstOrNull { it.start == offset && it.length == 1 && it.kind == PieceKind.ATOM } ?: return null
+        val d = piece.node.descendantsAndSelf().firstOrNull { it.localName == "drawing" } ?: return null
+        return d.takeIf { it.childElements.any { c -> c.localName == "inline" } }
+    }
+
+    /** Imagen seleccionada, o null si la selección no es exactamente una imagen en línea. */
+    fun selectedImage(): SelectedImage? {
+        val s = selection
+        if (s.start.paragraph != s.end.paragraph || s.end.offset - s.start.offset != 1) return null
+        val d = drawingAt(s.start.paragraph, s.start.offset) ?: return null
+        val ext = d.descendantsAndSelf().firstOrNull { it.localName == "extent" } ?: return null
+        val cx = attr(ext, "cx")?.toFloatOrNull() ?: return null
+        val cy = attr(ext, "cy")?.toFloatOrNull() ?: return null
+        return SelectedImage(s.start.paragraph, s.start.offset, cx / 12700f, cy / 12700f)
+    }
+
+    /** Selecciona la imagen de [paragraph] en [offset] (clic sobre ella, como Word). */
+    fun imageSelection(paragraph: Int, offset: Int): Selection? =
+        drawingAt(paragraph, offset)?.let { Selection(DocPos(paragraph, offset), DocPos(paragraph, offset + 1)) }
+
+    /** Cambia el tamaño de la imagen seleccionada (wp:extent y a:ext), en puntos. */
+    fun resizeImage(width: Float, height: Float): Boolean {
+        val img = selectedImage() ?: return false
+        if (width < 1f || height < 1f) return false
+        val d = drawingAt(img.paragraph, img.offset) ?: return false
+        val s = selection
+        return edit(listOf(element(img.paragraph))) {
+            val cx = emu(width)
+            val cy = emu(height)
+            d.descendantsAndSelf().firstOrNull { it.localName == "extent" }?.let { it.setAttribute(it.attributes.first { a -> a.localName == "cx" }.name, cx); it.setAttribute(it.attributes.first { a -> a.localName == "cy" }.name, cy) }
+            d.descendantsAndSelf().firstOrNull { it.localName == "xfrm" }?.childElements?.firstOrNull { it.localName == "ext" }?.let {
+                it.setAttribute("cx", cx)
+                it.setAttribute("cy", cy)
+            }
+            s
+        }
+    }
+
+    /** Bytes de la imagen seleccionada, para copiarla y pegarla dentro de la app. */
+    fun selectedImageData(): ByteArray? {
+        val img = selectedImage() ?: return null
+        val d = drawingAt(img.paragraph, img.offset) ?: return null
+        val blip = d.descendantsAndSelf().firstOrNull { it.localName == "blip" } ?: return null
+        val rid = blip.attributes.firstOrNull { it.localName == "embed" }?.value ?: return null
+        val name = document.pkg.relationships(mainPartName).firstOrNull { it.id == rid }?.targetPartName ?: return null
+        return document.pkg.part(name)?.originalContent
+    }
+
     // ------------------------------------------------------------ Movimiento por texto
 
     private fun isSurrogatePairAt(text: String, i: Int) = i > 0 && i < text.length && text[i].isLowSurrogate() && text[i - 1].isHighSurrogate()
@@ -3411,6 +3553,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
         const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         const val HYPERLINK_REL = "$REL_NS/hyperlink"
+        const val WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+        const val A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        const val PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 
         /**
          * Dirección como la completa Word: "www.x.com" → "http://www.x.com", "a@b.es" →

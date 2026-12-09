@@ -69,8 +69,20 @@ class LineItem(
     val style: LineStyle = LineStyle.SOLID,
 ) : PageItem
 
-/** Imagen en línea (DOCX-006). Si [data] es null o no se puede decodificar, se dibuja un marco. */
-class ImageItem(val x: Float, val y: Float, val width: Float, val height: Float, val data: ByteArray?, val description: String) : PageItem
+/**
+ * Imagen en línea (DOCX-006). Si [data] es null o no se puede decodificar, se dibuja un marco.
+ * [paragraph] y [offset] dicen dónde está en el texto, para seleccionarla con un clic (RF-012).
+ */
+class ImageItem(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val data: ByteArray?,
+    val description: String,
+    val paragraph: Int = -1,
+    val offset: Int = -1,
+) : PageItem
 
 /**
  * Geometría de una línea para el cursor y la selección (RF-005); no se dibuja ni se imprime.

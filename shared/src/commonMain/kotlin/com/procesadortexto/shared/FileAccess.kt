@@ -1,5 +1,6 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.draganddrop.DragAndDropEvent
 import com.procesadortexto.shared.config.ConfigStorage
 
 /**
@@ -24,4 +25,16 @@ interface FileAccess {
 
     /** Elige otra carpeta para los archivos de configuración y la recuerda. */
     fun pickConfigFolder(onPicked: (ConfigStorage?) -> Unit) = onPicked(null)
+
+    /** Elige una imagen para Insertar > Imagen (RF-012): en Android, el selector del sistema. */
+    fun pickImage(onPicked: (PickedFile?) -> Unit) = onPicked(null)
+
+    /** Imagen del portapapeles del sistema (copiada en otra app), o null si no hay ninguna (RF-012). */
+    fun clipboardImage(): PickedFile? = null
+
+    /** El arrastre trae imágenes o archivos que se pueden soltar en el documento (RF-012). */
+    fun acceptsDrop(event: DragAndDropEvent): Boolean = false
+
+    /** Imágenes soltadas en el documento desde otra app (RF-012). */
+    fun droppedImages(event: DragAndDropEvent): List<PickedFile> = emptyList()
 }
