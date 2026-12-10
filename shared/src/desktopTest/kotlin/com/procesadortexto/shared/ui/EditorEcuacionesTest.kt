@@ -59,7 +59,8 @@ class EditorEcuacionesTest {
         state.softKeyboard.enter()
         assertNull(state.equationEdit)
         assertTrue("<m:oMathPara>" in state.body(), "en un párrafo vacío va en su propia línea")
-        assertEquals(depth + 1, state.editor!!.undoDepth, "un solo paso de deshacer")
+        // Cada cambio hecho dentro queda como un paso de deshacer (RF-019).
+        assertTrue(state.editor!!.undoDepth > depth + 1)
     }
 
     @Test
@@ -71,7 +72,7 @@ class EditorEcuacionesTest {
         assertTrue("<m:f>" in before, before)
         state.editor!!.select(state.editor!!.equationSelection(0, 0)!!)
         state.openEquation()
-        assertEquals("a/b", state.equationText)
+        assertEquals("〖a〗/〖b〗", state.equationText)
         state.write("+c")
         assertTrue(state.body() != before)
         state.cancelEquation()
@@ -197,6 +198,99 @@ class EditorEcuacionesTest {
         val before = state.equationValue
         state.pressTab()
         assertEquals(before, state.equationValue)
+    }
+
+    /** Teclas como las del teclado físico de la tablet: cada carácter es una pulsación. */
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    private fun AppState.keys(text: String) {
+        for (c in text) onDocumentKey(androidx.compose.ui.input.key.KeyEvent(androidx.compose.ui.input.key.Key.Unknown, androidx.compose.ui.input.key.KeyEventType.KeyDown, codePoint = c.code))
+    }
+
+    @Test
+    fun tabConElTecladoSaleDeCadaEstructura() {
+        // RF-019 (revisión de la 0.21.1): escrito tecla a tecla, Tab sale de la estructura en todas.
+        val casos = mapOf(
+            "sin x" to "sin⁡〖x〗+1", "cos(x)" to "cos⁡〖(x)〗+1", "x^2" to "x^〖2〗+1", "a/b" to "a/〖b〗+1",
+            "√x" to "√〖x〗+1", "x_1" to "x_〖1〗+1", "log y" to "log⁡〖y〗+1",
+        )
+        for ((typed, expected) in casos) {
+            val state = estado()
+            state.openEquation()
+            state.keys(typed)
+            state.pressTab()
+            state.keys("+1")
+            assertEquals(expected, state.equationText, typed)
+            assertTrue("<m:" in state.body())
+        }
+        // También si el sistema manda el Tab como texto (teclado en pantalla).
+        val state = estado()
+        state.openEquation()
+        state.keys("x^2")
+        state.softKeyboard.commitText("\t")
+        state.keys("+1")
+        assertEquals("x^〖2〗+1", state.equationText)
+    }
+
+    @Test
+    fun tabAlVolverAEditarUnaEcuacionYaEscrita() {
+        val state = estado()
+        state.openEquation()
+        state.keys("sin x")
+        state.pressTab()
+        state.keys("+y^2")
+        state.pressTab()
+        state.softKeyboard.enter()
+        assertNull(state.equationEdit)
+        // Se vuelve a entrar con la flecha: los huecos siguen agrupados y Tab sale de ellos.
+        state.pressLeft()
+        assertNotNull(state.equationEdit)
+        assertEquals("sin⁡〖x〗+y^〖2〗", state.equationText)
+        state.pressLeft()
+        state.pressLeft()
+        state.pressTab()
+        state.keys("−1")
+        assertEquals("sin⁡〖x〗+y^〖2〗−1", state.equationText)
+        // Y en el argumento de la función.
+        state.cancelEquation()
+        state.editor!!.select(state.editor!!.equationSelection(0, 0)!!)
+        state.openEquation(caretAtStart = true)
+        val afterX = state.equationText.indexOf('x') + 1
+        repeat(10) { if (state.equationValue.selection.start != afterX) state.pressRight() }
+        assertEquals(afterX, state.equationValue.selection.start)
+        state.pressTab()
+        state.keys("z")
+        assertEquals("sin⁡〖x〗z+y^〖2〗", state.equationText)
+    }
+
+    @Test
+    fun deshacerFueraDeLaEcuacionVaPasoAPaso() {
+        // RF-019: tras salir de la ecuación, Ctrl+Z deshace uno a uno los cambios hechos en ella.
+        val state = estado()
+        val depth = state.editor!!.undoDepth
+        state.openEquation()
+        state.keys("ab+c")
+        state.softKeyboard.enter()
+        assertNull(state.equationEdit)
+        fun shown() = state.editor!!.equationAt(0, 0)?.let { LinearMath.write(it.equation.row) }
+        assertEquals("ab+c", shown())
+        state.run("deshacer")
+        assertEquals("ab+", shown())
+        state.run("deshacer")
+        assertEquals("ab", shown())
+        state.run("deshacer")
+        assertEquals("a", shown())
+        state.run("deshacer")
+        assertNull(shown(), "el último paso quita la ecuación")
+        assertEquals(depth, state.editor!!.undoDepth)
+        state.run("rehacer")
+        state.run("rehacer")
+        assertEquals("ab", shown())
+        // Volver a una ecuación sin cambiarla no añade pasos.
+        state.editor!!.select(state.editor!!.equationSelection(0, 0)!!)
+        val before = state.editor!!.undoDepth
+        state.openEquation()
+        state.softKeyboard.enter()
+        assertEquals(before, state.editor!!.undoDepth)
     }
 
     @Test

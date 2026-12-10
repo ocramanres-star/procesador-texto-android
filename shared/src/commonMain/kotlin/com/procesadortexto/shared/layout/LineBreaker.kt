@@ -158,7 +158,7 @@ internal class LineBreaker(
         var pos = 0
         for (inline in p.inlines) {
             when (inline) {
-                is TextRun -> if (inline.pageField != null) {
+                is TextRun -> if (inline.pageField != null || inline.single) {
                     // Número de página (RF-033): ocupa una posición del texto, se dibuje con las cifras que se dibuje.
                     val from = out.size
                     addText(inline.text, inline.props, out, -1)

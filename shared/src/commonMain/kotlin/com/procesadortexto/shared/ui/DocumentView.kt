@@ -137,6 +137,8 @@ class Overlay(
     /** Encabezado o pie que se edita (su parte), o null en el cuerpo (RF-033); y su página. */
     val story: String? = null,
     val storyPage: Int = -1,
+    /** [story] es la parte de las notas al pie (RF-038), que se editan en su sitio como el cuerpo. */
+    val notesStory: Boolean = false,
 )
 
 /** Cursor (raya de [caret].height) y selección dentro de una ecuación, en puntos de su página. */
@@ -287,7 +289,7 @@ private fun PageCanvas(
         .pointerHoverIcon(overlay.pointerIcon)
         .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, onPointer) }
     val storyLabels = remember(page, overlay.story) {
-        if (overlay.story == null) emptyMap() else page.stories.associate { a ->
+        if (overlay.story == null || overlay.notesStory) emptyMap() else page.stories.associate { a ->
             a.partName + a.header to measurer.measure(
                 text = if (a.header) "Encabezado" else "Pie de página",
                 style = TextStyle(fontSize = (8f * REF).sp, color = STORY_COLOR),
@@ -315,9 +317,12 @@ private fun PageCanvas(
             block()
             drawContext.canvas.restore()
         }
-        if (page.stories.isNotEmpty()) faded(overlay.story == null) { for (a in page.stories) a.drawItems.forEach(::draw) }
+        // Las notas al pie (RF-038) se editan en su sitio, como el cuerpo.
+        val editingHeader = overlay.story != null && !overlay.notesStory
+        if (page.stories.isNotEmpty()) faded(!editingHeader) { for (a in page.stories) a.drawItems.forEach(::draw) }
         faded(overlay.story != null) { page.items.forEach(::draw) }
-        if (overlay.story != null) for (a in page.stories) {
+        page.notes?.let { n -> faded(editingHeader) { n.drawItems.forEach(::draw) } }
+        if (editingHeader) for (a in page.stories) {
             // Raya discontinua que separa el encabezado o pie del cuerpo, con su nombre.
             val y = (if (a.header) maxOf(a.bottom, page.bodyTop) else minOf(a.top, page.bodyBottom)) * s
             drawLine(STORY_COLOR, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f)))

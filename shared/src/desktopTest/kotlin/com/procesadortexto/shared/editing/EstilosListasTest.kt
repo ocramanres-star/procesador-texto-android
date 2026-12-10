@@ -274,8 +274,10 @@ class EstilosListasTest {
         assertFailsWith<ConfigException> {
             StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"numero\": \"1.\"", "\"numero\": \"x\"")))
         }
+        // Un "word" desconocido es un estilo propio (RF-062); repetido, no vale.
+        assertEquals("Cita rara", StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"word\": \"Quote\"", "\"word\": \"Cita rara\""))).styles[6].wordName)
         assertFailsWith<ConfigException> {
-            StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"word\": \"Quote\"", "\"word\": \"Cita rara\"")))
+            StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"word\": \"Quote\"", "\"word\": \"heading 1\"")))
         }
         assertEquals("lowerRoman" to "(%3)", StyleDefinitions.numberFormat("(i)", 2))
         assertEquals("upperLetter" to "%1)", StyleDefinitions.numberFormat("A)", 0))

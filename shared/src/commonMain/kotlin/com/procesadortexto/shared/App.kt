@@ -194,7 +194,7 @@ fun App(
                     title = title,
                     onCommand = state::run,
                     contexts = state.version.let {
-                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null }, "encabezado".takeIf { state.editor?.story != null })
+                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null }, "encabezado".takeIf { state.editor?.story != null && state.editor?.editingNotes == false })
                     },
                 )
                 }
@@ -260,6 +260,8 @@ fun App(
             state.imageBorderDialog?.let {
                 ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
             }
+            if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
+            state.styleEdit?.let { com.procesadortexto.shared.ui.StyleFormDialog(state, it) }
             state.paragraphDialog?.let {
                 ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
             }
@@ -575,6 +577,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     tableHandle = state.handleTable(),
                     highlights = state.findMatches(),
                     story = e.story,
+                    notesStory = e.editingNotes,
                     storyPage = e.storyPage,
                     imageFrame = state.selectedImageItem()?.takeIf { e.story == null }?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
                     imagePreview = state.imageResizePreview,

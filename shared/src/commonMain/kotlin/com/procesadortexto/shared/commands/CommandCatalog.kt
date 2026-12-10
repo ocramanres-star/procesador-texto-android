@@ -85,6 +85,7 @@ object CommandCatalog {
         CommandInfo("mostrarTodo", "Mostrar todo", "¶", "RF-031"),
         CommandInfo("parrafo", "Párrafo…", null, "RF-008"),
         CommandInfo("estilos", "Estilos", null, "RF-009"),
+        CommandInfo("cuadroEstilos", "Administrar estilos…", null, "RF-062"),
         // Edición
         CommandInfo("buscar", "Buscar", "🔍", "RF-013"),
         CommandInfo("reemplazar", "Reemplazar", null, "RF-013"),

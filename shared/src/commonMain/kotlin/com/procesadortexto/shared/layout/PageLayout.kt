@@ -24,12 +24,17 @@ class PageLayout(
     /** Zona del cuerpo: entre el encabezado y el pie. */
     val bodyTop: Float = 0f,
     val bodyBottom: Float = height,
+    /** Notas al pie de la página (RF-038), con la raya de separación, o null. */
+    val notes: StoryArea? = null,
 ) {
     /** Líneas de texto de la página, para colocar el cursor y la selección (Fase 3). */
     val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
 
-    /** Lo que se dibuja o imprime: encabezado y pie (detrás) y el cuerpo. */
-    val drawItems: List<PageItem> by lazy { if (stories.isEmpty()) items else stories.flatMap { it.drawItems } + items }
+    /** Lo que se dibuja o imprime: encabezado y pie (detrás), el cuerpo y las notas al pie. */
+    val drawItems: List<PageItem> by lazy { stories.flatMap { it.drawItems } + items + (notes?.drawItems ?: emptyList()) }
+
+    /** La misma página con otros encabezados y pies. */
+    fun withStories(areas: List<StoryArea>) = PageLayout(width, height, items, contentLeft, contentRight, areas, section, storyKind, bodyTop, bodyBottom, notes)
 }
 
 /**

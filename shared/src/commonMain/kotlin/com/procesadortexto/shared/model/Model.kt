@@ -24,7 +24,15 @@ class DocumentModel(
     val compatibilityMode: Int = 15,
     /** Encabezados y pies distintos en páginas pares e impares (w:evenAndOddHeaders de settings.xml, RF-033). */
     val evenAndOddHeaders: Boolean = false,
+    /** Notas al pie (RF-038), o null si el documento no tiene. */
+    val footnotes: NotesStory? = null,
 )
+
+/** Notas al pie (footnotes.xml, RF-038): el contenido de cada una por su w:id, en el orden de la parte. */
+class NotesStory(val partName: String, val notes: Map<String, List<Block>>) {
+    /** Todos los bloques, en el orden de la parte (para editarlas como un solo texto). */
+    val blocks: List<Block> by lazy { notes.values.flatten() }
+}
 
 /** Encabezado o pie de página (w:hdr / w:ftr, RF-033): su parte del paquete y su contenido. */
 class HeaderFooter(val partName: String, val blocks: List<Block>)
@@ -158,6 +166,8 @@ class TextRun(
     val props: RunProps,
     /** Campo de número de página de un encabezado o pie: el texto cambia en cada página (RF-033). */
     val pageField: PageField? = null,
+    /** Ocupa una sola posición del texto aunque tenga varias cifras (número de nota al pie, RF-038). */
+    val single: Boolean = false,
 ) : Inline
 
 /** Campos cuyo resultado depende de la página en la que se dibujan (RF-033). */

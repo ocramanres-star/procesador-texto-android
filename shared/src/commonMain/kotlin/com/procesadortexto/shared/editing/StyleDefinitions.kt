@@ -42,6 +42,9 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         return part.xml?.root
     }
 
+    /** Raíz de styles.xml (se crea si hace falta y [create]), para el cuadro Estilos (RF-062). */
+    fun root(create: Boolean): XmlElement? = stylesRoot(create)
+
     private fun touchNew(name: String) {
         touchedParts += name.removePrefix("/")
         touchedParts += "[Content_Types].xml"
@@ -49,10 +52,10 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
     }
 
     /** styleId del estilo de párrafo con ese nombre interno de Word, o null si el documento no lo tiene. */
-    fun findStyleId(wordName: String): String? {
+    fun findStyleId(wordName: String, type: String = "paragraph"): String? {
         val root = stylesRoot(create = false) ?: return null
         return root.childElements.firstOrNull { s ->
-            s.localName == "style" && attr(s, "type") == "paragraph" &&
+            s.localName == "style" && attr(s, "type") == type &&
                 s.childElements.firstOrNull { it.localName == "name" }?.let { attr(it, "val") }.equals(wordName, ignoreCase = true)
         }?.let { attr(it, "styleId") }
     }
@@ -81,27 +84,49 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
     }
 
     /** styleId del estilo; si el documento no lo tiene, lo añade desde estilos.json. Null si no se puede. */
+    /** Estilos que se están creando (para no dar vueltas si se basan unos en otros). */
+    private val creating = HashSet<String>()
+
     fun ensureStyle(wordName: String): String? {
-        findStyleId(wordName)?.let { return it }
-        val spec = config.byWordName(wordName) ?: return null
-        val root = stylesRoot(create = true) ?: return null
-        val w = prefix(root)
+        val spec = config.byWordName(wordName)
+        findStyleId(wordName, if (spec?.character == true) "character" else "paragraph")?.let { return it }
+        if (spec == null || !creating.add(spec.wordName.lowercase())) return null
+        try {
+            val root = stylesRoot(create = true) ?: return null
+            val w = prefix(root)
+            val numId = if (spec.wordName == "List Bullet") {
+                createList(bullet = true)
+            } else {
+                config.numberedListFor(spec.wordName)?.let { createList(bullet = false, levels = it.levels) }
+            }
+            val normalId = findStyleId("Normal")
+            val normal = config.byWordName("Normal")
+            // Basado en otro estilo de estilos.json (RF-062): se compara con él, como Word.
+            val parent = spec.basedOn?.takeIf { !it.equals("Normal", ignoreCase = true) && !it.equals(spec.wordName, ignoreCase = true) }
+            val parentSpec = parent?.let { config.byWordName(it) }?.takeIf { it.character == spec.character }
+            val parentId = parentSpec?.let { ensureStyle(it.wordName) }
+            val self = spec.next?.equals(spec.wordName, ignoreCase = true) == true
+            val nextId = spec.next?.takeIf { !self }?.let { ensureStyle(it) } ?: normalId
+            // Como Word: el styleId es el nombre sin espacios ni letras que no sean ASCII.
+            val id = newStyleId(root, SPANISH_IDS[spec.wordName] ?: spec.wordName)
+            val baseSpec = if (parentId != null) parentSpec else normal.takeIf { normalId != null }
+            val basedOnId = parentId ?: if (spec.character) null else normalId
+            root.addChild(styleElement(w, id, spec, baseSpec, normalId, numId, basedOnId, if (self) id else nextId))
+            return id
+        } finally {
+            creating.remove(spec.wordName.lowercase())
+        }
+    }
+
+    /** styleId nuevo a partir de un nombre, como Word: sin espacios ni letras que no sean ASCII, y sin repetir. */
+    fun newStyleId(root: XmlElement, name: String): String {
         val used = root.childElements.mapNotNull { attr(it, "styleId") }.toSet()
-        // Como Word: el styleId es el nombre sin espacios ni letras que no sean ASCII.
-        var id = SPANISH_IDS[spec.wordName] ?: spec.wordName.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.ifEmpty { "Estilo" }
+        var id = name.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.ifEmpty { "Estilo" }
         if (id in used) {
             var k = 1
             while ("$id$k" in used) k++
             id = "$id$k"
         }
-        val numId = if (spec.wordName == "List Bullet") {
-            createList(bullet = true)
-        } else {
-            config.numberedListFor(spec.wordName)?.let { createList(bullet = false, levels = it.levels) }
-        }
-        val normalId = findStyleId("Normal")
-        val normal = config.byWordName("Normal")
-        root.addChild(styleElement(w, id, spec, normal.takeIf { normalId != null }, normalId, numId))
         return id
     }
 
@@ -199,6 +224,52 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         })
         r.addChild(st)
         return id
+    }
+
+    /**
+     * Estilos de las notas al pie como los de Word (RF-038): "footnote text" (Texto nota pie,
+     * 10 pt sin espacio después) y "footnote reference" (Ref. de nota al pie, superíndice).
+     * Devuelve sus styleId (párrafo, carácter).
+     */
+    fun ensureFootnoteStyles(): Pair<String?, String?> {
+        val text = find(stylesRoot(create = false), "paragraph", "footnote text") ?: run {
+            val r = stylesRoot(create = true) ?: return null to null
+            val w = prefix(r)
+            val id = newStyleId(r, "Textonotapie")
+            val st = XmlElement("${w}style")
+            st.setAttribute("${w}type", "paragraph")
+            st.setAttribute("${w}styleId", id)
+            st.addChild(el("${w}name", "${w}val" to "footnote text"))
+            findStyleId("Normal")?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) }
+            st.addChild(el("${w}uiPriority", "${w}val" to "99"))
+            st.addChild(XmlElement("${w}semiHidden"))
+            st.addChild(XmlElement("${w}unhideWhenUsed"))
+            st.addChild(XmlElement("${w}pPr").apply { addChild(el("${w}spacing", "${w}after" to "0", "${w}line" to "240", "${w}lineRule" to "auto")) })
+            st.addChild(XmlElement("${w}rPr").apply {
+                addChild(el("${w}sz", "${w}val" to "20"))
+                addChild(el("${w}szCs", "${w}val" to "20"))
+            })
+            r.addChild(st)
+            id
+        }
+        val ref = find(stylesRoot(create = false), "character", "footnote reference") ?: run {
+            val r = stylesRoot(create = true) ?: return text to null
+            val w = prefix(r)
+            val id = newStyleId(r, "Refdenotaalpie")
+            val st = XmlElement("${w}style")
+            st.setAttribute("${w}type", "character")
+            st.setAttribute("${w}styleId", id)
+            st.addChild(el("${w}name", "${w}val" to "footnote reference"))
+            r.childElements.firstOrNull { it.localName == "style" && attr(it, "type") == "character" && attr(it, "default") == "1" }
+                ?.let { d -> attr(d, "styleId")?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) } }
+            st.addChild(el("${w}uiPriority", "${w}val" to "99"))
+            st.addChild(XmlElement("${w}semiHidden"))
+            st.addChild(XmlElement("${w}unhideWhenUsed"))
+            st.addChild(XmlElement("${w}rPr").apply { addChild(el("${w}vertAlign", "${w}val" to "superscript")) })
+            r.addChild(st)
+            id
+        }
+        return text to ref
     }
 
     private fun find(r: XmlElement?, type: String, name: String) = r?.childElements?.firstOrNull { s ->
@@ -336,23 +407,36 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
          * w:style de un estilo de estilos.json. Si se basa en Normal ([normal] no es null), solo
          * se escribe lo que cambia respecto a Normal, como Word.
          */
-        fun styleElement(w: String, id: String, spec: StyleSpec, normal: StyleSpec?, normalId: String?, numId: String?): XmlElement {
+        fun styleElement(
+            w: String, id: String, spec: StyleSpec, normal: StyleSpec?, normalId: String?, numId: String?,
+            basedOnId: String? = normalId, nextId: String? = normalId,
+        ): XmlElement {
             val isNormal = spec.wordName == "Normal"
             val heading = spec.wordName.startsWith("heading ")
             val s = XmlElement("${w}style")
-            s.setAttribute("${w}type", "paragraph")
+            s.setAttribute("${w}type", if (spec.character) "character" else "paragraph")
             if (isNormal) s.setAttribute("${w}default", "1")
+            val isList = numId != null || spec.wordName.startsWith("List ")
+            // Estilo propio (no de Word), como los que crea el cuadro Estilos (RF-062).
+            val custom = StylesConfig.KNOWN_WORD_NAMES.none { it.equals(spec.wordName, ignoreCase = true) } && !isList
+            if (custom) s.setAttribute("${w}customStyle", "1")
             s.setAttribute("${w}styleId", id)
             s.addChild(el("${w}name", "${w}val" to spec.wordName))
-            if (!isNormal && normalId != null) s.addChild(el("${w}basedOn", "${w}val" to normalId))
-            val isList = numId != null || spec.wordName.startsWith("List ")
-            if (!isNormal && normalId != null && spec.wordName != "Quote" && !isList) s.addChild(el("${w}next", "${w}val" to normalId))
+            if (!isNormal && basedOnId != null) s.addChild(el("${w}basedOn", "${w}val" to basedOnId))
+            if (!isNormal && !spec.character && nextId != null && nextId != id && spec.wordName != "Quote" && !isList) s.addChild(el("${w}next", "${w}val" to nextId))
             (UI_PRIORITY[spec.wordName] ?: 99).takeIf { it > 0 }?.let { s.addChild(el("${w}uiPriority", "${w}val" to it.toString())) }
             if (spec.wordName in UI_PRIORITY && isList) s.addChild(el("${w}unhideWhenUsed"))
             s.addChild(el("${w}qFormat"))
             val base = normal ?: StyleSpec("", "", "", 0f, alignment = "", lineSpacing = -1f, spaceBeforePt = -1f, spaceAfterPt = -1f)
 
             val pPr = XmlElement("${w}pPr")
+            if (!spec.character && (spec.borderTop != base.borderTop || spec.borderBottom != base.borderBottom)) {
+                val bdr = XmlElement("${w}pBdr")
+                for ((side, on) in listOf("top" to spec.borderTop, "bottom" to spec.borderBottom)) {
+                    bdr.addChild(if (on) el("$w$side", "${w}val" to "single", "${w}sz" to "4", "${w}space" to "1", "${w}color" to "auto") else el("$w$side", "${w}val" to "nil"))
+                }
+                pPr.addChild(bdr)
+            }
             if (heading) {
                 pPr.addChild(el("${w}keepNext"))
                 pPr.addChild(el("${w}keepLines"))
@@ -360,18 +444,24 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
             if (numId != null) {
                 pPr.addChild(XmlElement("${w}numPr").apply { addChild(el("${w}numId", "${w}val" to numId)) })
             }
-            if (spec.spaceBeforePt != base.spaceBeforePt || spec.spaceAfterPt != base.spaceAfterPt || spec.lineSpacing != base.lineSpacing) {
+            if (!spec.character && (spec.spaceBeforePt != base.spaceBeforePt || spec.spaceAfterPt != base.spaceAfterPt || spec.lineSpacing != base.lineSpacing || spec.lineRule != base.lineRule)) {
                 pPr.addChild(
                     el(
                         "${w}spacing",
                         "${w}before" to twipsFromPt(spec.spaceBeforePt).toString(),
                         "${w}after" to twipsFromPt(spec.spaceAfterPt).toString(),
-                        "${w}line" to line(spec.lineSpacing).toString(),
-                        "${w}lineRule" to "auto",
+                        "${w}line" to (if (spec.lineRule == "auto") line(spec.lineSpacing) else twipsFromPt(spec.lineSpacing)).toString(),
+                        "${w}lineRule" to spec.lineRule,
                     ),
                 )
             }
-            if (spec.alignment != base.alignment && !(normal == null && spec.alignment == "left")) pPr.addChild(el("${w}jc", "${w}val" to spec.alignment))
+            if (!spec.character && (spec.indentLeftCm != base.indentLeftCm || spec.indentRightCm != base.indentRightCm || spec.firstLineCm != base.firstLineCm)) {
+                val attrs = arrayListOf("${w}left" to twipsFromCm(spec.indentLeftCm).toString(), "${w}right" to twipsFromCm(spec.indentRightCm).toString())
+                if (spec.firstLineCm < 0f) attrs += "${w}hanging" to twipsFromCm(-spec.firstLineCm).toString()
+                else attrs += "${w}firstLine" to twipsFromCm(spec.firstLineCm).toString()
+                pPr.addChild(el("${w}ind", *attrs.toTypedArray()))
+            }
+            if (!spec.character && spec.alignment != base.alignment && !(normal == null && spec.alignment == "left")) pPr.addChild(el("${w}jc", "${w}val" to spec.alignment))
             if (heading) pPr.addChild(el("${w}outlineLvl", "${w}val" to (spec.wordName.last() - '1').toString()))
             if (pPr.childElements.isNotEmpty()) s.addChild(pPr)
 
@@ -387,6 +477,7 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
                 rPr.addChild(if (spec.italic) el("${w}i") else el("${w}i", "${w}val" to "0"))
                 rPr.addChild(if (spec.italic) el("${w}iCs") else el("${w}iCs", "${w}val" to "0"))
             }
+            if (spec.underline != base.underline) rPr.addChild(el("${w}u", "${w}val" to if (spec.underline) "single" else "none"))
             if (spec.color != base.color && (spec.color != null || normal != null)) rPr.addChild(el("${w}color", "${w}val" to (spec.color ?: "auto")))
             if (spec.sizePt != base.sizePt) {
                 val half = (spec.sizePt * 2).roundToInt().toString()

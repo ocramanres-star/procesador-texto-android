@@ -112,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 8,
+  "version": 9,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
@@ -130,7 +130,7 @@ internal object Defaults {
         { "nombre": "Portapapeles", "botones": ["pegar", "pegadoEspecial", "cortar", "copiar", "copiarFormato", "copiarEstilo"] },
         { "nombre": "Fuente", "botones": ["fuente", "tamanoFuente", "aumentarTamano", "reducirTamano", "negrita", "cursiva", "subrayado", "tachado", "subindice", "superindice", "colorFuente", "resaltado", "borrarFormato"] },
         { "nombre": "Párrafo", "botones": ["vinetas", "listaNumerada", "disminuirSangria", "aumentarSangria", "alinearIzquierda", "centrar", "alinearDerecha", "justificar", "interlineado", "mostrarTodo", "parrafo"] },
-        { "nombre": "Estilos", "botones": ["estilos"] },
+        { "nombre": "Estilos", "botones": ["estilos", "cuadroEstilos"] },
         { "nombre": "Edición", "botones": ["buscar", "reemplazar", "seleccionarTodo"] }
       ]
     },

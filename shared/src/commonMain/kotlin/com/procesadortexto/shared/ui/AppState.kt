@@ -684,6 +684,29 @@ class AppState(
             y > pg.bodyBottom -> false
             else -> null
         }
+        // Notas al pie (RF-038), como Word: un clic en una nota la abre y coloca el cursor; un doble
+        // clic en el texto vuelve a él.
+        val inNotes = pg.notes?.let { y >= it.top && y <= it.bottom } == true
+        if (e.story == null && inNotes) {
+            if (!press) return false
+            composer.reset()
+            e.enterNotes()
+            caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+            changed()
+            return true
+        }
+        if (e.editingNotes) {
+            if (inNotes) return false
+            if (press && p.clicks >= 2) {
+                composer.reset()
+                if (zone == null) {
+                    e.exitStory()
+                    caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+                } else e.enterStory(page, zone)
+                changed()
+            }
+            return p.kind != PagePointer.Kind.HOVER
+        }
         if (e.story == null) {
             if (!press || p.clicks < 2 || zone == null) return false
             composer.reset()
@@ -795,6 +818,13 @@ class AppState(
         return (end + 1).coerceAtMost(text.length)
     }
 
+    /** Tab en la ecuación: sale de la estructura actual (también si llega por el teclado en pantalla). */
+    private fun equationTab() {
+        composer.reset()
+        val v = equationValue
+        exitStructure(v.text, v.selection.min)?.let { setEquationCaret(it) }
+    }
+
     /** Un cursor que cae justo en un hueco ⬚ lo selecciona, para escribir encima (como Word). */
     private fun snapToPlaceholder(v: androidx.compose.ui.text.input.TextFieldValue): androidx.compose.ui.text.input.TextFieldValue {
         val k = v.selection.start
@@ -828,6 +858,27 @@ class AppState(
             equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
             return
         }
+        // Nombre de función (sin, cos, log…) seguido de espacio o paréntesis: se convierte en la
+        // estructura de función, con el argumento en un hueco del que se sale con Tab (RF-019).
+        if ((text == " " || text == "(") && a == b) {
+            var i = a
+            while (i > 0 && v.text[i - 1].isLetter()) i--
+            val name = v.text.substring(i, a)
+            val free = i == 0 || !v.text[i - 1].isLetter() && v.text[i - 1] != '\\'
+            if (free && name in com.procesadortexto.shared.math.MathChars.FUNCTIONS) {
+                val apply = com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY
+                val slot = if (text == "(") "〖(⬚)〗" else "〖⬚〗"
+                val t = v.text.substring(0, a) + apply + slot + v.text.substring(a)
+                val hole = a + apply.length + slot.indexOf('⬚')
+                equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(hole, hole + 1))
+                return
+            }
+        }
+        // ")" escrito justo antes de un ")" que ya estaba: se pasa por encima, como al cerrar el argumento.
+        if (text == ")" && a == b && v.text.getOrNull(a) == ')') {
+            equationValue = v.copy(selection = androidx.compose.ui.text.TextRange(a + 1))
+            return
+        }
         editEquationValue(androidx.compose.ui.text.input.TextFieldValue(v.text.substring(0, a) + text + v.text.substring(b), androidx.compose.ui.text.TextRange(a + text.length)))
     }
 
@@ -859,7 +910,7 @@ class AppState(
         val ref = e.selectedEquation()
         if (ref != null) {
             clearEquationHistory()
-            equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row), ref, isNew = false)
+            equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row, grouped = true), ref, isNew = false)
             val t = equationEdit!!.initial
             equationState = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(if (caretAtStart) 0 else t.length))
             previewEquation(t)
@@ -1039,12 +1090,16 @@ class AppState(
         val row = com.procesadortexto.shared.math.LinearMath.parse(text, equationShortcuts)
         // Una ecuación que se queda vacía al salir de ella desaparece (como en Word).
         val empty = row.isEmpty() || text.isBlank()
-        if (d.isNew) {
-            if (!empty) e.insertEquation(row)
-        } else if (empty) {
-            e.equationSelection(d.ref.paragraph, d.ref.offset)?.let { e.select(it); e.deleteSelection() }
-        } else if (text != d.initial) {
-            e.replaceEquation(d.ref, row)
+        if (empty) {
+            if (!d.isNew) e.equationSelection(d.ref.paragraph, d.ref.offset)?.let { e.select(it); e.deleteSelection() }
+        } else {
+            // Cada cambio hecho dentro de la ecuación queda como un paso de deshacer, para poder
+            // deshacerlos uno a uno también después de salir de ella (RF-019, Ocram 2026-12-10).
+            val steps = equationPath(d, text)
+            if (d.isNew) e.insertEquation(com.procesadortexto.shared.math.LinearMath.parse(steps.first(), equationShortcuts))
+            e.batch {
+                for (t in steps.drop(if (d.isNew) 1 else 0)) e.replaceEquation(d.ref, com.procesadortexto.shared.math.LinearMath.parse(t, equationShortcuts))
+            }
         }
         // El cursor queda detrás de la ecuación, para seguir escribiendo (o donde estaba, si se ha quitado).
         if (!empty) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset + 1)))
@@ -1053,6 +1108,21 @@ class AppState(
         keepView = true
         changed()
         focusRequests++
+    }
+
+    /**
+     * Textos por los que ha pasado la ecuación hasta [final], en orden y sin repetir, quitando el
+     * de partida (y los vacíos del principio de una nueva): cada uno será un paso de deshacer.
+     */
+    private fun equationPath(d: EquationEdit, final: String): List<String> {
+        val out = ArrayList<String>()
+        for (t in equationUndo.map { it.text } + final) {
+            if (out.isEmpty() && (if (d.isNew) t.isBlank() else t == d.initial)) continue
+            if (out.lastOrNull() != t) out += t
+        }
+        // Sin cambios: una nueva se inserta tal cual; una que ya estaba no deja ningún paso.
+        if (out.isEmpty() && d.isNew) out += final
+        return out.takeLast(MAX_EQUATION_STEPS)
     }
 
     /** Cancelar (Esc): el documento queda como estaba antes de abrir la barra. */
@@ -1138,6 +1208,80 @@ class AppState(
         }
         findFocusRequests++
         ownFocus = true
+    }
+
+    // ---------------------------------------------------------- Cuadro Estilos (RF-062)
+
+    /** Cuadro Estilos abierto. */
+    var stylesDialog by mutableStateOf(false)
+
+    /** Modificar estilo (o Nuevo estilo si [id] es null) abierto con [form]. */
+    data class StyleEdit(val id: String?, val form: com.procesadortexto.shared.editing.StyleForm)
+
+    var styleEdit by mutableStateOf<StyleEdit?>(null)
+
+    /** Estilos de la lista del cuadro (se recalculan al cambiar el documento). */
+    fun styleEntries(): List<com.procesadortexto.shared.editing.StyleEntry> = version.let { editor?.styleList() }.orEmpty()
+
+    /** Estilo del cursor, para marcarlo en la lista. */
+    fun currentStyleId(): String? = version.let { editor?.currentStyleId() }
+
+    fun applyStyleEntry(id: String) {
+        editing { resolveStyleId(id)?.let { applyStyleById(it) } ?: false }
+    }
+
+    fun modifyStyle(id: String) {
+        val e = editor ?: return
+        val real = e.resolveStyleId(id) ?: return
+        changed()
+        styleEdit = StyleEdit(real, e.styleForm(real) ?: return)
+    }
+
+    fun newStyle(character: Boolean = false) {
+        styleEdit = StyleEdit(null, editor?.newStyleForm(character) ?: return)
+    }
+
+    /** Aceptar en Modificar estilo: cambia el estilo (y, con [forNewDocuments], también estilos.json). */
+    fun acceptStyle(form: com.procesadortexto.shared.editing.StyleForm, forNewDocuments: Boolean): Boolean {
+        val edit = styleEdit ?: return false
+        var id: String? = null
+        editing { saveStyle(edit.id, form).also { id = it } != null }
+        val saved = id ?: return false
+        styleEdit = null
+        if (forNewDocuments) saveStyleForNewDocuments(saved)
+        return true
+    }
+
+    fun cancelStyle() {
+        styleEdit = null
+    }
+
+    /** Fuentes y colores que ofrece Modificar estilo (los mismos que la cinta). */
+    val styleFonts: List<String> get() = Menus.FONT_MENU
+    val styleColors: List<Pair<String, String>> get() = Menus.FONT_COLORS
+
+    /** "Documentos nuevos basados en esta plantilla": el estilo pasa también a estilos.json (RF-062). */
+    private fun saveStyleForNewDocuments(id: String) {
+        val spec = editor?.styleSpecOf(id) ?: return
+        try {
+            val text = storage.read(AppConfig.ESTILOS) ?: com.procesadortexto.shared.config.Defaults.ESTILOS
+            val updated = com.procesadortexto.shared.config.StylesConfig.upsertStyle(text, spec)
+            // Solo se guarda si el archivo sigue siendo válido.
+            com.procesadortexto.shared.config.StylesConfig.parse(Json.parse(updated))
+            storage.write(AppConfig.ESTILOS, updated)
+            loadConfig()
+            show("Estilo ${spec.name} guardado también en estilos.json para documentos nuevos.")
+        } catch (e: Exception) {
+            show("No se ha podido guardar el estilo en estilos.json: ${e.message}", true)
+        }
+    }
+
+    fun deleteStyleEntry(id: String) {
+        editing { deleteStyle(id) }
+    }
+
+    fun updateStyleFromSelection(id: String) {
+        editing { resolveStyleId(id)?.let { updateStyleToMatchSelection(it) } ?: false }
     }
 
     // ---------------------------------------------------------- Cuadro Párrafo y brocha (RF-008, RF-039)
@@ -1661,11 +1805,21 @@ class AppState(
             },
             menu = {
                 val current = version.let { editor?.currentStyleWordName() }
-                config.styles.styles.map { st ->
+                val fromConfig = config.styles.styles.filter { !it.character }.map { st ->
                     MenuOption(st.name, checked = current.equals(st.wordName, ignoreCase = true)) { editing { applyStyle(st.wordName) } }
                 }
+                // Los estilos de párrafo propios del documento (creados en el cuadro Estilos) también salen.
+                val known = config.styles.styles.map { it.wordName.lowercase() }.toSet()
+                val own = version.let { editor?.styleList() }.orEmpty().filter { !it.character && !it.builtIn && it.wordName.lowercase() !in known }.map { st ->
+                    MenuOption(st.name, checked = current.equals(st.wordName, ignoreCase = true)) { editing { applyStyleById(st.id) } }
+                }
+                fromConfig + own
             },
         )
+        // Notas al pie (RF-038).
+        m["notaPie"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { editing { insertFootnote() } }
+        // Cuadro Estilos (RF-062): crear, modificar y eliminar estilos.
+        m["cuadroEstilos"] = CommandHandler(enabled = ::canEdit) { stylesDialog = true }
         m["vinetas"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = true) } }) { editing { toggleList(bullet = true) } }
         m["listaNumerada"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = false) } }) { editing { toggleList(bullet = false) } }
         m["mostrarTodo"] = CommandHandler(checked = { showMarks }) { showMarks = !showMarks }
@@ -2415,8 +2569,7 @@ class AppState(
             Key.Tab -> {
                 // Tab: sale de la estructura en la que está el cursor (raíz, fracción, índice, función…),
                 // igual en todas; fuera de cualquier estructura no hace nada (Ocram, 2026-12-10).
-                composer.reset()
-                exitStructure(text, sel.min)?.let { setEquationCaret(it) }
+                equationTab()
                 return true
             }
             // Las flechas recorren la ecuación ya construida (numerador, índices, huecos…), como Word;
@@ -2528,7 +2681,10 @@ class AppState(
         override fun commitText(raw: String) {
             // El sistema puede mandar ˆ (tecla muerta de Android): se escribe ^ (teclado.json).
             val text = config.keyboard.current?.normalize(raw) ?: raw
-            if (equationEdit != null) typeInEquation(text) else editing { type(text) }
+            if (equationEdit != null) {
+                // El sistema puede mandar la tecla Tab como texto: en la ecuación sale de la estructura.
+                if (text == "\t") equationTab() else typeInEquation(text)
+            } else editing { type(text) }
         }
 
         override fun deleteBefore(count: Int) {
@@ -2821,6 +2977,8 @@ class AppState(
         /** Lo que une las partes de una estructura en el formato lineal: fracción, índices, n-aria, límites. */
         private val STRUCTURE_JOINERS = setOf('/', '^', '_', '▒', '┬', '┴', '¦')
 
+        /** Pasos de deshacer que deja una ecuación al salir de ella (los más recientes). */
+        const val MAX_EQUATION_STEPS = 200
         val STRUCTURE_KEYS = setOf("^", "_", "/", "√")
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",

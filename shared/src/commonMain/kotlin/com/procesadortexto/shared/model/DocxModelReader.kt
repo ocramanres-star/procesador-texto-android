@@ -102,12 +102,63 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             ?: return DocumentModel(emptyList(), SectionSetup(), listOf("No se ha podido leer el texto del documento."))
         val blocks = readBlocks(body, TableContext.NONE)
         val finalSection = body.child("sectPr")?.let { section(it) } ?: SectionSetup()
+        val footnotes = readFootnotes()
         val notices = buildList {
             if (anchoredDrawings > 0) add("Hay $anchoredDrawings imagen(es) o forma(s) flotante(s) que todavía no se dibujan (Fase 4).")
             if (vmlObjects > 0) add("Hay $vmlObjects objeto(s) antiguo(s) (VML) que todavía no se dibujan.")
-            if (footnoteCounter > 0 || endnoteCounter > 0) add("Las notas al pie se numeran, pero su texto todavía no se dibuja.")
+            if (endnoteCounter > 0) add("Las notas al final se numeran, pero su texto todavía no se dibuja.")
         }
-        return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode, evenAndOddHeaders)
+        return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode, evenAndOddHeaders, footnotes)
+    }
+
+    /** Parte de las notas al pie (footnotes.xml), o null. */
+    private val footnotesPartName: String? by lazy {
+        mainRelationships.values.firstOrNull { it.type.endsWith("/footnotes") && !it.isExternal }?.targetPartName
+    }
+
+    /** Número de cada nota al pie: el orden de su referencia en el documento (RF-038, como Word). */
+    private val footnoteNumbers: Map<String, Int> by lazy {
+        val out = LinkedHashMap<String, Int>()
+        fun visit(e: XmlElement) {
+            if (e.localName == "footnoteReference" && e.attr("customMarkFollows") == null) e.attr("id")?.let { if (it !in out) out[it] = out.size + 1 }
+            e.childElements.forEach(::visit)
+        }
+        doc.mainDocument?.root?.let(::visit)
+        out
+    }
+
+    /** Número de la nota al pie que contiene [node] (para w:footnoteRef), o null. */
+    private fun noteNumberAt(node: XmlElement): Int? {
+        var e: XmlElement? = node
+        while (e != null && e.localName != "footnote") e = e.parent
+        return e?.attr("id")?.let { footnoteNumbers[it] }
+    }
+
+    /**
+     * Notas al pie con referencia en el texto (RF-038, DOCX-011): su contenido, en el orden de
+     * footnotes.xml. Las de separación (w:type) no se leen como texto.
+     */
+    private fun readFootnotes(): NotesStory? {
+        val partName = footnotesPartName ?: return null
+        val root = doc.pkg.part(partName)?.xml?.root ?: return null
+        val savedRels = relationships
+        relationships = doc.pkg.relationships(partName).associateBy { it.id }
+        story = partName
+        paragraphCounter = 0
+        try {
+            val notes = LinkedHashMap<String, List<Block>>()
+            for (f in root.children("footnote")) {
+                val type = f.attr("type")
+                if (type != null && type != "normal") continue
+                val id = f.attr("id") ?: continue
+                if (id !in footnoteNumbers) continue
+                notes[id] = readBlocks(f, TableContext.NONE)
+            }
+            return NotesStory(partName, notes)
+        } finally {
+            relationships = savedRels
+            story = null
+        }
     }
 
     private enum class TableContext { NONE, IN_TABLE }
@@ -260,10 +311,16 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val props = runProps(r, paragraphRun)
         if (props.hidden) return
 
+        fun noteMark(number: String, node: XmlElement, kind: PieceKind) {
+            if (fields.inInstruction) return
+            out += TextRun(number, props, single = true)
+            src.add(NOTE_MARK, node, kind)
+        }
+
         fun text(s: String, node: XmlElement, kind: PieceKind) {
             if (fields.inInstruction || s.isEmpty()) return
             val last = out.lastOrNull()
-            if (last is TextRun && last.pageField == null && last.props == props) out[out.size - 1] = TextRun(last.text + s, props) else out += TextRun(s, props)
+            if (last is TextRun && last.pageField == null && !last.single && last.props == props) out[out.size - 1] = TextRun(last.text + s, props) else out += TextRun(s, props)
             src.add(s, node, kind)
         }
 
@@ -310,7 +367,14 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                         }
                     }
                 }
-                "footnoteReference" -> if (c.attr("customMarkFollows") == null) text((++footnoteCounter).toString(), c, PieceKind.PROTECTED)
+                // Llamada de nota al pie (RF-038): ocupa una posición, tenga las cifras que tenga, y se
+                // puede borrar como un carácter (su nota se va con ella).
+                "footnoteReference" -> if (c.attr("customMarkFollows") == null) {
+                    footnoteCounter++
+                    noteMark((c.attr("id")?.let { footnoteNumbers[it] } ?: footnoteCounter).toString(), c, PieceKind.ATOM)
+                }
+                // Número de la nota dentro de su texto (RF-038).
+                "footnoteRef" -> noteNumberAt(c)?.let { noteMark(it.toString(), c, PieceKind.PROTECTED) }
                 "endnoteReference" -> if (c.attr("customMarkFollows") == null) text(Numbering.format(++endnoteCounter, "lowerRoman"), c, PieceKind.PROTECTED)
                 "drawing" -> if (drawing(c, props, out)) src.add("\uFFFC", c, PieceKind.ATOM)
                 "pict", "object" -> vmlObjects++
@@ -597,6 +661,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
 
     /** Herramientas que necesita el editor para consultar estilos sin volver a leer todo. */
     inner class EditingView {
+        /** Hoja de estilos con la herencia resuelta (cuadro Estilos, RF-062). */
+        internal val styleSheet: StyleSheet get() = styles
+
         /** Texto visible y trozos de un w:p, igual que al dibujarlo. */
         fun scan(p: XmlElement): ParagraphSource {
             val src = SourceBuilder()
@@ -642,6 +709,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     companion object {
         /** Carácter que ocupa una ecuación en el texto del párrafo (un solo elemento, RF-019). */
         const val EQUATION_MARK = "\u2063"
+
+        /** Carácter que ocupa en el texto la llamada o el número de una nota al pie (RF-038). */
+        const val NOTE_MARK = "\uFFFC"
 
         /** Texto provisional de un campo de número de página: el maquetador pone el de cada página (RF-033). */
         const val PAGE_FIELD_TEXT = "#"
