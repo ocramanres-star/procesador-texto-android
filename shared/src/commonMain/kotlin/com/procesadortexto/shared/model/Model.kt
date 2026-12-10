@@ -138,8 +138,63 @@ class LineBreak(val props: RunProps) : Inline
 class PageBreak(val props: RunProps) : Inline
 class ColumnBreak(val props: RunProps) : Inline
 
+/** Ecuación (m:oMath, DOCX-014): se dibuja con el motor de ecuaciones y se edita entera (RF-019). */
+class EquationInline(val equation: com.procesadortexto.shared.math.MathEquation, val props: RunProps) : Inline
+
 /** Imagen en línea con el texto (wp:inline, DOCX-006). [data] son los bytes PNG/JPEG/GIF, si se pueden leer. */
-class InlineImage(val width: Float, val height: Float, val data: ByteArray?, val props: RunProps, val description: String = "") : Inline
+class InlineImage(
+    val width: Float,
+    val height: Float,
+    val data: ByteArray?,
+    val props: RunProps,
+    val description: String = "",
+    /** Recorte (a:srcRect), o null si no está recortada (RF-027). */
+    val crop: ImageCrop? = null,
+    /** Contorno de la imagen (a:ln de pic:spPr), o null si no tiene. */
+    val border: ImageBorder? = null,
+) : Inline
+
+/**
+ * Contorno (borde) de una imagen, como "Contorno de imagen" de Word (a:ln): grosor en puntos,
+ * color ARGB, trazo (a:prstDash: solid, sysDot, dash, dashDot, lgDash…) y línea compuesta (a:ln cmpd: sng, dbl…).
+ */
+data class ImageBorder(val width: Float, val color: Long, val dash: String = "solid", val compound: String = "sng")
+
+/** Recorte de una imagen: fracción (0..1) que se quita de cada lado de la imagen original. */
+data class ImageCrop(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val isEmpty: Boolean get() = left == 0f && top == 0f && right == 0f && bottom == 0f
+}
+
+/** Ajuste del texto alrededor de una imagen (RF-027), como el botón "Ajustar texto" de Word. */
+enum class ImageWrap { INLINE, SQUARE, TIGHT, TOP_AND_BOTTOM, BEHIND, IN_FRONT }
+
+/**
+ * Imagen flotante (wp:anchor, DOCX-006): no ocupa sitio en la línea; se coloca respecto a
+ * [hRelative]/[vRelative] ("column", "margin", "page", "paragraph"…) con un desplazamiento o una
+ * alineación, y el texto la rodea según [wrap]. Las distancias al texto en puntos.
+ */
+class FloatingImage(
+    val width: Float,
+    val height: Float,
+    val data: ByteArray?,
+    val props: RunProps,
+    val description: String,
+    val crop: ImageCrop?,
+    val wrap: ImageWrap,
+    val hRelative: String,
+    val hAlign: String?,
+    val hOffset: Float,
+    val vRelative: String,
+    val vAlign: String?,
+    val vOffset: Float,
+    val distTop: Float,
+    val distBottom: Float,
+    val distLeft: Float,
+    val distRight: Float,
+    /** Contorno para "Estrecho" (wp:wrapPolygon), en fracciones (0..1) del tamaño de la imagen. */
+    val wrapPolygon: List<Pair<Float, Float>>? = null,
+    val border: ImageBorder? = null,
+) : Inline
 
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY, DISTRIBUTE }
 

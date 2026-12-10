@@ -101,7 +101,9 @@ internal object Defaults {
     "hipervinculo": ["Ctrl+K"],
     "copiarFormato": ["Ctrl+Mayús+C"],
     "pegarFormato": ["Ctrl+Mayús+V"],
-    "cambiarDocumento": ["Ctrl+Tab"]
+    "cambiarDocumento": ["Ctrl+Tab"],
+    "ecuacion": ["Alt+Mayús+0"],
+    "panelSimbolos": ["Alt+Mayús+S"]
   }
 }
 """.trimStart()
@@ -110,13 +112,13 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 3,
+  "version": 8,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
       "nombre": "Archivo",
       "grupos": [
-        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "guardar", "guardarComo", "guardarComoPlantilla"] },
+        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "recientes", "guardar", "guardarComo", "guardarComoPlantilla"] },
         { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
         { "nombre": "Versiones", "botones": ["historialVersiones"] },
         { "nombre": "Configuración", "botones": ["opciones", "recargarConfiguracion"] }
@@ -129,8 +131,7 @@ internal object Defaults {
         { "nombre": "Fuente", "botones": ["fuente", "tamanoFuente", "aumentarTamano", "reducirTamano", "negrita", "cursiva", "subrayado", "tachado", "subindice", "superindice", "colorFuente", "resaltado", "borrarFormato"] },
         { "nombre": "Párrafo", "botones": ["vinetas", "listaNumerada", "disminuirSangria", "aumentarSangria", "alinearIzquierda", "centrar", "alinearDerecha", "justificar", "interlineado", "mostrarTodo", "parrafo"] },
         { "nombre": "Estilos", "botones": ["estilos"] },
-        { "nombre": "Edición", "botones": ["buscar", "reemplazar", "seleccionarTodo"] },
-        { "nombre": "Insertar", "botones": ["imagen", "tabla", "ecuacion", "indice", "saltoPagina"] }
+        { "nombre": "Edición", "botones": ["buscar", "reemplazar", "seleccionarTodo"] }
       ]
     },
     {
@@ -140,7 +141,7 @@ internal object Defaults {
         { "nombre": "Tablas e ilustraciones", "botones": ["tabla", "imagen"] },
         { "nombre": "Vínculos", "botones": ["hipervinculo"] },
         { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
-        { "nombre": "Símbolos", "botones": ["ecuacion", "simbolo"] }
+        { "nombre": "Símbolos", "botones": ["ecuacion", "simbolo", "panelSimbolos"] }
       ]
     },
     {
@@ -162,7 +163,7 @@ internal object Defaults {
     {
       "nombre": "Vista",
       "grupos": [
-        { "nombre": "Mostrar", "botones": ["panelNavegacion", "panelSimbolos", "mostrarTodo", "regla"] },
+        { "nombre": "Mostrar", "botones": ["panelNavegacion", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
         { "nombre": "Ventana", "botones": ["documentosAbiertos"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
@@ -180,6 +181,16 @@ internal object Defaults {
         { "nombre": "Tamaño", "botones": ["anchoColumna", "altoFila", "distribuirColumnas", "ajustarContenido"] },
         { "nombre": "Tabla", "botones": ["alineacionTabla", "sangriaTabla", "filaEncabezado"] }
       ]
+    },
+    {
+      // Pestaña de contexto (RF-027): solo aparece con una imagen seleccionada, como en Word.
+      "nombre": "Formato de imagen",
+      "contexto": "imagen",
+      "grupos": [
+        { "nombre": "Estilos de imagen", "botones": ["bordeImagen"] },
+        { "nombre": "Organizar", "botones": ["ajusteTexto"] },
+        { "nombre": "Tamaño", "botones": ["recortar", "recortarMedidas", "tamanoImagen"] }
+      ]
     }
   ]
 }
@@ -192,10 +203,12 @@ internal object Defaults {
   // Distribuciones de teclado (RF-024, RF-025). Cada tecla, por su posición física:
   // [normal, Mayús, AltGr, Mayús+AltGr]. Las letras que no aparecen escriben su letra.
   // "acentos": teclas muertas; la letra siguiente se combina con ellas.
+  // "circunflejoDirecto": true = Mayús+` escribe ^ al momento (false = tecla muerta para â, ê…).
   "distribucionActiva": "es-ES",
   "distribuciones": {
     "es-ES": {
       "nombre": "Español (España)",
+      "circunflejoDirecto": true,
       "teclas": {
         "Backquote": ["º", "ª", "\\"],
         "Digit1": ["1", "!", "|"],

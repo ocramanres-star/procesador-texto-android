@@ -12,6 +12,11 @@ class KeyboardLayout(
     val keys: Map<String, List<String>>,
     /** tecla muerta (´) → (letra → letra acentuada). */
     val deadKeys: Map<String, Map<String, String>>,
+    /**
+     * "circunflejoDirecto" (por omisión, sí): Mayús+` escribe ^ al momento, sin esperar a la letra
+     * siguiente, y el ˆ que mande el sistema (tecla muerta de Android) se escribe como ^.
+     */
+    val directCircumflex: Boolean = true,
 ) {
     /**
      * Texto que escribe la tecla en la posición [code], o null si la distribución no la
@@ -44,7 +49,18 @@ class KeyboardLayout(
         return s
     }
 
-    fun isDead(s: String): Boolean = s in deadKeys
+    fun isDead(s: String): Boolean = s in deadKeys && !(directCircumflex && s == "^")
+
+    /** Lo que escribe el sistema, con los cambios de la distribución (ˆ → ^). */
+    fun normalize(s: String): String =
+        if (directCircumflex && (CIRCUMFLEX_MODIFIER in s || s == COMBINING_CIRCUMFLEX)) {
+            s.replace(COMBINING_CIRCUMFLEX, "^").replace(CIRCUMFLEX_MODIFIER, '^')
+        } else s
+
+    companion object {
+        const val CIRCUMFLEX_MODIFIER = '\u02C6'
+        const val COMBINING_CIRCUMFLEX = "\u0302"
+    }
 }
 
 /** Combina teclas muertas con la letra siguiente: ´ + a = á; ´ + espacio = ´, como en Windows. */
@@ -91,7 +107,12 @@ class KeyboardConfig(val active: String, val layouts: Map<String, KeyboardLayout
                 for ((accent, table) in (o["acentos"] ?: emptyMap<String, Any?>()).asObject("\"acentos\" de \"$id\"")) {
                     dead[accent] = table.asObject("El acento \"$accent\"").mapValues { it.value.asText("\"$accent\" + \"${it.key}\"") }
                 }
-                layouts[id] = KeyboardLayout(id, (o["nombre"] ?: id).asText("\"nombre\""), keys, dead)
+                val direct = when (val d = o["circunflejoDirecto"]) {
+                    null -> true
+                    is Boolean -> d
+                    else -> throw ConfigException("\"circunflejoDirecto\" de \"$id\" tiene que ser true o false")
+                }
+                layouts[id] = KeyboardLayout(id, (o["nombre"] ?: id).asText("\"nombre\""), keys, dead, direct)
             }
             if (layouts.isEmpty()) throw ConfigException("no hay ninguna distribución")
             if (active !in layouts) throw ConfigException("la distribución activa \"$active\" no existe")

@@ -5,6 +5,8 @@ import com.procesadortexto.shared.model.Alignment
 import com.procesadortexto.shared.model.Block
 import com.procesadortexto.shared.model.Border
 import com.procesadortexto.shared.model.DocumentModel
+import com.procesadortexto.shared.model.FloatingImage
+import com.procesadortexto.shared.model.ImageWrap
 import com.procesadortexto.shared.model.Paragraph
 import com.procesadortexto.shared.model.SectionSetup
 import com.procesadortexto.shared.model.SectionStart
@@ -98,6 +100,41 @@ class LayoutEngine(private val fonts: FontCatalog) {
         var spanHeight = 0f
     }
 
+    /** Zona de una imagen flotante (con su distancia al texto) que las líneas no pisan. */
+    private class FloatBox(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val wrap: ImageWrap,
+        /** "Estrecho" (RF-027): contorno en coordenadas de la página y distancia lateral al texto. */
+        val polygon: List<Pair<Float, Float>>? = null,
+        val sideGap: Pair<Float, Float> = 0f to 0f,
+    ) {
+        /** Parte que ocupa entre [y1] y [y2]: izquierda y derecha, o null si ahí no ocupa nada. */
+        fun span(y1: Float, y2: Float): Pair<Float, Float>? {
+            val poly = polygon ?: return left to right
+            var l = Float.MAX_VALUE
+            var r = -Float.MAX_VALUE
+            for (k in 0 until poly.size - 1) {
+                val (ax, ay) = poly[k]
+                val (bx, by) = poly[k + 1]
+                if (maxOf(ay, by) < y1 || minOf(ay, by) > y2) continue
+                // Tramo de la arista dentro de la franja.
+                if (ay == by) {
+                    l = minOf(l, ax, bx); r = maxOf(r, ax, bx)
+                    continue
+                }
+                fun xAt(y: Float) = ax + (bx - ax) * (y - ay) / (by - ay)
+                val ya = maxOf(minOf(ay, by), y1)
+                val yb = minOf(maxOf(ay, by), y2)
+                for (x in listOf(xAt(ya), xAt(yb))) { l = minOf(l, x); r = maxOf(r, x) }
+            }
+            if (r < l) return null
+            return (l - sideGap.first) to (r + sideGap.second)
+        }
+    }
+
     private class MRow(val cells: List<MCell>, var height: Float)
 
     private class MTable(val table: Table, val rows: List<MRow>, val offsetX: Float, val width: Float) : Measured {
@@ -125,6 +162,10 @@ class LayoutEngine(private val fonts: FontCatalog) {
         private var colMaxY = 0f
         private var limit: Float? = null
         private var overflowed = false
+
+        // Imágenes flotantes de la página (RF-027): zonas que el texto rodea y las que van delante del texto.
+        private var floats = ArrayList<FloatBox>()
+        private var front = ArrayList<PageItem>()
 
         private val left get() = setup.marginLeft + setup.gutter + colIndex * (setup.columnWidth + setup.columnSpace)
         private val bottom get() = limit ?: (setup.pageHeight - setup.marginBottom)
@@ -215,8 +256,12 @@ class LayoutEngine(private val fonts: FontCatalog) {
             private val colIndex = this@Run.colIndex
             private val colTop = this@Run.colTop
             private val colMaxY = this@Run.colMaxY
+            private val floats = ArrayList(this@Run.floats)
+            private val front = ArrayList(this@Run.front)
 
             fun restore() {
+                this@Run.floats = ArrayList(floats)
+                this@Run.front = ArrayList(front)
                 while (this@Run.pages.size > pages) this@Run.pages.removeAt(this@Run.pages.size - 1)
                 this@Run.items = ArrayList(items)
                 this@Run.y = y
@@ -274,8 +319,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
         }
 
         private fun closePage() {
+            items.addAll(front)
             pages += PageLayout(setup.pageWidth, setup.pageHeight, items, setup.marginLeft + setup.gutter, setup.pageWidth - setup.marginRight)
             items = ArrayList()
+            floats = ArrayList()
+            front = ArrayList()
         }
 
         private fun startPage(forced: Boolean) {
@@ -491,7 +539,10 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 }
             }
 
-            val lines = m.lines
+            // El párrafo, para las imágenes ancladas, empieza donde acaba el espacio posterior del
+            // anterior: su "espacio anterior" cuenta dentro (como Word y LibreOffice).
+            val floated = withFloats(m, y + gap, y + if (fresh) 0f else minOf(pendingAfter, gap))
+            val lines = floated.lines
             var idx = 0
             while (idx < lines.size) {
                 val top = if (idx == 0) y + gap else y
@@ -523,7 +574,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     if (k == 0) k = 1
                 }
                 if (idx == 0) y += gap
-                emitParagraphLines(m, idx, k, left, y)
+                emitParagraphLines(floated, idx, k, left, y)
                 for (n in 0 until k) y += lines[idx + n].height
                 fresh = false
                 idx += k
@@ -539,6 +590,91 @@ class LayoutEngine(private val fonts: FontCatalog) {
             }
             previous = m.para
             pendingAfter = if (fresh) 0f else props.spaceAfter
+        }
+
+        /**
+         * Imágenes flotantes (RF-027): coloca las ancladas en este párrafo, que empieza en [top], y,
+         * si alguna de la página le queda al lado, vuelve a partir sus líneas para rodearla.
+         */
+        private fun withFloats(m: MParagraph, top: Float, anchorTop: Float = top): MParagraph {
+            val paragraph = m.lines.firstOrNull { it.paragraph >= 0 }?.paragraph ?: -1
+            var lineTop = top
+            for (line in m.lines) {
+                for (pl in line.items) if (pl.token.kind == TokenKind.ANCHOR) {
+                    placeFloat(pl.token.floating!!, anchorTop, paragraph, pl.token.srcStart, charX = left + pl.x, lineTop = lineTop)
+                }
+                lineTop += line.height
+            }
+            if (floats.isEmpty()) return m
+            val width = setup.columnWidth
+            val x0 = left
+            if (floats.none { it.bottom > top && it.right > x0 && it.left < x0 + width }) return m
+            val avoid = Avoider { ry, h ->
+                val y1 = top + ry
+                val y2 = y1 + h
+                val hits = floats.filter { it.top < y2 && it.bottom > y1 && it.right > x0 && it.left < x0 + width && it.span(y1, y2) != null }
+                if (hits.isEmpty()) return@Avoider null
+                val below = hits.minOf { it.bottom } - top
+                if (hits.any { it.wrap == ImageWrap.TOP_AND_BOTTOM }) return@Avoider Band(0f, width, hits.filter { it.wrap == ImageWrap.TOP_AND_BOTTOM }.maxOf { it.bottom } - top)
+                // El hueco libre más ancho entre las imágenes (el texto va a un solo lado, simplificado).
+                val cuts = hits.map { f -> f.span(y1, y2)!!.let { (a, b) -> (a - x0).coerceIn(0f, width) to (b - x0).coerceIn(0f, width) } }.sortedBy { it.first }
+                var bestL = 0f
+                var bestR = 0f
+                var cursor = 0f
+                for ((a, b) in cuts) {
+                    if (a - cursor > bestR - bestL) { bestL = cursor; bestR = a }
+                    cursor = maxOf(cursor, b)
+                }
+                if (width - cursor > bestR - bestL) { bestL = cursor; bestR = width }
+                if (bestR - bestL < MIN_WRAP_WIDTH) Band(0f, width, below) else Band(bestL, bestR)
+            }
+            return MParagraph(m.para, withBorders(m.para, breaker.lines(m.para, breaker.tokens(m.para), width, avoid)))
+        }
+
+        /** Coloca una imagen flotante en la página, como Word: respecto a la columna, el margen, la página o el párrafo. */
+        private fun placeFloat(f: FloatingImage, paragraphTop: Float, paragraph: Int, offset: Int, charX: Float = left, lineTop: Float = paragraphTop) {
+            val (h0, h1) = when (f.hRelative) {
+                "page" -> 0f to setup.pageWidth
+                "margin", "insideMargin", "outsideMargin" -> setup.marginLeft + setup.gutter to setup.pageWidth - setup.marginRight
+                "leftMargin" -> 0f to setup.marginLeft
+                "rightMargin" -> setup.pageWidth - setup.marginRight to setup.pageWidth
+                // Carácter: desde la posición del ancla en su línea (Word no admite alinear respecto a él).
+                "character" -> charX to charX
+                else -> left to left + setup.columnWidth
+            }
+            val x = when (f.hAlign) {
+                "left", "inside" -> h0
+                "center" -> (h0 + h1 - f.width) / 2
+                "right", "outside" -> h1 - f.width
+                else -> h0 + f.hOffset
+            }
+            val (v0, v1) = when (f.vRelative) {
+                "page" -> 0f to setup.pageHeight
+                "margin" -> setup.marginTop to setup.pageHeight - setup.marginBottom
+                "topMargin" -> 0f to setup.marginTop
+                "bottomMargin" -> setup.pageHeight - setup.marginBottom to setup.pageHeight
+                "line" -> lineTop to lineTop + f.height
+                else -> paragraphTop to paragraphTop + f.height
+            }
+            val y = when (f.vAlign) {
+                "top", "inside" -> v0
+                "center" -> (v0 + v1 - f.height) / 2
+                "bottom", "outside" -> v1 - f.height
+                else -> v0 + f.vOffset
+            }
+            val item = ImageItem(x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true, anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border)
+            when (f.wrap) {
+                ImageWrap.BEHIND -> items.add(0, item)
+                ImageWrap.IN_FRONT -> front += item
+                else -> {
+                    front += item
+                    val polygon = f.wrapPolygon?.takeIf { f.wrap == ImageWrap.TIGHT }?.map { (px, py) -> x + px * f.width to y + py * f.height }
+                    floats += FloatBox(
+                        x - f.distLeft, y - f.distTop, x + f.width + f.distRight, y + f.height + f.distBottom, f.wrap,
+                        polygon?.let { it + it.first() }, f.distLeft to f.distRight,
+                    )
+                }
+            }
         }
 
         private fun emitParagraphLines(m: MParagraph, from: Int, count: Int, originX: Float, top: Float) {
@@ -802,7 +938,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 TokenKind.TEXT -> if (t.text.isNotEmpty()) texts += TextItem(x, baseline - s.raise, t.text, s.face, s.size, s.color, pl.width, s.props.charSpacing)
                 TokenKind.TAB -> if (pl.leader != TabLeader.NONE) leader(pl, s, x, baseline, texts)
                 TokenKind.IMAGE -> t.image?.let { img ->
-                    texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description)
+                    texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description, line.paragraph, t.srcStart, img.crop, border = img.border)
+                }
+                TokenKind.EQUATION -> t.math?.let { box ->
+                    for (item in box.items) texts += shiftItem(item, x, baseline)
+                    if (line.paragraph >= 0) texts += EquationBox(x, baseline - box.ascent, box.width, box.ascent + box.descent, line.paragraph, t.srcStart, baseline, s.size, t.equation?.display == true)
                 }
                 else -> {}
             }
@@ -848,6 +988,13 @@ class LayoutEngine(private val fonts: FontCatalog) {
         if (line.paragraph >= 0) out += caretLine(line, originX, top)
     }
 
+    private fun shiftItem(item: PageItem, dx: Float, dy: Float): PageItem = when (item) {
+        is TextItem -> TextItem(item.x + dx, item.baseline + dy, item.text, item.face, item.sizePt, item.color, item.width, item.letterSpacing, item.scaleY)
+        is LineItem -> LineItem(item.x1 + dx, item.y1 + dy, item.x2 + dx, item.y2 + dy, item.thickness, item.color, item.style)
+        is RectItem -> RectItem(item.x + dx, item.y + dy, item.width, item.height, item.color)
+        else -> item
+    }
+
     /** Dónde va el cursor en cada posición de la línea (Fase 3: RF-005). */
     private fun caretLine(line: LineBox, originX: Float, top: Float): CaretLine {
         val offsets = ArrayList<Int>()
@@ -866,7 +1013,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                         xs += x + adv[k] * scale
                     }
                 }
-                TokenKind.TAB, TokenKind.IMAGE -> {
+                TokenKind.TAB, TokenKind.IMAGE, TokenKind.ANCHOR, TokenKind.EQUATION -> {
                     offsets += t.srcStart
                     xs += x
                     offsets += t.srcStart + 1
@@ -898,6 +1045,9 @@ class LayoutEngine(private val fonts: FontCatalog) {
             descent = line.descent,
             offsets = offsets.toIntArray(),
             xs = xs.toFloatArray(),
+            endsWithObject = line.end != LineEnd.PARAGRAPH_END && line.items.lastOrNull { it.token.srcStart >= 0 }?.token?.kind.let {
+                it == TokenKind.EQUATION || it == TokenKind.IMAGE
+            } && offsets.lastOrNull() == line.srcTo,
         )
     }
 

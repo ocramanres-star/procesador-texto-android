@@ -51,6 +51,25 @@ class TextItem(
     val width: Float,
     /** Espaciado adicional entre caracteres, en puntos. */
     val letterSpacing: Float = 0f,
+    /** Estiramiento vertical desde la línea base (paréntesis y raíces grandes de las ecuaciones, RF-019). */
+    val scaleY: Float = 1f,
+) : PageItem
+
+/**
+ * Hueco de una ecuación en la página (no se dibuja: sus partes son TextItem y LineItem):
+ * para seleccionarla y abrir el editor de ecuaciones con un doble clic (RF-019).
+ */
+class EquationBox(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val paragraph: Int,
+    val offset: Int,
+    /** Línea base, tamaño y forma con que se dibujó (para colocar el cursor dentro al editarla, RF-019). */
+    val baseline: Float = y + height,
+    val sizePt: Float = 11f,
+    val display: Boolean = false,
 ) : PageItem
 
 /** Rectángulo relleno: resaltado, sombreado de texto, de párrafo o de celda. */
@@ -69,8 +88,31 @@ class LineItem(
     val style: LineStyle = LineStyle.SOLID,
 ) : PageItem
 
-/** Imagen en línea (DOCX-006). Si [data] es null o no se puede decodificar, se dibuja un marco. */
-class ImageItem(val x: Float, val y: Float, val width: Float, val height: Float, val data: ByteArray?, val description: String) : PageItem
+/**
+ * Imagen en línea (DOCX-006). Si [data] es null o no se puede decodificar, se dibuja un marco.
+ * [paragraph] y [offset] dicen dónde está en el texto, para seleccionarla con un clic (RF-012).
+ */
+class ImageItem(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val data: ByteArray?,
+    val description: String,
+    val paragraph: Int = -1,
+    val offset: Int = -1,
+    /** Recorte (RF-027): parte de la imagen original que no se ve. */
+    val crop: com.procesadortexto.shared.model.ImageCrop? = null,
+    /** Imagen flotante (wp:anchor): se puede mover arrastrándola. */
+    val floating: Boolean = false,
+    /**
+     * Referencias con las que se colocó la imagen flotante (para moverla sin que cambie de sitio al
+     * guardar): izquierda de su columna, principio del párrafo, de la línea y x del carácter ancla.
+     */
+    val anchorRef: FloatArray? = null,
+    /** Contorno de la imagen (a:ln), dibujado centrado en su borde como en Word. */
+    val border: com.procesadortexto.shared.model.ImageBorder? = null,
+) : PageItem
 
 /**
  * Geometría de una línea para el cursor y la selección (RF-005); no se dibuja ni se imprime.
@@ -89,9 +131,14 @@ class CaretLine(
     val descent: Float,
     val offsets: IntArray,
     val xs: FloatArray,
+    /**
+     * La línea sigue en la siguiente y acaba en una ecuación o imagen sin espacio detrás: la posición
+     * de después se queda en esta línea, a la derecha del objeto (como Word, RF-019).
+     */
+    val endsWithObject: Boolean = false,
 ) : PageItem {
-    /** La línea contiene la posición [offset]: [start, end), o también end si es la última del párrafo. */
-    fun contains(offset: Int): Boolean = offset >= start && (offset < end || (lastOfParagraph && offset == end) || (start == end && offset == start))
+    /** La línea contiene la posición [offset]: [start, end), o también end si es la última del párrafo o acaba en un objeto. */
+    fun contains(offset: Int): Boolean = offset >= start && (offset < end || ((lastOfParagraph || endsWithObject) && offset == end) || (start == end && offset == start))
 
     /** x del cursor en [offset] (la más cercana si no está en la tabla). */
     fun xOf(offset: Int): Float {

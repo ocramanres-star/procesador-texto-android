@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -114,6 +116,12 @@ fun Ribbon(
                             .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp),
                     )
                 }
+                // A la derecha de la última pestaña: pantalla completa sí o no (RF-060).
+                if (handlers["pantallaCompleta"] != null) FullScreenButton(
+                    on = version.let { handlers["pantallaCompleta"]?.checked?.invoke() == true },
+                    size = if (ui.touchMode) 40.dp else 28.dp,
+                    color = colors.onSurfaceVariant,
+                ) { onCommand("pantallaCompleta") }
             }
             Text(
                 title,
@@ -124,6 +132,23 @@ fun Ribbon(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 220.dp).padding(horizontal = 8.dp),
             )
+            // Dentro de una ecuación (RF-021): a la derecha del todo, abrir o cerrar los símbolos de ecuación.
+            if ("ecuacion" in contexts && handlers["panelSimbolos"] != null) {
+                val on = version.let { handlers["panelSimbolos"]?.checked?.invoke() == true }
+                Text(
+                    "∑ Símbolos",
+                    style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
+                    color = if (on) colors.primary else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { onCommand("panelSimbolos") }
+                        .background(if (on) colors.surface else colors.surfaceVariant)
+                        .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp)
+                        .semantics { contentDescription = if (on) "Cerrar los símbolos de ecuación" else "Abrir los símbolos de ecuación" },
+                )
+            }
         }
         // Grupos de la pestaña elegida.
         val tab = tabs[selected]
@@ -145,6 +170,33 @@ fun Ribbon(
                         softWrap = false,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Cuatro esquinas: hacia fuera para entrar en pantalla completa, hacia dentro para salir. */
+@Composable
+private fun FullScreenButton(on: Boolean, size: androidx.compose.ui.unit.Dp, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.padding(start = 6.dp).size(size).clip(RoundedCornerShape(4.dp)).clickable(onClick = onClick)
+            .semantics { contentDescription = if (on) "Salir de pantalla completa" else "Pantalla completa" },
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(size * 0.5f)) {
+            val w = this.size.width
+            val k = w * 0.35f
+            val stroke = maxOf(1.5f, w / 12f)
+            for ((cx, cy) in listOf(0f to 0f, w to 0f, 0f to w, w to w)) {
+                val sx = if (cx == 0f) 1f else -1f
+                val sy = if (cy == 0f) 1f else -1f
+                // Fuera: la esquina en el borde; dentro: la esquina hacia el centro.
+                val px = if (on) cx + sx * k else cx
+                val py = if (on) cy + sy * k else cy
+                val hx = if (on) -sx else sx
+                val hy = if (on) -sy else sy
+                drawLine(color, androidx.compose.ui.geometry.Offset(px, py), androidx.compose.ui.geometry.Offset(px + hx * k, py), stroke)
+                drawLine(color, androidx.compose.ui.geometry.Offset(px, py), androidx.compose.ui.geometry.Offset(px, py + hy * k), stroke)
             }
         }
     }
@@ -250,6 +302,7 @@ private fun RibbonButton(
                         // La fuente y el tamaño ocupan siempre lo mismo para que la cinta no salte.
                         modifier = Modifier.widthIn(min = (textStyle.fontSize.value * if (id == "fuente") 5.5f else 2f).dp),
                     )
+                    FlatIcons.has(id) -> FlatIcon(id, (ui.iconSize * 1.15f).dp, colors.onSurface)
                     glyph != null -> Text(
                         glyph,
                         style = glyphStyle(id, textStyle.copy(fontSize = ui.iconSize.sp)),
@@ -282,7 +335,24 @@ private fun RibbonButton(
                                     )
                                 }
                             },
-                            trailingIcon = if (option.checked) ({ Text("✓", style = textStyle) }) else null,
+                            trailingIcon = when {
+                                option.remove != null -> ({
+                                    TooltipBox(
+                                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                                        tooltip = { PlainTooltip { Text("Quitar de la lista") } },
+                                        state = rememberTooltipState(),
+                                    ) {
+                                        Text(
+                                            "✕",
+                                            style = textStyle,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.clickable { option.remove.invoke() }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                })
+                                option.checked -> ({ Text("✓", style = textStyle) })
+                                else -> null
+                            },
                             onClick = {
                                 menuOpen = false
                                 option.action()

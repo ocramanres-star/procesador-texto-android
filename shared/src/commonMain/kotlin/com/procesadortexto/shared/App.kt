@@ -25,16 +25,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -48,6 +52,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -62,6 +71,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.MemoryConfigStorage
@@ -73,6 +83,7 @@ import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.ParagraphDialog
 import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
+import com.procesadortexto.shared.ui.EquationPane
 import com.procesadortexto.shared.ui.MovableDialog
 import com.procesadortexto.shared.ui.SymbolDialog
 import com.procesadortexto.shared.ui.HyperlinkDialog
@@ -83,6 +94,13 @@ import com.procesadortexto.shared.ui.MAX_ZOOM
 import com.procesadortexto.shared.ui.MIN_ZOOM
 import com.procesadortexto.shared.ui.InsertTableDialog
 import com.procesadortexto.shared.ui.NumberDialog
+import com.procesadortexto.shared.ui.ImageFrame
+import com.procesadortexto.shared.ui.EquationCaret
+import com.procesadortexto.shared.ui.ImageBorderDialog
+import com.procesadortexto.shared.ui.ImageSizeDialog
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
 import com.procesadortexto.shared.ui.HyperlinkDialog
 import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
@@ -94,6 +112,12 @@ import com.procesadortexto.shared.ui.softKeyboardInput
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.Font
 import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.AlertDialog
+import com.procesadortexto.shared.ui.VersionHistoryDialog
+import com.procesadortexto.shared.ui.VersionPreviewDialog
 
 /**
  * Pantalla principal (Fase 3): cinta de pestañas (RF-015, RF-016), documento paginado y
@@ -103,9 +127,24 @@ import kotlin.math.roundToInt
  * [incomingFile] es un archivo recibido desde "Abrir con" de Android (RF-002).
  */
 @Composable
-fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: ConfigStorage = MemoryConfigStorage()) {
+fun App(
+    files: FileAccess,
+    incomingFile: PickedFile? = null,
+    configStorage: ConfigStorage = MemoryConfigStorage(),
+    lastCrash: String? = null,
+    /** Almacenamiento privado: autoguardado, recientes e historial (RF-004, RF-040, RF-032). */
+    dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
+) {
+    var crashReport by remember { mutableStateOf(lastCrash) }
     val scope = rememberCoroutineScope()
-    val state = remember { AppState(files, configStorage, scope).also { it.loadConfig() } }
+    val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); it.checkRecovery() } }
+    // Autoguardado (RF-004): cada 30 s, una copia de recuperación si hay cambios sin guardar.
+    LaunchedEffect(state) {
+        while (true) {
+            kotlinx.coroutines.delay(AUTOSAVE_MS)
+            state.autosave()
+        }
+    }
     @Suppress("DEPRECATION")
     val clipboardManager: ClipboardManager = LocalClipboardManager.current
     state.clipboard = remember(clipboardManager) {
@@ -133,9 +172,18 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
         Surface(
             modifier = Modifier.fillMaxSize().onKeyEvent { state.onShortcut(it) },
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            // RF-060: nada queda bajo la barra de estado ni la de navegación (salvo en pantalla completa,
+            // donde las barras están ocultas y aparecen por encima al deslizar desde el borde).
+            PlatformFullScreen(ui.fullScreen)
+            Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
                 val doc = state.doc
                 val title = doc?.let { (if (it.editor.modified) "• " else "") + it.name } ?: AppInfo.NAME
+                // Tamaño de la cinta (Opciones > Apariencia): escala toda la cinta, botones, textos y márgenes.
+                val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+                val scale = ui.ribbonScale / 100f
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * scale, baseDensity.fontScale),
+                ) {
                 Ribbon(
                     ribbon = state.config.ribbon,
                     shortcuts = state.config.shortcuts,
@@ -145,18 +193,55 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                     version = state.version,
                     title = title,
                     onCommand = state::run,
-                    contexts = if (state.version.let { state.editor?.inTable() == true }) setOf("tabla") else emptySet(),
+                    contexts = state.version.let {
+                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null })
+                    },
                 )
+                }
                 if (state.findOpen) FindBar(state)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
                     DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
+                    if (ui.equationPane && state.doc != null) EquationPane(state)
                 }
-                StatusBar(state)
+                // Tamaño de la barra inferior (Opciones > Apariencia), como el de la cinta.
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * ui.statusScale / 100f, baseDensity.fontScale),
+                ) {
+                    androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = ui.statusTextSize.sp, fontFamily = uiFont)) {
+                        StatusBar(state)
+                    }
+                }
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
+            if (state.confirmClearRecents) {
+                AlertDialog(
+                    onDismissRequest = { state.confirmClearRecents = false },
+                    title = { Text("Borrar la lista de recientes") },
+                    text = { Text("Se quitan todos los documentos de la lista. Los archivos no se borran.") },
+                    confirmButton = { TextButton(onClick = { state.clearRecents() }) { Text("Borrar") } },
+                    dismissButton = { TextButton(onClick = { state.confirmClearRecents = false }) { Text("Cancelar") } },
+                )
+            }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
+            state.imageSizeDialog?.let {
+                ImageSizeDialog(it, onPreview = state::previewImageSize, onAccept = state::acceptImageSize, onCancel = state::cancelImageSize)
+            }
+            state.recovery?.let { r ->
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text("Recuperar documento") },
+                    text = { Text("La app se cerró con cambios sin guardar en ${r.name}. Hay una copia del ${com.procesadortexto.shared.formatDateTime(r.time)}. ¿Quieres recuperarla?") },
+                    confirmButton = { TextButton(onClick = state::recover) { Text("Recuperar") } },
+                    dismissButton = { TextButton(onClick = state::discardRecovery) { Text("Descartar") } },
+                )
+            }
+            if (state.historyOpen) VersionHistoryDialog(state)
+            state.versionPreview?.let { (v, editor) -> VersionPreviewDialog(state, v, editor) }
+            state.imageBorderDialog?.let {
+                ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
+            }
             state.paragraphDialog?.let {
                 ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
             }
@@ -167,6 +252,23 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 }
             }
             state.numberPrompt?.let { NumberDialog(it) { state.numberPrompt = null } }
+            // La app se cerró por un error la última vez: se enseña para poder copiarlo y enviarlo.
+            crashReport?.let { report ->
+                MovableDialog(
+                    title = "La app se cerró por un error",
+                    onDismiss = { crashReport = null },
+                    onConfirm = { crashReport = null },
+                    buttons = {
+                        TextButton(onClick = { state.clipboard?.setText(report) }) { Text("Copiar") }
+                        TextButton(onClick = { crashReport = null }) { Text("Cerrar") }
+                    },
+                ) {
+                    Text("Copia este texto y envíamelo para arreglarlo:")
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(report, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             state.hyperlinkPrompt?.let {
                 HyperlinkDialog(it, onAccept = state::acceptHyperlink, onRemove = state::removeHyperlink) {
                     state.hyperlinkPrompt = null
@@ -183,6 +285,11 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 MovableDialog(
                     title = "¿Salir de la app?",
                     onDismiss = { state.confirmExit = false },
+                    // Intro = el botón principal: guardar y salir si hay cambios; si no, salir.
+                    onConfirm = {
+                        state.confirmExit = false
+                        if (modified) state.save(then = exitApp) else exitApp()
+                    },
                     buttons = {
                         TextButton(onClick = { state.confirmExit = false }) { Text("Cancelar") }
                         if (modified) {
@@ -208,6 +315,10 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
                 MovableDialog(
                     title = "¿Guardar los cambios?",
                     onDismiss = { state.confirmDiscard = null },
+                    onConfirm = {
+                        state.confirmDiscard = null
+                        state.save(then = next)
+                    },
                     buttons = {
                         TextButton(onClick = { state.confirmDiscard = null }) { Text("Cancelar") }
                         TextButton(onClick = {
@@ -229,6 +340,18 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
 /** Mensajes, errores de configuración y avisos del documento: plegables, para no quitar sitio a las páginas. */
 @Composable
 private fun Banners(state: AppState) {
+    // Los avisos se van solos al cabo de unos segundos (Opciones); los errores se quedan hasta cerrarlos.
+    val seconds = state.ui.noticeSeconds
+    // Lo que queda (de 1 a 0) antes de que se vaya el aviso: el disco junto al ✕ se va vaciando.
+    val left = remember { androidx.compose.animation.core.Animatable(1f) }
+    val timed = state.message != null && !state.messageIsError && seconds > 0f
+    LaunchedEffect(state.messageId, seconds) {
+        left.snapTo(1f)
+        if (timed) {
+            left.animateTo(0f, androidx.compose.animation.core.tween((seconds * 1000).toInt(), easing = androidx.compose.animation.core.LinearEasing))
+            state.show(null)
+        }
+    }
     state.message?.let {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -239,6 +362,14 @@ private fun Banners(state: AppState) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (timed) {
+                val color = MaterialTheme.colorScheme.primary
+                androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+                    // Disco que se vacía: el trozo que falta, sobre un círculo transparente con borde.
+                    drawCircle(color.copy(alpha = 0.35f), style = Stroke(1.dp.toPx()))
+                    drawArc(color.copy(alpha = 0.7f), startAngle = -90f, sweepAngle = 360f * left.value, useCenter = true)
+                }
+            }
             TextButton(onClick = { state.show(null) }) { Text("✕", maxLines = 1) }
         }
     }
@@ -335,11 +466,51 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     Button(enabled = !state.busy, onClick = { state.run("nuevo") }) { Text("Documento en blanco", maxLines = 1, softWrap = false) }
                     OutlinedButton(enabled = !state.busy, onClick = { state.run("abrir") }) { Text("Abrir .docx…", maxLines = 1, softWrap = false) }
                 }
+                // Documentos recientes (RF-040), con su ubicación y la fecha.
+                val recents = state.recentDocuments()
+                if (recents.isNotEmpty()) {
+                    Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(top = 24.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recientes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        // Papelera: borra toda la lista (con confirmación).
+                        HintBox("Borrar la lista de recientes") {
+                            TextButton(onClick = { state.confirmClearRecents = true }) {
+                                com.procesadortexto.shared.ui.FlatIcon("papelera", 20.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = 640.dp).heightIn(max = 360.dp)) {
+                        items(recents.size) { k ->
+                            val r = recents[k]
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).clickable(enabled = !state.busy) { state.openRecent(r) }.padding(vertical = 6.dp, horizontal = 8.dp)) {
+                                    Text(r.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
+                                    Text(
+                                        listOf(r.place, com.procesadortexto.shared.formatDateTime(r.time)).filter { it.isNotEmpty() }.joinToString("  ·  "),
+                                        style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false,
+                                    )
+                                }
+                                // La x quita este documento de la lista, sin preguntar.
+                                HintBox("Quitar de la lista") {
+                                    TextButton(onClick = { state.removeRecent(r) }) { Text("✕") }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         } else {
             val e = doc.editor
             @Suppress("UNUSED_VARIABLE") val v = state.version
             val hScroll = rememberScrollState()
+            val dropTarget = remember(state) {
+                object : DragAndDropTarget {
+                    override fun onDrop(event: DragAndDropEvent): Boolean {
+                        val images = state.files.droppedImages(event)
+                        state.insertImages(images)
+                        return images.isNotEmpty()
+                    }
+                }
+            }
             val rulerShift = if (state.ui.ruler) RULER_HEIGHT_DP else 0f
             Column(Modifier.fillMaxSize()) {
             if (state.ui.ruler) RulerBar(state, hScroll, state.viewportWidth, state.ui.dark)
@@ -371,18 +542,28 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             }
                         }
                     }
+                    // Soltar imágenes arrastradas desde otra app (pantalla dividida o escritorio, RF-012).
+                    .dragAndDropTarget(shouldStartDragAndDrop = { state.files.acceptsDrop(it) }, target = dropTarget)
                     .onKeyEvent { state.onDocumentKey(it) }
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
                     .softKeyboardInput(state.ui.touchMode && focused && !e.readOnly, state.softKeyboard)
                     .focusable(),
                 overlay = Overlay(
-                    state.caretMap, e.selection, caretOn && focused,
+                    // Mientras se escribe una ecuación, el cursor es el de dentro de la ecuación.
+                    state.caretMap, if (state.equationEdit != null) null else e.selection, caretOn && focused && state.equationEdit == null,
                     marks = if (state.showMarks) { page -> FormattingMarks.forPage(e, page) } else null,
                     cellSelection = e.selectedCellParagraphs(),
                     tableHandle = state.handleTable(),
                     highlights = state.findMatches(),
-                    pointerIcon = when (state.hoverZone) {
+                    imageFrame = state.selectedImageItem()?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
+                    imagePreview = state.imageResizePreview,
+                    dropCaret = state.imageDropCaret,
+                    equationFrame = state.editingEquationFrame(),
+                    equationCaret = state.equationCaret()?.let { (c, sel) -> EquationCaret(c, sel, caretOn && focused) },
+                    cropFull = if (state.cropMode) state.selectedImageItem()?.let { (p, it) -> state.uncroppedFrame(p, it) } else null,
+                    pointerIcon = state.hoverImage?.let { (hx, hy) -> com.procesadortexto.shared.imagePointerIcon(hx, hy) }
+                        ?: PointerIcon.Default.takeIf { state.hoverOnImage } ?: when (state.hoverZone) {
                         is TableZone.Handle -> PointerIcon.Hand
                         is TableZone.Row, is TableZone.Column -> PointerIcon.Default
                         null -> PointerIcon.Text
@@ -392,6 +573,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     runCatching { focus.requestFocus() }
                     state.onPointer(it)
                 },
+                capturesTouch = state::capturesTouch,
                 dark = state.ui.dark,
                 hScroll = hScroll,
             )
@@ -404,15 +586,59 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         val items = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar") +
                             if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo")
                             else listOf("hipervinculo" to "Vínculo…")
-                        for ((id, label) in items) {
+                        // Clic derecho en el índice: actualizarlo, como "Actualizar campo" de Word (RF-018).
+                        val onToc = state.editor?.let { e -> e.isInTableOfContents(e.selection.focus.paragraph) } == true
+                        val onImage = state.editor?.selectedImage() != null
+                        val onEquation = state.editor?.selectedEquation() != null
+                        val allItems = items +
+                            (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
+                            (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
+                            (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
+                        // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.
+                        var openSub by remember { mutableStateOf<String?>(null) }
+                        for ((id, label) in allItems) {
                             val shortcut = state.config.shortcuts.label(id)
+                            val handler = state.handlers[id]
+                            val sub = handler?.menu
+                            val hover = remember { MutableInteractionSource() }
+                            val hovered by hover.collectIsHoveredAsState()
+                            LaunchedEffect(hovered) { if (hovered) openSub = if (sub != null) id else null }
+                            if (sub != null) {
+                                Box {
+                                    DropdownMenuItem(
+                                        text = { Text("$label   ▸", maxLines = 1, softWrap = false) },
+                                        enabled = handler.enabled(),
+                                        onClick = { openSub = id },
+                                        interactionSource = hover,
+                                    )
+                                    DropdownMenu(
+                                        expanded = openSub == id,
+                                        onDismissRequest = { if (openSub == id) openSub = null },
+                                        offset = DpOffset(160.dp, (-40).dp),
+                                        properties = androidx.compose.ui.window.PopupProperties(focusable = false),
+                                    ) {
+                                        for (o in sub()) {
+                                            DropdownMenuItem(
+                                                text = { Text((if (o.checked) "✓ " else "    ") + o.label, maxLines = 1, softWrap = false) },
+                                                onClick = {
+                                                    openSub = null
+                                                    state.contextMenuAt = null
+                                                    o.action()
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                continue
+                            }
                             DropdownMenuItem(
                                 text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 1, softWrap = false) },
-                                enabled = state.handlers[id]?.enabled?.invoke() == true,
+                                enabled = handler?.enabled?.invoke() == true,
                                 onClick = {
                                     state.contextMenuAt = null
                                     state.run(id)
                                 },
+                                interactionSource = hover,
                             )
                         }
                     }
@@ -428,13 +654,14 @@ private fun StatusBar(state: AppState) {
     val currentPage by remember { derivedStateOf { state.listState.firstVisibleItemIndex + 1 } }
     @Suppress("UNUSED_VARIABLE") val v = state.version
     val hasDoc = state.doc != null
+    val fs = state.ui.statusTextSize.sp
     Row(
         modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             state.statusText(currentPage),
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = fs,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(end = 12.dp),
@@ -444,18 +671,18 @@ private fun StatusBar(state: AppState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
-            TextButton(enabled = hasDoc, onClick = { state.run("paginaCompleta") }) { Text("Página completa", maxLines = 1, softWrap = false) }
-            TextButton(enabled = hasDoc, onClick = { state.run("anchoPagina") }) { Text("Ancho de página", maxLines = 1, softWrap = false) }
-            TextButton(onClick = { state.zoom = (state.zoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−") }
+            TextButton(enabled = hasDoc, onClick = { state.run("paginaCompleta") }) { Text("Página completa", fontSize = fs, maxLines = 1, softWrap = false) }
+            TextButton(enabled = hasDoc, onClick = { state.run("anchoPagina") }) { Text("Ancho de página", fontSize = fs, maxLines = 1, softWrap = false) }
+            TextButton(onClick = { state.zoom = (state.zoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−", fontSize = fs) }
             Slider(
                 value = state.zoom,
                 onValueChange = { state.zoom = it },
                 valueRange = MIN_ZOOM..MAX_ZOOM,
                 modifier = Modifier.width(160.dp),
             )
-            TextButton(onClick = { state.zoom = (state.zoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+") }
+            TextButton(onClick = { state.zoom = (state.zoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+", fontSize = fs) }
             TextButton(onClick = { state.run("zoom100") }) {
-                Text("${(state.zoom * 100).roundToInt()} %", maxLines = 1, softWrap = false)
+                Text("${(state.zoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -481,4 +708,19 @@ private fun rememberUiFont(name: String): FontFamily {
 internal fun suggestedCopyName(name: String): String {
     val dot = name.lastIndexOf('.')
     return if (dot > 0) name.substring(0, dot) + " (copia)" + name.substring(dot) else "$name (copia).docx"
+}
+
+/** Cada cuánto se hace la copia de recuperación (RF-004: se pierden como mucho 30 s). */
+private const val AUTOSAVE_MS = 30_000L
+
+
+/** Tooltip al pasar el ratón (o mantener pulsado), como los de la cinta. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun HintBox(text: String, content: @Composable () -> Unit) {
+    androidx.compose.material3.TooltipBox(
+        positionProvider = androidx.compose.material3.TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(text) } },
+        state = androidx.compose.material3.rememberTooltipState(),
+    ) { content() }
 }

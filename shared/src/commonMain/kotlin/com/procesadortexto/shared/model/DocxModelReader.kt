@@ -4,6 +4,9 @@ import com.procesadortexto.shared.docx.DocxDocument
 import com.procesadortexto.shared.docx.opc.OpcRelationship
 import com.procesadortexto.shared.docx.xml.XmlElement
 import com.procesadortexto.shared.fonts.FontGenericFamily
+import com.procesadortexto.shared.math.MText
+import com.procesadortexto.shared.math.MathEquation
+import com.procesadortexto.shared.math.OmmlReader
 import com.procesadortexto.shared.model.Ooxml.attr
 import com.procesadortexto.shared.model.Ooxml.child
 import com.procesadortexto.shared.model.Ooxml.children
@@ -86,7 +89,6 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val notices = buildList {
             if (anchoredDrawings > 0) add("Hay $anchoredDrawings imagen(es) o forma(s) flotante(s) que todavía no se dibujan (Fase 4).")
             if (vmlObjects > 0) add("Hay $vmlObjects objeto(s) antiguo(s) (VML) que todavía no se dibujan.")
-            if (equations > 0) add("Hay $equations ecuación(es): de momento se muestran como texto plano.")
             if (relationships.values.any { it.type.endsWith("/header") || it.type.endsWith("/footer") }) {
                 add("Los encabezados y pies de página todavía no se dibujan.")
             }
@@ -166,6 +168,8 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val src = SourceBuilder()
         collectInlines(p, paragraphRun, inlines, fieldState, src)
 
+        // Una ecuación sola en su párrafo se presenta en su propia línea, centrada, como en Word.
+        inlines.singleOrNull()?.let { only -> if (only is EquationInline && !only.equation.display) inlines[0] = EquationInline(only.equation.copy(display = true), only.props) }
         val sectionEnd = pPr?.child("sectPr")?.let { section(it) }
         val source = ParagraphSource(p, paragraphCounter++, src.pieces, src.text.toString())
         return Paragraph(props, inlines, markProps, label, sectionEnd, source)
@@ -192,14 +196,14 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         }
     }
 
+    /** Ecuación (m:oMath o m:oMathPara, DOCX-014): un solo elemento que se edita con el editor de ecuaciones (RF-019). */
     private fun equation(e: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, src: SourceBuilder) {
         equations++
-        // [SUP-F6] Provisional hasta el editor de ecuaciones (RF-019): texto de la ecuación en cursiva.
-        val text = e.descendantsAndSelf().filter { it.localName == "t" }.joinToString("") { it.textContent }
-        if (text.isNotEmpty()) {
-            out += TextRun(text, paragraphRun.copy(fontName = "Cambria", italic = true))
-            src.add(text, e, PieceKind.PROTECTED)
-        }
+        val eq = runCatching { OmmlReader.equation(e) }.getOrElse { MathEquation(listOf(MText(e.descendantsAndSelf().filter { it.localName == "t" }.joinToString("") { it.textContent }))) }
+        // Tamaño y color: los de la primera m:r con w:rPr (Word los escribe en cada una).
+        val wrPr = e.descendantsAndSelf().firstOrNull { it.localName == "r" }?.childElements?.firstOrNull { it.localName == "rPr" && it.namespaceUri?.contains("wordprocessingml") == true }
+        out += EquationInline(eq, styles.applyRunProps(paragraphRun, wrPr))
+        src.add(EQUATION_MARK, e, PieceKind.ATOM)
     }
 
     /** Formato efectivo de un w:r dentro de un párrafo con el formato heredado [paragraphRun]. */
@@ -266,25 +270,87 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         }
     }
 
-    /** Devuelve true si ha añadido una imagen en línea. */
+    /** Devuelve true si ha añadido una imagen (en línea o flotante). */
     private fun drawing(d: XmlElement, props: RunProps, out: MutableList<Inline>): Boolean {
         val inline = d.child("inline")
         if (inline == null) {
-            if (d.child("anchor") != null) anchoredDrawings++
-            return false
+            val anchor = d.child("anchor") ?: return false
+            return anchor(anchor, props, out).also { if (!it) anchoredDrawings++ }
         }
         val extent = inline.child("extent")
         val width = Ooxml.emu(extent?.attr("cx")) ?: return false
         val height = Ooxml.emu(extent?.attr("cy")) ?: return false
         val description = inline.child("docPr")?.attr("descr") ?: ""
-        val blip = inline.descendantsAndSelf().firstOrNull { it.localName == "blip" }
+        out += InlineImage(width, height, pictureData(inline), props, description, crop(inline), border(inline))
+        return true
+    }
+
+    private fun pictureData(frame: XmlElement): ByteArray? {
+        val blip = frame.descendantsAndSelf().firstOrNull { it.localName == "blip" }
         val embed = blip?.attr("embed")
-        val data = embed?.let { relationships[it] }?.takeIf { !it.isExternal }?.targetPartName?.let { name ->
+        return embed?.let { relationships[it] }?.takeIf { !it.isExternal }?.targetPartName?.let { name ->
             doc.pkg.part(name)?.takeIf { it.isReadable }?.let { part ->
                 runCatching { part.originalContent }.getOrNull()
             }
         }
-        out += InlineImage(width, height, data, props, description)
+    }
+
+    /** a:srcRect: lo recortado de cada lado, en milésimas de porcentaje. */
+    private fun crop(frame: XmlElement): ImageCrop? {
+        val r = frame.descendantsAndSelf().firstOrNull { it.localName == "srcRect" } ?: return null
+        fun f(n: String) = (r.attr(n)?.toFloatOrNull() ?: 0f) / 100000f
+        return ImageCrop(f("l"), f("t"), f("r"), f("b")).takeIf { !it.isEmpty }
+    }
+
+    /** Contorno de la imagen: a:ln de pic:spPr con relleno sólido (sin a:noFill). */
+    private fun border(frame: XmlElement): ImageBorder? {
+        val spPr = frame.descendantsAndSelf().firstOrNull { it.localName == "spPr" && it.parent?.localName == "pic" } ?: return null
+        val ln = spPr.child("ln") ?: return null
+        if (ln.child("noFill") != null) return null
+        val fill = ln.child("solidFill") ?: return null
+        val rgb = fill.child("srgbClr")?.attr("val")?.toLongOrNull(16) ?: when (fill.child("prstClr")?.attr("val")) {
+            "black" -> 0x000000L
+            "white" -> 0xFFFFFFL
+            else -> 0x000000L
+        }
+        val width = Ooxml.emu(ln.attr("w")) ?: 0.75f
+        return ImageBorder(width, 0xFF000000L or rgb, ln.child("prstDash")?.attr("val") ?: "solid", ln.attr("cmpd") ?: "sng")
+    }
+
+    /** Imagen flotante (wp:anchor con pic:pic); las formas y gráficos todavía no se dibujan. */
+    private fun anchor(a: XmlElement, props: RunProps, out: MutableList<Inline>): Boolean {
+        if (a.descendantsAndSelf().none { it.localName == "pic" }) return false
+        val extent = a.child("extent")
+        val width = Ooxml.emu(extent?.attr("cx")) ?: return false
+        val height = Ooxml.emu(extent?.attr("cy")) ?: return false
+        val wrap = when {
+            a.child("wrapSquare") != null -> ImageWrap.SQUARE
+            a.child("wrapTight") != null || a.child("wrapThrough") != null -> ImageWrap.TIGHT
+            a.child("wrapTopAndBottom") != null -> ImageWrap.TOP_AND_BOTTOM
+            a.attr("behindDoc").let { it == "1" || it == "true" || it == "on" } -> ImageWrap.BEHIND
+            else -> ImageWrap.IN_FRONT
+        }
+        val h = a.child("positionH")
+        val v = a.child("positionV")
+        fun dist(n: String) = Ooxml.emu(a.attr(n)) ?: 0f
+        out += FloatingImage(
+            width, height, pictureData(a), props, a.child("docPr")?.attr("descr") ?: "", crop(a), wrap,
+            hRelative = h?.attr("relativeFrom") ?: "column",
+            hAlign = h?.child("align")?.textContent?.trim(),
+            hOffset = Ooxml.emu(h?.child("posOffset")?.textContent) ?: 0f,
+            vRelative = v?.attr("relativeFrom") ?: "paragraph",
+            vAlign = v?.child("align")?.textContent?.trim(),
+            vOffset = Ooxml.emu(v?.child("posOffset")?.textContent) ?: 0f,
+            distTop = dist("distT"), distBottom = dist("distB"), distLeft = dist("distL"), distRight = dist("distR"),
+            wrapPolygon = (a.child("wrapTight") ?: a.child("wrapThrough"))?.child("wrapPolygon")?.let { poly ->
+                poly.childElements.filter { it.localName == "start" || it.localName == "lineTo" }.mapNotNull { pt ->
+                    val x = pt.attr("x")?.toFloatOrNull() ?: return@mapNotNull null
+                    val y = pt.attr("y")?.toFloatOrNull() ?: return@mapNotNull null
+                    x / 21600f to y / 21600f
+                }.takeIf { it.size >= 3 }
+            },
+            border = border(a),
+        )
         return true
     }
 
@@ -468,6 +534,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     }
 
     companion object {
+        /** Carácter que ocupa una ecuación en el texto del párrafo (un solo elemento, RF-019). */
+        const val EQUATION_MARK = "\u2063"
+
         /** Lee el contenido de un documento para dibujarlo. */
         fun read(doc: DocxDocument): DocumentModel = DocxModelReader(doc).read()
 

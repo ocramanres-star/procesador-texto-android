@@ -31,15 +31,19 @@ fun NumberDialog(prompt: NumberPrompt, onClose: () -> Unit) {
         parseNumber(texts[i])?.takeIf { v -> v >= prompt.fields[i].min && v <= prompt.fields[i].max && (!prompt.fields[i].integer || v == kotlin.math.floor(v)) }
     }
     val valid = values.all { it != null }
+    val accept = {
+        if (valid) {
+            onClose()
+            prompt.accept(values.map { it!! })
+        }
+    }
     MovableDialog(
         title = prompt.title,
         onDismiss = onClose,
+        onConfirm = accept,
         buttons = {
             TextButton(onClick = onClose) { Text("Cancelar") }
-            TextButton(enabled = valid, onClick = {
-                onClose()
-                prompt.accept(values.map { it!! })
-            }) { Text("Aceptar") }
+            TextButton(enabled = valid, onClick = accept) { Text("Aceptar") }
         },
         maxWidth = 420,
     ) {

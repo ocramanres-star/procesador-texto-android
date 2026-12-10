@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -17,8 +19,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import com.procesadortexto.shared.layout.CellBox
+import com.procesadortexto.shared.layout.EquationBox
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
+import com.procesadortexto.shared.layout.ImageItem
+import kotlin.math.abs
 import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.commands.CommandCatalog
 import com.procesadortexto.shared.commands.CommandHandler
@@ -63,6 +68,9 @@ class OpenDocument(
     /** Guarda encima del archivo de origen; null = documento nuevo o de solo lectura. */
     var writer: ((ByteArray) -> Unit)?,
     val warnings: List<String>,
+    /** Dónde está el archivo (recientes e historial, RF-040, RF-032); null = documento nuevo. */
+    var location: String? = null,
+    var place: String = "",
 )
 
 /**
@@ -74,13 +82,24 @@ class AppState(
     val files: FileAccess,
     private var storage: ConfigStorage,
     private val scope: CoroutineScope,
+    dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
 ) {
+    /** Autoguardado, recientes e historial de versiones (RF-004, RF-040, RF-032). */
+    val documents = com.procesadortexto.shared.storage.DocumentStore(dataStore)
+
     var config by mutableStateOf(AppConfig.DEFAULT)
         private set
-    val ui: UiConfig get() = config.ui
+    val ui: UiConfig get() = uiPreview ?: config.ui
+
+    /** Opciones que se están probando en el cuadro Opciones (se ven al momento; Cancelar las quita). */
+    var uiPreview by mutableStateOf<UiConfig?>(null)
+
+    /** Aumenta con cada aviso, para que el tiempo de un aviso repetido vuelva a empezar. */
+    var messageId by mutableStateOf(0)
+        private set
 
     var doc by mutableStateOf<OpenDocument?>(null)
-        private set
+        internal set
 
     /** Cambia con cada edición o movimiento del cursor (redibuja). */
     var version by mutableIntStateOf(0)
@@ -123,6 +142,8 @@ class AppState(
                 show(null)
             }
             contextMenuAt != null -> contextMenuAt = null
+            cropMode -> endCrop()
+            equationEdit != null -> cancelEquation()
             findOpen -> closeFind()
             else -> confirmExit = true
         }
@@ -151,10 +172,16 @@ class AppState(
     fun show(text: String?, error: Boolean = false) {
         message = text
         messageIsError = error
+        messageId++
     }
 
     private fun changed() {
         version++
+        // Sin imagen seleccionada no hay nada que recortar.
+        if (cropMode && editor?.selectedImage() == null) {
+            cropMode = false
+            show(null)
+        }
         editor?.notice?.let {
             show(it)
             editor?.notice = null
@@ -228,9 +255,13 @@ class AppState(
                     val bytes = picked.read()
                     val document = DocxDocument.open(bytes)
                     val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
-                    OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices)
+                    OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices, picked.location, picked.place)
                 }
                 setDocument(result)
+                // Lo que quedara del autoguardado era del documento anterior, que ya se ha cerrado.
+                documents.clearAutosave()
+                picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
+                recentsVersion++
                 show(if (result.editor.readOnly) "Este documento no se puede editar todavía: solo se muestra." else null, result.editor.readOnly)
             } catch (e: DocxException) {
                 show(e.message ?: "No se ha podido abrir el archivo.", true)
@@ -246,7 +277,8 @@ class AppState(
         composer.reset()
         desiredX = null
         doc = d
-        listState.scrollToItem(0)
+        // Aparte: sin la vista compuesta (pruebas) el desplazamiento espera a una maquetación que no llega.
+        scope.launch { listState.scrollToItem(0) }
         fitWidthPending = true
         focusRequests++
         changed()
@@ -262,6 +294,7 @@ class AppState(
             val fonts = DocumentFonts.catalog()
             val editor = DocxEditor(DocxDocument.open(BlankDocument.create(config.styles)), fonts).also { it.stylesConfig = config.styles }
             setDocument(OpenDocument("Documento1.docx", null, editor, null, emptyList()))
+            documents.clearAutosave()
             show(null)
         }
     }
@@ -280,11 +313,19 @@ class AppState(
     fun saveAs(then: (() -> Unit)? = null) {
         val d = doc ?: return
         files.pickSaveTarget(d.name) { target: SaveTarget? ->
-            if (target != null) write(d, target.name, target.write, then, newWriter = target.write)
+            if (target != null) write(d, target.name, target.write, then, newWriter = target.write, newLocation = target.location, newPlace = target.place)
         }
     }
 
-    private fun write(d: OpenDocument, name: String, writer: (ByteArray) -> Unit, then: (() -> Unit)?, newWriter: ((ByteArray) -> Unit)? = null) {
+    private fun write(
+        d: OpenDocument,
+        name: String,
+        writer: (ByteArray) -> Unit,
+        then: (() -> Unit)?,
+        newWriter: ((ByteArray) -> Unit)? = null,
+        newLocation: String? = null,
+        newPlace: String = "",
+    ) {
         busy = true
         scope.launch {
             try {
@@ -310,6 +351,10 @@ class AppState(
                     }
                     writer(bytes)
                     d.savedBytes = bytes
+                    // Historial (RF-032): cada guardado deja una copia en el almacenamiento de la app.
+                    (newLocation ?: d.location)?.let { loc ->
+                        runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions) }
+                    }
                     null
                 }
                 if (problem != null) {
@@ -317,6 +362,12 @@ class AppState(
                 } else {
                     d.name = name
                     if (newWriter != null) d.writer = newWriter
+                    if (newLocation != null) { d.location = newLocation; d.place = newPlace }
+                    d.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(name, it, d.place, com.procesadortexto.shared.nowMillis())) }
+                    recentsVersion++
+                    // Guardado: la copia de recuperación ya no hace falta (RF-004).
+                    documents.clearAutosave()
+                    autosavedRevision = d.editor.revision
                     d.editor.modified = false
                     changed()
                     show("Guardado: $name.")
@@ -329,6 +380,190 @@ class AppState(
             }
         }
     }
+
+    // ------------------------------------------------------------ Autoguardado (RF-004)
+
+    /** Revisión del documento que tiene la última copia de recuperación (para no repetirla). */
+    private var autosavedRevision = -1
+
+    /**
+     * Copia de recuperación del documento con cambios sin guardar, en el almacenamiento privado de
+     * la app (no toca el archivo, como el Autorrecuperar de Word). La app la hace cada 30 s.
+     */
+    fun autosave() {
+        val d = doc ?: return
+        val e = d.editor
+        if (!e.modified || e.readOnly || e.revision == autosavedRevision || equationEdit != null) return
+        val bytes = try { e.document.save() } catch (_: Exception) { return }
+        autosavedRevision = e.revision
+        val time = com.procesadortexto.shared.nowMillis()
+        scope.launch(Dispatchers.Default) { runCatching { documents.writeAutosave(d.name, d.location, time, bytes) } }
+    }
+
+    /** Documento que se puede recuperar al arrancar (la app se cerró con cambios sin guardar). */
+    var recovery by mutableStateOf<com.procesadortexto.shared.storage.AutosaveData?>(null)
+
+    /** Al arrancar: si quedó una copia de recuperación, se ofrece recuperarla. */
+    fun checkRecovery() {
+        recovery = runCatching { documents.readAutosave() }.getOrNull()
+    }
+
+    /** Recuperar: abre la copia con sus cambios sin guardar; Guardar la escribe en su archivo si se puede. */
+    fun recover() {
+        val r = recovery ?: return
+        recovery = null
+        scope.launch {
+            try {
+                val fonts = DocumentFonts.catalog()
+                val origin = r.location?.let { runCatching { files.reopen(it) }.getOrNull() }
+                val d = withContext(Dispatchers.Default) {
+                    val document = DocxDocument.open(r.bytes)
+                    val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
+                    // La referencia para no perder nada al guardar (DOCX-001) es la propia copia recuperada:
+                    // ya trae los cambios sin guardar, que el original no tiene.
+                    OpenDocument(r.name, r.bytes, editor, origin?.write, document.inventory.warnings, r.location, origin?.place ?: "")
+                }
+                d.editor.modified = true
+                setDocument(d)
+                show("Recuperado ${r.name} (copia del ${com.procesadortexto.shared.formatDateTime(r.time)}). Guárdalo para no perder los cambios.")
+            } catch (e: Exception) {
+                show("No se ha podido recuperar el documento: ${e.message}", true)
+            }
+        }
+    }
+
+    fun discardRecovery() {
+        recovery = null
+        documents.clearAutosave()
+    }
+
+    // ------------------------------------------------------------ Recientes (RF-040)
+
+    /** Cambia cuando cambia la lista de recientes (para redibujarla). */
+    var recentsVersion by mutableIntStateOf(0)
+        private set
+
+    fun recentDocuments(): List<com.procesadortexto.shared.storage.RecentDocument> {
+        @Suppress("UNUSED_VARIABLE") val v = recentsVersion
+        return runCatching { documents.recents() }.getOrDefault(emptyList())
+    }
+
+    /** La x de un reciente: lo quita de la lista sin preguntar (no toca el archivo). */
+    fun removeRecent(r: com.procesadortexto.shared.storage.RecentDocument) {
+        runCatching { documents.removeRecent(r.location) }
+        recentsVersion++
+    }
+
+    /** Papelera: vacía la lista de recientes (tras confirmarlo; los archivos no se tocan). */
+    var confirmClearRecents by mutableStateOf(false)
+
+    fun clearRecents() {
+        runCatching { documents.clearRecents() }
+        recentsVersion++
+        confirmClearRecents = false
+    }
+
+    fun openRecent(r: com.procesadortexto.shared.storage.RecentDocument) {
+        val picked = runCatching { files.reopen(r.location) }.getOrNull()
+        if (picked == null) {
+            documents.removeRecent(r.location)
+            recentsVersion++
+            show("${r.name} ya no se puede abrir desde aquí (se ha movido o falta el permiso). Ábrelo con Abrir.", true)
+            return
+        }
+        open(picked)
+    }
+
+    // ------------------------------------------------------------ Historial de versiones (RF-032)
+
+    var historyOpen by mutableStateOf(false)
+
+    /** Versión que se está viendo (vista previa del historial), con su documento ya maquetado. */
+    var versionPreview by mutableStateOf<Pair<com.procesadortexto.shared.storage.SavedVersion, DocxEditor>?>(null)
+
+    fun versions(): List<com.procesadortexto.shared.storage.SavedVersion> {
+        @Suppress("UNUSED_VARIABLE") val v = recentsVersion
+        val loc = doc?.location ?: return emptyList()
+        return runCatching { documents.versions(loc) }.getOrDefault(emptyList())
+    }
+
+    fun openHistory() {
+        val d = doc ?: return
+        if (d.location == null) {
+            show("El historial empieza cuando el documento se guarda por primera vez.")
+            return
+        }
+        historyOpen = true
+    }
+
+    fun previewVersion(v: com.procesadortexto.shared.storage.SavedVersion) {
+        val loc = doc?.location ?: return
+        scope.launch {
+            val fonts = DocumentFonts.catalog()
+            val editor = withContext(Dispatchers.Default) {
+                documents.versionBytes(loc, v)?.let { b -> runCatching { editorFor(b, fonts) }.getOrNull() }
+            }
+            if (editor == null) show("No se puede leer esa versión.", true) else versionPreview = v to editor
+        }
+    }
+
+    /**
+     * Restaurar una versión (RF-032): el archivo pasa a tener exactamente los bytes de esa
+     * versión y el historial guarda esa restauración como versión nueva.
+     */
+    fun restoreVersion(v: com.procesadortexto.shared.storage.SavedVersion, ask: Boolean = true) {
+        val d = doc ?: return
+        if (ask) {
+            guardUnsaved { restoreVersion(v, ask = false) }
+            return
+        }
+        val loc = d.location ?: return
+        val bytes = documents.versionBytes(loc, v) ?: run { show("No se puede leer esa versión.", true); return }
+        busy = true
+        scope.launch {
+            try {
+                val fonts = DocumentFonts.catalog()
+                val editor = withContext(Dispatchers.Default) {
+                    val editor = editorFor(bytes, fonts).also { it.stylesConfig = config.styles }
+                    d.writer?.invoke(bytes)
+                    documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, "Restaurada la del ${com.procesadortexto.shared.formatDateTime(v.time)}")
+                    editor
+                }
+                // Sin archivo donde escribir (solo lectura), la versión queda abierta para guardarla con Guardar como.
+                val restored = OpenDocument(d.name, bytes, editor, d.writer, emptyList(), d.location, d.place)
+                if (d.writer == null) editor.modified = true
+                versionPreview = null
+                historyOpen = false
+                setDocument(restored)
+                recentsVersion++
+                show("Restaurada la versión del ${com.procesadortexto.shared.formatDateTime(v.time)}.")
+            } catch (e: Exception) {
+                show("No se ha podido restaurar: ${e.message}", true)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Guarda una copia de una versión como archivo nuevo, sin cambiar el documento abierto. */
+    fun saveVersionCopy(v: com.procesadortexto.shared.storage.SavedVersion) {
+        val d = doc ?: return
+        val loc = d.location ?: return
+        val bytes = documents.versionBytes(loc, v) ?: return
+        files.pickSaveTarget(d.name.removeSuffix(".docx") + " (versión).docx") { target ->
+            if (target == null) return@pickSaveTarget
+            scope.launch {
+                try {
+                    withContext(Dispatchers.Default) { target.write(bytes) }
+                    show("Copia guardada: ${target.name}.")
+                } catch (e: Exception) {
+                    show("No se ha podido guardar la copia: ${e.message}", true)
+                }
+            }
+        }
+    }
+
+    private fun editorFor(bytes: ByteArray, fonts: com.procesadortexto.shared.fonts.FontCatalog): DocxEditor = DocxEditor(DocxDocument.open(bytes), fonts)
 
     // ------------------------------------------------------------ Comandos (RNF-012)
 
@@ -351,6 +586,300 @@ class AppState(
     }
 
     private fun canEdit(): Boolean = editor?.readOnly == false
+
+    // ---------------------------------------------------------- Ecuaciones (RF-019 a RF-022)
+
+    /** Ecuación que se está editando en la barra de ecuación: su texto lineal al abrirla y si es nueva. */
+    class EquationEdit(val initial: String, val ref: DocxEditor.EquationRef, val isNew: Boolean)
+
+    var equationEdit by mutableStateOf<EquationEdit?>(null)
+        private set
+
+    /**
+     * Texto lineal de la ecuación que se edita y su cursor. Se escribe en el propio documento,
+     * como en Word (las teclas del documento van aquí); la barra lo muestra sin construir y
+     * también deja escribir en él.
+     */
+    private var equationState by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+
+    /** Al cambiar el texto, la ecuación del documento se reconstruye al momento (como Word). */
+    var equationValue: androidx.compose.ui.text.input.TextFieldValue
+        get() = equationState
+        private set(v) {
+            val old = equationState
+            equationState = snapToPlaceholder(v)
+            if (v.text != old.text && equationEdit != null) previewEquation(v.text) else if (v != old) changed()
+        }
+
+    /** Un cursor que cae justo en un hueco ⬚ lo selecciona, para escribir encima (como Word). */
+    private fun snapToPlaceholder(v: androidx.compose.ui.text.input.TextFieldValue): androidx.compose.ui.text.input.TextFieldValue {
+        val k = v.selection.start
+        if (!v.selection.collapsed || k >= v.text.length) return v
+        if (v.text.startsWith(com.procesadortexto.shared.math.LinearMath.PLACEHOLDER, k)) {
+            return v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+        }
+        return v
+    }
+
+    /** Texto lineal que hay ahora en la ecuación. */
+    val equationText: String get() = equationValue.text
+
+    /** Cambia el texto de la ecuación; si se ha escrito un carácter, aplica la autocorrección (\alpha + espacio…). */
+    fun editEquationValue(v: androidx.compose.ui.text.input.TextFieldValue) {
+        val old = equationValue
+        val grew = v.text.length == old.text.length + 1 && v.selection.collapsed
+        val fixed = if (grew) com.procesadortexto.shared.math.LinearMath.autocorrect(v.text, v.selection.start, equationShortcuts) else null
+        equationValue = if (fixed != null) androidx.compose.ui.text.input.TextFieldValue(fixed.text, androidx.compose.ui.text.TextRange(fixed.start, fixed.end)) else v
+    }
+
+    /** Escribe [text] en el cursor de la ecuación (en lugar de lo seleccionado). */
+    fun typeInEquation(text: String) {
+        val v = equationValue
+        val a = v.selection.min
+        val b = v.selection.max
+        editEquationValue(androidx.compose.ui.text.input.TextFieldValue(v.text.substring(0, a) + text + v.text.substring(b), androidx.compose.ui.text.TextRange(a + text.length)))
+    }
+
+    /** Inserta lo que manda el panel de ecuaciones (puede llevar huecos ⬚, que quedan seleccionados). */
+    private fun insertInEquation(text: String) {
+        val v = equationValue
+        val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, v.selection.min, v.selection.max, text)
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
+    }
+
+
+    /** Pasos de deshacer que ha dejado la vista previa de la ecuación (se quitan al cambiarla). */
+    private var equationSteps = 0
+
+    /** Atajos de simbolos.json (\alpha, \frac…), RF-020. */
+    val equationShortcuts: Map<String, String> get() = config.symbols.shortcuts
+
+    /**
+     * Insertar > Ecuación (o doble clic en una): abre la barra de ecuación con la ecuación
+     * seleccionada o con una nueva en el cursor. Lo escrito se ve en el documento al momento.
+     */
+    fun openEquation(text: String? = null, caretAtStart: Boolean = false) {
+        val e = editor ?: return
+        if (!canEdit()) return
+        if (equationEdit != null) {
+            text?.let { insertInEquation(it) }
+            return
+        }
+        val ref = e.selectedEquation()
+        if (ref != null) {
+            equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row), ref, isNew = false)
+            val t = equationEdit!!.initial
+            equationState = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(if (caretAtStart) 0 else t.length))
+            previewEquation(t)
+        } else {
+            val before = e.undoDepth
+            editing { insertEquation(emptyList()) }
+            val created = e.selectedEquation() ?: return
+            equationSteps = if (e.undoDepth > before) 1 else 0
+            equationEdit = EquationEdit("", created, isNew = true)
+            // Los símbolos de ecuación empiezan cerrados al crear una (se abren con su botón).
+            if (ui.equationPane) saveUi(ui.copy(equationPane = false))
+            equationState = androidx.compose.ui.text.input.TextFieldValue("")
+            previewEquation("")
+        }
+        text?.let { insertInEquation(it) }
+        // Se escribe en el documento, como en Word.
+        focusRequests++
+        changed()
+    }
+
+    /** Recuadro en la página de la ecuación que se está escribiendo (vacía: un hueco pequeño en el cursor). */
+    fun editingEquationFrame(): ImageFrame? {
+        val ref = equationEdit?.ref ?: return null
+        val e = editor ?: return null
+        for ((k, page) in e.pages.withIndex()) for (item in page.items) {
+            if (item is EquationBox && item.paragraph == ref.paragraph && item.offset == ref.offset) {
+                return ImageFrame(k, item.x, item.y, maxOf(item.width, 8f), maxOf(item.height, 12f))
+            }
+        }
+        // Ecuación nueva todavía vacía: donde está el cursor.
+        val placed = caretMap?.find(DocPos(ref.paragraph, ref.offset)) ?: return null
+        val l = placed.line
+        return ImageFrame(placed.page, l.xOf(ref.offset), l.baseline - l.ascent, 10f, l.ascent + l.descent)
+    }
+
+    // ------------------------------------------------ Cursor dentro de la ecuación (RF-019)
+
+    /** Dónde puede ir el cursor en la ecuación que se edita, ya en coordenadas de su página. */
+    private class EquationStops(val page: Int, val stops: List<com.procesadortexto.shared.math.MathStop>)
+
+    private var stopsCache: Pair<String, EquationStops?>? = null
+
+    private fun equationStops(): EquationStops? {
+        val d = equationEdit ?: return null
+        val e = editor ?: return null
+        val text = equationText
+        var found: Pair<Int, EquationBox>? = null
+        for ((k, page) in e.pages.withIndex()) for (item in page.items) {
+            if (item is EquationBox && item.paragraph == d.ref.paragraph && item.offset == d.ref.offset) found = k to item
+        }
+        val (page, box) = found ?: return null
+        val key = "$text|$page|${box.x}|${box.baseline}|${box.sizePt}|${box.display}"
+        stopsCache?.takeIf { it.first == key }?.let { return it.second }
+        val face = e.mathFace ?: return null
+        val row = runCatching { com.procesadortexto.shared.math.LinearMath.parseTracked(text, equationShortcuts) }.getOrNull() ?: return null
+        val laid = com.procesadortexto.shared.math.MathLayout(face, box.sizePt, 0xFF000000).layout(com.procesadortexto.shared.math.MathEquation(row, box.display))
+        val stops = EquationStops(page, laid.stops.map { it.copy(x = it.x + box.x, right = it.right + box.x, top = it.top + box.baseline, bottom = it.bottom + box.baseline) })
+        stopsCache = key to stops
+        return stops
+    }
+
+    /** Sitio del cursor para la posición [offset] del texto lineal (o el más cercano por delante). */
+    private fun stopFor(stops: List<com.procesadortexto.shared.math.MathStop>, offset: Int): com.procesadortexto.shared.math.MathStop? =
+        stops.firstOrNull { it.offset == offset && it.isPlaceholder } ?: stops.firstOrNull { it.offset == offset }
+            ?: stops.filter { it.offset <= offset }.maxByOrNull { it.offset } ?: stops.minByOrNull { it.offset }
+
+    /** Cursor de la ecuación (una raya) y lo seleccionado en ella, para dibujarlos en la página. */
+    fun equationCaret(): Pair<ImageFrame?, List<ImageFrame>>? {
+        equationEdit ?: return null
+        val all = equationStops()
+        if (all == null || all.stops.isEmpty()) {
+            val f = editingEquationFrame() ?: return null
+            return ImageFrame(f.page, f.x + 1f, f.y, 0f, f.height) to emptyList()
+        }
+        val sel = equationValue.selection
+        val ph = all.stops.firstOrNull { it.isPlaceholder && it.offset == sel.min && it.placeholderEnd == sel.max && it.placeholderEnd > it.offset }
+        if (ph != null) {
+            return ImageFrame(all.page, ph.x + 0.5f, ph.top, 0f, ph.bottom - ph.top) to listOf(ImageFrame(all.page, ph.x, ph.top, ph.right - ph.x, ph.bottom - ph.top))
+        }
+        val c = stopFor(all.stops, sel.end) ?: return null
+        val caret = ImageFrame(all.page, c.x, c.top, 0f, c.bottom - c.top)
+        if (sel.collapsed) return caret to emptyList()
+        val inside = all.stops.filter { it.offset in sel.min..sel.max }
+        if (inside.isEmpty()) return caret to emptyList()
+        val x0 = inside.minOf { it.x }
+        val x1 = inside.maxOf { it.right }
+        val y0 = inside.minOf { it.top }
+        val y1 = inside.maxOf { it.bottom }
+        return caret to listOf(ImageFrame(all.page, x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /** Pone el cursor de la ecuación en [offset] (con Mayús, amplía la selección). */
+    private fun setEquationCaret(offset: Int, extend: Boolean = false) {
+        val v = equationValue
+        val c = offset.coerceIn(0, v.text.length)
+        equationValue = v.copy(selection = if (extend) TextRange(v.selection.start, c) else TextRange(c))
+    }
+
+    /** Posición siguiente (o anterior) del cursor dentro de la ecuación construida; null si se sale de ella. */
+    private fun neighbourOffset(forward: Boolean): Int? {
+        val v = equationValue
+        val sel = v.selection
+        val stops = equationStops()?.stops ?: return if (forward) (sel.max + 1).takeIf { it <= v.text.length } else (sel.min - 1).takeIf { it >= 0 }
+        val offsets = stops.map { it.offset }.distinct().sorted()
+        return if (forward) {
+            val from = if (!sel.collapsed) sel.max - 1 else sel.end
+            offsets.firstOrNull { it > from && it >= sel.max }
+        } else {
+            val from = if (!sel.collapsed) sel.min else sel.end
+            offsets.lastOrNull { it < from }
+        }
+    }
+
+    /** Arriba o abajo dentro de la ecuación (de numerador a denominador, de base a índice…). */
+    private fun verticalOffset(up: Boolean): Int? {
+        val all = equationStops() ?: return null
+        val cur = stopFor(all.stops, equationValue.selection.end) ?: return null
+        val mid = (cur.top + cur.bottom) / 2
+        val candidates = all.stops.filter { val m = (it.top + it.bottom) / 2; if (up) m < mid - 1f else m > mid + 1f }
+        return candidates.minByOrNull { kotlin.math.abs(it.x - cur.x) + 3f * kotlin.math.abs((it.top + it.bottom) / 2 - mid) }?.offset
+    }
+
+    /** Clic dentro de la ecuación que se edita: el cursor va al sitio más cercano (como Word). */
+    private fun placeEquationCaret(page: Int, x: Float, y: Float, extend: Boolean = false): Boolean {
+        val all = equationStops() ?: return false
+        if (all.page != page || all.stops.isEmpty()) return false
+        val best = all.stops.minByOrNull { st ->
+            val dy = when {
+                y < st.top -> st.top - y
+                y > st.bottom -> y - st.bottom
+                else -> 0f
+            }
+            val dx = if (st.isPlaceholder && x >= st.x && x <= st.right) 0f else kotlin.math.abs(x - st.x)
+            dx + 2f * dy
+        } ?: return false
+        setEquationCaret(best.offset, extend)
+        return true
+    }
+
+    /** Doble clic sobre una ecuación: la selecciona y abre el editor. */
+    fun editEquationAt(paragraph: Int, offset: Int) {
+        val e = editor ?: return
+        e.equationSelection(paragraph, offset)?.let { e.select(it) } ?: return
+        changed()
+        openEquation()
+    }
+
+    /** Vista previa en vivo: la ecuación del documento pasa a ser [text] (formato lineal). */
+    fun previewEquation(text: String) {
+        val d = equationEdit ?: return
+        val e = editor ?: return
+        val keep = if (d.isNew) 1 else 0
+        while (equationSteps > keep) {
+            e.undo()
+            equationSteps--
+        }
+        if (d.isNew || text != d.initial) {
+            val row = com.procesadortexto.shared.math.LinearMath.parse(text, equationShortcuts)
+            val before = e.undoDepth
+            e.replaceEquation(d.ref, row)
+            if (e.undoDepth > before) equationSteps++
+        }
+        e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset), DocPos(d.ref.paragraph, d.ref.offset + 1)))
+        keepView = true
+        changed()
+    }
+
+    /** Aceptar (Intro): la ecuación queda escrita, en un solo paso de deshacer. */
+    fun acceptEquation(text: String) {
+        val d = equationEdit ?: return
+        val e = editor ?: return
+        while (equationSteps > 0) {
+            e.undo()
+            equationSteps--
+        }
+        val row = com.procesadortexto.shared.math.LinearMath.parse(text, equationShortcuts)
+        // Una ecuación que se queda vacía al salir de ella desaparece (como en Word).
+        val empty = row.isEmpty() || text.isBlank()
+        if (d.isNew) {
+            if (!empty) e.insertEquation(row)
+        } else if (empty) {
+            e.equationSelection(d.ref.paragraph, d.ref.offset)?.let { e.select(it); e.deleteSelection() }
+        } else if (text != d.initial) {
+            e.replaceEquation(d.ref, row)
+        }
+        // El cursor queda detrás de la ecuación, para seguir escribiendo (o donde estaba, si se ha quitado).
+        if (!empty) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset + 1)))
+        else if (!d.isNew) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset)))
+        equationEdit = null
+        keepView = true
+        changed()
+        focusRequests++
+    }
+
+    /** Cancelar (Esc): el documento queda como estaba antes de abrir la barra. */
+    fun cancelEquation() {
+        val e = editor
+        while (equationSteps > 0 && e != null) {
+            e.undo()
+            equationSteps--
+        }
+        equationEdit = null
+        keepView = true
+        changed()
+        focusRequests++
+    }
+
+    /** Botón del panel de ecuaciones: va a la barra de ecuación (y la abre si hace falta). */
+    fun insertEquationSymbol(text: String) {
+        if (equationEdit != null) insertInEquation(text) else openEquation(text)
+    }
+
 
     // ---------------------------------------------------------- Buscar y reemplazar (RF-013)
 
@@ -749,6 +1278,14 @@ class AppState(
         m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let(::open) } }
         m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
         m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
+        m["historialVersiones"] = CommandHandler(enabled = hasDoc) { openHistory() }
+        // Documentos recientes (RF-040): menú con los últimos abiertos o guardados.
+        m["recientes"] = CommandHandler(menu = {
+            val list = recentDocuments()
+            list.map { r -> MenuOption(r.name + (if (r.place.isNotEmpty()) "  ·  " + r.place else ""), remove = { removeRecent(r) }) { openRecent(r) } } +
+                (if (list.isNotEmpty()) listOf(MenuOption("Borrar la lista de recientes…") { confirmClearRecents = true }) else emptyList())
+                .ifEmpty { listOf(MenuOption("(ninguno todavía)") {}) }
+        })
         m["opciones"] = CommandHandler { optionsOpen = true }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
         m["deshacer"] = CommandHandler(enabled = { version.let { editor?.canUndo == true } }) { editing { undo() } }
@@ -857,6 +1394,20 @@ class AppState(
         )
         // Tablas (RF-011): insertar con filas y columnas, y la pestaña Tabla.
         m["tabla"] = CommandHandler(enabled = ::canEdit) { insertTableOpen = true }
+        m["imagen"] = CommandHandler(enabled = ::canEdit) { files.pickImage { it?.let { f -> insertImages(listOf(f)) } } }
+        val onImage = { canEdit() && version.let { editor?.selectedImage() != null } }
+        m["ajusteTexto"] = CommandHandler(
+            enabled = onImage,
+            menu = {
+                val current = editor?.selectedImageWrap()
+                WRAP_OPTIONS.map { (wrap, label) -> MenuOption(label, checked = current == wrap) { editing { setImageWrap(wrap) } } }
+            },
+        )
+        // Recortar (RF-027): como en Word, tiradores de recorte que se arrastran con el ratón o el dedo.
+        m["recortar"] = CommandHandler(enabled = onImage, checked = { cropMode }) { if (cropMode) endCrop() else startCrop() }
+        m["recortarMedidas"] = CommandHandler(enabled = onImage) { openCrop() }
+        m["bordeImagen"] = CommandHandler(enabled = onImage) { openImageBorder() }
+        m["tamanoImagen"] = CommandHandler(enabled = { canEdit() && version.let { editor?.selectedImage() != null } }) { openImageSize() }
         fun table(id: String, op: DocxEditor.() -> Boolean) {
             m[id] = CommandHandler(enabled = { canEdit() && version.let { editor?.inTable() == true } }) { editing(op) }
         }
@@ -894,9 +1445,13 @@ class AppState(
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
         m["regla"] = CommandHandler(checked = { ui.ruler }) { saveUi(ui.copy(ruler = !ui.ruler)) }
+        // Botón a la derecha de las pestañas (RF-060): pantalla completa o con las barras del sistema.
+        m["pantallaCompleta"] = CommandHandler(checked = { ui.fullScreen }) { saveUi(ui.copy(fullScreen = !ui.fullScreen)) }
         // Panel de navegación (RF-017) e Insertar símbolo (RF-042).
         m["panelNavegacion"] = CommandHandler(checked = { ui.navigationPane }) { saveUi(ui.copy(navigationPane = !ui.navigationPane)) }
         m["simbolo"] = CommandHandler(enabled = { canEdit() }) { symbolDialogOpen = true }
+        m["ecuacion"] = CommandHandler(enabled = { canEdit() }) { openEquation() }
+        m["panelSimbolos"] = CommandHandler(checked = { ui.equationPane }) { saveUi(ui.copy(equationPane = !ui.equationPane)) }
         return m
     }
 
@@ -1000,9 +1555,27 @@ class AppState(
     private var ownFocus = false
 
     fun copy() {
-        val text = editor?.selectedText().orEmpty()
+        val e = editor ?: return
+        // Una imagen seleccionada se recuerda para pegarla dentro de la app (RF-012).
+        copiedImage = e.selectedImageData()
+        // Con sus cambios (tamaño, recorte, ajuste) si se pega en el mismo documento.
+        copiedDrawing = (e.selectedDrawingCopy() ?: e.selectedEquationCopy())?.let { it to e }
+        // Una ecuación sola se copia como su formato lineal (se pega igual en otra app).
+        e.selectedEquation()?.let { ref ->
+            val linear = com.procesadortexto.shared.math.LinearMath.write(ref.equation.row)
+            clipboard?.setText(linear)
+            copiedImageMark = linear
+            copiedImage = ByteArray(0)
+            return
+        }
+        val text = e.selectedText()
         if (text.isNotEmpty()) clipboard?.setText(text)
+        else if (copiedImage != null) clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it })
     }
+
+    private var copiedImage: ByteArray? = null
+    private var copiedDrawing: Pair<com.procesadortexto.shared.docx.xml.XmlElement, DocxEditor>? = null
+    private var copiedImageMark: String? = null
 
     fun cut() {
         copy()
@@ -1010,8 +1583,384 @@ class AppState(
     }
 
     fun paste() {
-        val text = clipboard?.getText() ?: return
+        if (!canEdit()) return
+        val text = clipboard?.getText()
+        // Lo copiado aquí mismo manda; si no, una imagen copiada en otra app (RF-012).
+        val own = copiedImage
+        if (own != null && text == copiedImageMark) {
+            val drawing = copiedDrawing?.takeIf { it.second === editor }?.first
+            if (drawing != null && (drawing.localName == "oMath" || drawing.localName == "oMathPara")) {
+                editing { pasteEquation(drawing) }
+                return
+            }
+            if (own.isEmpty()) {
+                // Una ecuación copiada de otro documento: se vuelve a construir desde su formato lineal.
+                editing { insertEquation(com.procesadortexto.shared.math.LinearMath.parse(text ?: "", equationShortcuts)) }
+                return
+            }
+            editing { if (drawing != null) pasteDrawing(drawing) else insertImage(own) }
+            return
+        }
+        if (text.isNullOrEmpty()) {
+            files.clipboardImage()?.let { insertImages(listOf(it)); return }
+            return
+        }
         editing { type(text) }
+    }
+
+    // ------------------------------------------------------------ Imágenes (RF-012, RF-027)
+
+    /** Inserta imágenes en el cursor, una tras otra (Insertar > Imagen, pegar o soltar). */
+    fun insertImages(images: List<PickedFile>) {
+        if (images.isEmpty() || !canEdit()) return
+        scope.launch {
+            for (picked in images) {
+                val bytes = try {
+                    withContext(Dispatchers.Default) { picked.read() }
+                } catch (e: Exception) {
+                    show("No se ha podido leer la imagen: ${e.message}", true)
+                    continue
+                }
+                val name = picked.name.substringBeforeLast('.').ifBlank { "Imagen" }
+                editing { insertImage(bytes, name) }
+            }
+            focusRequests++
+        }
+    }
+
+    /** Cuadro "Tamaño de imagen" abierto: tamaño actual y original de la imagen, en puntos. */
+    class ImageSizeInit(val width: Float, val height: Float, val originalWidth: Float, val originalHeight: Float)
+
+    var imageSizeDialog by mutableStateOf<ImageSizeInit?>(null)
+    private var imageSizePreviewed = false
+
+    /** Tamaño de imagen (RF-027): ancho y alto en cm con vista previa en vivo, como el cuadro Párrafo. */
+    /** Borde de imagen abierto (RF-027): el borde que tenía la imagen al abrirlo (en una lista: puede ser null). */
+    var imageBorderDialog by mutableStateOf<List<com.procesadortexto.shared.model.ImageBorder?>?>(null)
+    private var imageBorderPreviewed = false
+
+    fun openImageBorder() {
+        val e = editor ?: return
+        if (e.selectedImage() == null) return
+        imageBorderPreviewed = false
+        imageBorderDialog = listOf(e.selectedImageBorder())
+    }
+
+    /** Vista previa: deshace la anterior y pone el borde [border] (null = sin borde). */
+    fun previewImageBorder(border: com.procesadortexto.shared.model.ImageBorder?) {
+        val e = editor ?: return
+        if (e.readOnly) return
+        if (imageBorderPreviewed) {
+            e.undo()
+            imageBorderPreviewed = false
+        }
+        if (border != imageBorderDialog?.firstOrNull()) {
+            val depth = e.undoDepth
+            e.setImageBorder(border)
+            imageBorderPreviewed = e.undoDepth > depth
+        }
+        keepView = true
+        changed()
+    }
+
+    fun acceptImageBorder() {
+        imageBorderPreviewed = false
+        imageBorderDialog = null
+        focusRequests++
+    }
+
+    fun cancelImageBorder() {
+        if (imageBorderPreviewed) {
+            editor?.undo()
+            imageBorderPreviewed = false
+            changed()
+        }
+        imageBorderDialog = null
+        focusRequests++
+    }
+
+    fun openImageSize() {
+        val e = editor ?: return
+        val img = e.selectedImage() ?: return
+        val (ow, oh) = e.selectedImageOriginalSize() ?: (img.width to img.height)
+        imageSizePreviewed = false
+        imageSizeDialog = ImageSizeInit(img.width, img.height, ow, oh)
+    }
+
+    /** Vista previa: deshace la anterior y aplica el tamaño [size] (puntos); null = como estaba. */
+    fun previewImageSize(size: Pair<Float, Float>?) {
+        val e = editor ?: return
+        if (e.readOnly) return
+        if (imageSizePreviewed) {
+            e.undo()
+            imageSizePreviewed = false
+        }
+        if (size != null) {
+            val depth = e.undoDepth
+            e.resizeImage(size.first, size.second)
+            imageSizePreviewed = e.undoDepth > depth
+        }
+        keepView = true
+        changed()
+    }
+
+    fun acceptImageSize() {
+        imageSizePreviewed = false
+        imageSizeDialog = null
+        focusRequests++
+    }
+
+    fun cancelImageSize() {
+        previewImageSize(null)
+        imageSizeDialog = null
+        focusRequests++
+    }
+
+    /**
+     * Recortar (RF-027): cuánto se quita de cada lado, en cm de la imagen a su tamaño actual,
+     * como los campos de recorte del panel "Formato de imagen" de Word.
+     */
+    fun openCrop() {
+        val e = editor ?: return
+        val img = e.selectedImage() ?: return
+        val c = e.selectedImageCrop() ?: return
+        val cm = 72f / 2.54f
+        val fullW = img.width / (1f - c.left - c.right) / cm
+        val fullH = img.height / (1f - c.top - c.bottom) / cm
+        numberPrompt = NumberPrompt(
+            "Recortar (cm)",
+            listOf(
+                NumberField("Izquierda", c.left * fullW, 0f, fullW),
+                NumberField("Arriba", c.top * fullH, 0f, fullH),
+                NumberField("Derecha", c.right * fullW, 0f, fullW),
+                NumberField("Abajo", c.bottom * fullH, 0f, fullH),
+            ),
+        ) { v ->
+            val crop = com.procesadortexto.shared.model.ImageCrop(v[0] / fullW, v[1] / fullH, v[2] / fullW, v[3] / fullH)
+            if (!editing { setImageCrop(crop) } && crop != c) show("No se puede recortar tanto: debe quedar algo de la imagen.", true)
+            focusRequests++
+        }
+    }
+
+    /** Modo recortar (RF-027): la imagen seleccionada muestra tiradores de recorte en lugar de los de tamaño. */
+    var cropMode by mutableStateOf(false)
+
+    fun startCrop() {
+        if (selectedImageItem() == null) return
+        cropMode = true
+        show("Arrastra los tiradores negros para recortar. Esc, Intro o un clic fuera para terminar.")
+        changed()
+    }
+
+    fun endCrop() {
+        if (!cropMode) return
+        cropMode = false
+        show(null)
+        changed()
+    }
+
+    /** Rectángulo de la imagen original entera (sin recortar) de [item], en su página. */
+    fun uncroppedFrame(page: Int, item: ImageItem): ImageFrame {
+        val c = item.crop ?: return ImageFrame(page, item.x, item.y, item.width, item.height)
+        val fullW = item.width / (1f - c.left - c.right)
+        val fullH = item.height / (1f - c.top - c.bottom)
+        return ImageFrame(page, item.x - c.left * fullW, item.y - c.top * fullH, fullW, fullH)
+    }
+
+    /** Imagen seleccionada, en la página: marco y tiradores (RF-027). */
+    fun selectedImageItem(): Pair<Int, ImageItem>? {
+        val e = editor ?: return null
+        val img = e.selectedImage() ?: return null
+        for ((k, page) in e.pages.withIndex()) {
+            for (item in page.items) {
+                if (item is ImageItem && item.paragraph == img.paragraph && item.offset == img.offset) return k to item
+            }
+        }
+        return null
+    }
+
+    /**
+     * Tirador que se arrastra: [hx], [hy] = -1, 0 o 1 (izquierda/centro/derecha, arriba/centro/abajo).
+     * 0 y 0 = mover una imagen flotante desde ([startX], [startY]).
+     */
+    private class ImageDrag(val page: Int, val item: ImageItem, val hx: Int, val hy: Int, val startX: Float = 0f, val startY: Float = 0f, val crop: Boolean = false)
+    private var imageDrag: ImageDrag? = null
+
+    /** Se pulsó sobre una imagen: el arrastre no selecciona texto (mover imágenes llega con el ajuste de texto). */
+    private var imagePressed = false
+
+    /** Rectángulo provisional mientras se cambia el tamaño: página, x, y, ancho, alto (puntos). */
+    var imageResizePreview by mutableStateOf<ImageFrame?>(null)
+
+    /** Posición del texto donde caerá la imagen en línea que se arrastra (RF-012). */
+    var imageDropCaret by mutableStateOf<DocPos?>(null)
+
+    private fun imageAt(page: Int, x: Float, y: Float): ImageItem? =
+        editor?.pages?.getOrNull(page)?.items?.lastOrNull { it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height } as ImageItem?
+
+    /** Tirador de la imagen seleccionada bajo el puntero ([touch]: zona mayor para el dedo). */
+    private fun imageHandleAt(page: Int, x: Float, y: Float, touch: Boolean): ImageDrag? {
+        val (p, item) = selectedImageItem() ?: return null
+        if (p != page) return null
+        val r = (if (touch) 14f else 8f) / zoomFactor()
+        for (hx in -1..1) for (hy in -1..1) {
+            if (hx == 0 && hy == 0) continue
+            val cx = item.x + item.width * (hx + 1) / 2f
+            val cy = item.y + item.height * (hy + 1) / 2f
+            if (abs(x - cx) <= r && abs(y - cy) <= r) return ImageDrag(page, item, hx, hy, crop = cropMode)
+        }
+        return null
+    }
+
+    /** Escala del dibujo (para que los tiradores midan lo mismo en pantalla con cualquier zoom). */
+    private fun zoomFactor(): Float = zoom.coerceAtLeast(0.1f)
+
+    /** El dedo empieza sobre un tirador: el arrastre cambia el tamaño en vez de desplazar. */
+    fun capturesTouch(p: PagePointer): Boolean {
+        if (!canEdit()) return false
+        val (page, y) = pageOf(p)
+        if (imageHandleAt(page, p.x, y, touch = true) != null) return true
+        // Una imagen flotante ya seleccionada se mueve con el dedo.
+        val sel = selectedImageItem() ?: return false
+        val item = imageAt(page, p.x, y) ?: return false
+        return sel.first == page && item.paragraph == sel.second.paragraph && item.offset == sel.second.offset
+    }
+
+    private fun resizeFrame(d: ImageDrag, p: PagePointer): ImageFrame {
+        var y = p.y
+        var page = p.page
+        while (page < d.page) { y -= (editor!!.pages[page].height + p.gapPt); page++ }
+        while (page > d.page) { page--; y += editor!!.pages[page].height + p.gapPt }
+        val it = d.item
+        if (d.hx == 0 && d.hy == 0) return ImageFrame(d.page, it.x + p.x - d.startX, it.y + y - d.startY, it.width, it.height)
+        if (d.crop) {
+            // Recorte: cada borde se mueve por separado, sin salirse de la imagen original.
+            val full = uncroppedFrame(d.page, it)
+            var l = it.x
+            var t = it.y
+            var r = it.x + it.width
+            var b = it.y + it.height
+            when (d.hx) { -1 -> l = p.x.coerceIn(full.x, r - 4f); 1 -> r = p.x.coerceIn(l + 4f, full.x + full.width) }
+            when (d.hy) { -1 -> t = y.coerceIn(full.y, b - 4f); 1 -> b = y.coerceIn(t + 4f, full.y + full.height) }
+            return ImageFrame(d.page, l, t, r - l, b - t)
+        }
+        val left = it.x
+        val top = it.y
+        val right = it.x + it.width
+        val bottom = it.y + it.height
+        var w = when (d.hx) { 1 -> p.x - left; -1 -> right - p.x; else -> it.width }.coerceAtLeast(4f)
+        var h = when (d.hy) { 1 -> y - top; -1 -> bottom - y; else -> it.height }.coerceAtLeast(4f)
+        if (d.hx != 0 && d.hy != 0) {
+            // Esquina: mantiene la proporción, como Word.
+            val k = maxOf(w / it.width, h / it.height)
+            w = it.width * k
+            h = it.height * k
+        }
+        val x = if (d.hx == -1) right - w else left
+        val ty = if (d.hy == -1) bottom - h else top
+        return ImageFrame(d.page, x, ty, w, h)
+    }
+
+    /**
+     * Deja visible de la imagen [item] solo el rectángulo [f] (recortar arrastrando, RF-027): el
+     * recorte y el tamaño en un paso de deshacer; una imagen flotante no se mueve de sitio.
+     */
+    private fun applyCropFrame(page: Int, item: ImageItem, f: ImageFrame) {
+        val e = editor ?: return
+        val full = uncroppedFrame(page, item)
+        val crop = com.procesadortexto.shared.model.ImageCrop(
+            ((f.x - full.x) / full.width).coerceIn(0f, 1f),
+            ((f.y - full.y) / full.height).coerceIn(0f, 1f),
+            ((full.x + full.width - f.x - f.width) / full.width).coerceIn(0f, 1f),
+            ((full.y + full.height - f.y - f.height) / full.height).coerceIn(0f, 1f),
+        )
+        if (crop == (item.crop ?: com.procesadortexto.shared.model.ImageCrop(0f, 0f, 0f, 0f))) return
+        // Flotante: el borde que no se ha tocado se queda donde estaba (se desplaza la imagen en el mismo paso).
+        val shift = if (item.floating) (f.x - item.x) to (f.y - item.y) else null
+        editing { setImageCrop(crop, shift) }
+    }
+
+    /** Pulsar, arrastrar y soltar sobre la imagen o sus tiradores; true si el puntero era suyo. */
+    private fun imagePointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        when (p.kind) {
+            PagePointer.Kind.PRESS, PagePointer.Kind.TAP -> {
+                imageDrag = null
+                imagePressed = false
+                imageResizePreview = null
+                if (p.shift) return false
+                val (page, y) = pageOf(p)
+                val handle = if (canEdit()) imageHandleAt(page, p.x, y, p.touch) else null
+                if (handle != null) {
+                    imageDrag = handle
+                    return true
+                }
+                val item = imageAt(page, p.x, y)
+                val same = item != null && selectedImageItem()?.second?.let { it.paragraph == item.paragraph && it.offset == item.offset } == true
+                // Un clic fuera de la imagen (o en otra) termina el recorte, como en Word.
+                if (cropMode && !same) endCrop()
+                if (item == null) return false
+                // En modo recortar, arrastrar la imagen no la mueve.
+                if (cropMode) return true
+                val sel = e.imageSelection(item.paragraph, item.offset) ?: return false
+                // Una imagen se mueve arrastrándola, como en Word: la flotante a otro sitio de la
+                // página (RF-027) y la que va en línea a otro punto del texto (RF-012).
+                val wasSelected = selectedImageItem()?.second?.let { it.paragraph == item.paragraph && it.offset == item.offset } == true
+                if (canEdit() && (item.floating || !p.touch || wasSelected)) imageDrag = ImageDrag(page, item, 0, 0, p.x, y)
+                composer.reset()
+                desiredX = null
+                contextMenuAt = null
+                dragAnchor = null
+                e.select(sel)
+                imagePressed = p.kind == PagePointer.Kind.PRESS && imageDrag == null
+                changed()
+                return true
+            }
+            PagePointer.Kind.DRAG -> {
+                if (imagePressed) return true
+                val d = imageDrag ?: return false
+                imageResizePreview = resizeFrame(d, p)
+                if (d.hx == 0 && d.hy == 0 && !d.item.floating) imageDropCaret = hit(p)
+                return true
+            }
+            PagePointer.Kind.RELEASE -> {
+                if (imagePressed) {
+                    imagePressed = false
+                    return true
+                }
+                val d = imageDrag ?: return false
+                val f = imageResizePreview
+                val drop = imageDropCaret
+                imageDrag = null
+                imageResizePreview = null
+                imageDropCaret = null
+                if (f != null) {
+                    if (d.hx == 0 && d.hy == 0 && !d.item.floating) {
+                        if (drop != null) editing { moveInlineImage(drop) }
+                    } else if (d.hx == 0 && d.hy == 0) {
+                        if (abs(f.x - d.item.x) > 0.5f || abs(f.y - d.item.y) > 0.5f) {
+                            // La página y el punto donde se suelta (puede ser otra página).
+                            val (page, y) = pageOf(p)
+                            editing { moveFloatingImageTo(page, f.x, y - (d.startY - d.item.y)) }
+                        }
+                    } else if (d.crop) {
+                        applyCropFrame(d.page, d.item, f)
+                    } else {
+                        editing { resizeImage(f.width, f.height) }
+                    }
+                }
+                return true
+            }
+            PagePointer.Kind.SECONDARY -> {
+                val (page, y) = pageOf(p)
+                val item = imageAt(page, p.x, y) ?: return false
+                e.imageSelection(item.paragraph, item.offset)?.let(e::select)
+                contextMenuAt = p.viewX to p.viewY
+                changed()
+                return true
+            }
+            else -> return false
+        }
     }
 
     // ------------------------------------------------------------ Teclado
@@ -1055,7 +2004,9 @@ class AppState(
     fun onDocumentKey(event: KeyEvent): Boolean {
         if (event.type != KeyEventType.KeyDown) return false
         val e = editor ?: return false
+        if (equationEdit != null) return onEquationKey(event)
         if (onShortcut(event)) return true
+        if (enterEquationWithArrow(event)) return true
         val shift = event.isShiftPressed
         val ctrl = event.isCtrlPressed
         val map = caretMap
@@ -1066,6 +2017,23 @@ class AppState(
             changed()
         }
         val focus = e.selection.focus
+        if (cropMode && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+            endCrop()
+            return true
+        }
+        // Imagen flotante seleccionada: las flechas la mueven (RF-027), como en Word: un paso de
+        // la cuadrícula de dibujo (0,32 cm) o, con Ctrl, un píxel.
+        if (!shift && canEdit() && event.key in ARROWS && selectedImageItem()?.second?.floating == true) {
+            val step = if (ctrl) 0.75f else 9f
+            val (dx, dy) = when (event.key) {
+                Key.DirectionLeft -> -step to 0f
+                Key.DirectionRight -> step to 0f
+                Key.DirectionUp -> 0f to -step
+                else -> 0f to step
+            }
+            editing { moveFloatingImage(dx, dy) }
+            return true
+        }
         when (event.key) {
             Key.DirectionLeft -> {
                 // Al principio de una tabla sin nada encima no hay adónde ir: Intro abre un párrafo (RF-011).
@@ -1131,6 +2099,10 @@ class AppState(
                     show(null)
                     return true
                 }
+                if (cropMode) {
+                    endCrop()
+                    return true
+                }
                 if (findOpen) {
                     findOpen = false
                     return true
@@ -1171,6 +2143,117 @@ class AppState(
         return true
     }
 
+    /**
+     * Teclas mientras se escribe una ecuación en el documento (RF-019), como en Word: el texto
+     * entra en la ecuación, Intro y un clic fuera la aceptan, Esc la cancela, Tab salta al
+     * siguiente hueco y las flechas al salir por un extremo la aceptan y dejan el cursor fuera.
+     */
+    private fun onEquationKey(event: KeyEvent): Boolean {
+        val v = equationValue
+        val text = v.text
+        val sel = v.selection
+        val shift = event.isShiftPressed
+        val ctrl = event.isCtrlPressed || event.isMetaPressed
+        fun moveTo(k: Int) {
+            val c = k.coerceIn(0, text.length)
+            equationValue = v.copy(selection = if (shift) TextRange(sel.start, c) else TextRange(c))
+        }
+        fun leave(after: Boolean) {
+            val ref = equationEdit?.ref ?: return
+            acceptEquation(text)
+            // Si estaba vacía, ya no existe: el cursor se queda donde estaba.
+            if (text.isBlank()) return
+            editor?.let { e ->
+                val at = DocPos(ref.paragraph, ref.offset + if (after) 1 else 0)
+                if (at.offset <= e.paragraphLength(at.paragraph)) e.select(Selection(at))
+            }
+            changed()
+        }
+        when (event.key) {
+            Key.Enter, Key.NumPadEnter -> { composer.reset(); acceptEquation(text); return true }
+            Key.Escape -> { composer.reset(); cancelEquation(); return true }
+            Key.Tab -> {
+                val from = if (shift) 0 else sel.max
+                com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, from)?.let { k ->
+                    equationValue = v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+                }
+                return true
+            }
+            // Las flechas recorren la ecuación ya construida (numerador, índices, huecos…), como Word;
+            // al pasar del principio o del final, el cursor sale al texto.
+            Key.DirectionLeft, Key.DirectionRight -> {
+                val forward = event.key == Key.DirectionRight
+                val placeholder = !sel.collapsed && text.substring(sel.min, sel.max) == com.procesadortexto.shared.math.LinearMath.PLACEHOLDER
+                if (shift) {
+                    moveTo(if (forward) sel.end + 1 else sel.end - 1)
+                } else if (!sel.collapsed && !placeholder) {
+                    moveTo(if (forward) sel.max else sel.min)
+                } else {
+                    val k = neighbourOffset(forward)
+                    if (k == null) leave(after = forward) else setEquationCaret(k)
+                }
+                return true
+            }
+            Key.DirectionUp, Key.DirectionDown -> {
+                verticalOffset(event.key == Key.DirectionUp)?.let { setEquationCaret(it, shift) }
+                return true
+            }
+            Key.MoveHome -> { moveTo(equationStops()?.stops?.minOfOrNull { it.offset } ?: 0); return true }
+            Key.MoveEnd -> { moveTo(equationStops()?.stops?.maxOfOrNull { it.offset } ?: text.length); return true }
+            Key.Backspace -> {
+                composer.reset()
+                // Sin nada dentro, retroceso quita la ecuación entera.
+                if (text.isEmpty() || text == com.procesadortexto.shared.math.LinearMath.PLACEHOLDER) {
+                    acceptEquation("")
+                    return true
+                }
+                if (!sel.collapsed) typeInEquation("")
+                else if (sel.start > 0) equationValue = TextFieldValue(text.removeRange(sel.start - 1, sel.start), TextRange(sel.start - 1))
+                return true
+            }
+            Key.Delete -> {
+                composer.reset()
+                if (!sel.collapsed) typeInEquation("")
+                else if (sel.start < text.length) equationValue = TextFieldValue(text.removeRange(sel.start, sel.start + 1), TextRange(sel.start))
+                return true
+            }
+        }
+        if (ctrl && !event.isAltGr()) {
+            if (event.key == Key.A) equationValue = v.copy(selection = TextRange(0, text.length))
+            // El resto de atajos con Ctrl no se aplican dentro de la ecuación.
+            return true
+        }
+        if (event.isAltPressed && !event.isAltGr()) return onShortcut(event)
+        val typed = typedText(event) ?: return onShortcut(event)
+        val out = composer.feed(typed, config.keyboard.current ?: run { typeInEquation(typed); return true })
+        if (out.isNotEmpty()) typeInEquation(out)
+        return true
+    }
+
+    /**
+     * Al llegar con las flechas a una ecuación, el cursor entra en ella y sigue moviéndose dentro
+     * (RF-019, como Word): → justo antes de la ecuación, o ← justo detrás.
+     */
+    private fun enterEquationWithArrow(event: KeyEvent): Boolean {
+        val e = editor ?: return false
+        if (event.isShiftPressed || event.isCtrlPressed || event.isAltPressed || !canEdit()) return false
+        val forward = when (event.key) {
+            Key.DirectionRight -> true
+            Key.DirectionLeft -> false
+            else -> return false
+        }
+        val s = e.selection
+        if (!s.isCollapsed) return false
+        val at = s.start
+        val target = if (forward) at.offset else at.offset - 1
+        if (target < 0) return false
+        val sel = e.equationSelection(at.paragraph, target) ?: return false
+        composer.reset()
+        e.select(sel)
+        openEquation(caretAtStart = forward)
+        return true
+    }
+
     private fun typeNow(text: String): Boolean {
         editing { type(text) }
         return true
@@ -1184,32 +2267,55 @@ class AppState(
             layout.charFor(code, event.isShiftPressed, event.isAltGr(), event.isCapsLock())?.let { return it.ifEmpty { null } }
         }
         val cp = event.utf16CodePoint
+        // Android marca las teclas muertas con el bit alto (KeyCharacterMap.COMBINING_ACCENT).
+        if (cp < 0 && layout?.directCircumflex == true && (cp and 0x7FFFFFFF) in setOf(0x302, 0x5E, 0x2C6)) return "^"
         if (cp <= 0 || cp < 0x20 || cp == 0x7F) return null
-        return if (cp > 0xFFFF) {
+        val raw = if (cp > 0xFFFF) {
             val v = cp - 0x10000
             charArrayOf((0xD800 + (v shr 10)).toChar(), (0xDC00 + (v and 0x3FF)).toChar()).concatToString()
         } else {
             cp.toChar().toString()
         }
+        return layout?.normalize(raw) ?: raw
     }
 
     // ------------------------------------------------------------ Teclado en pantalla (RF-048)
 
     val softKeyboard = object : SoftKeyboardSink {
-        override fun commitText(text: String) {
-            editing { type(text) }
+        override fun commitText(raw: String) {
+            // El sistema puede mandar ˆ (tecla muerta de Android): se escribe ^ (teclado.json).
+            val text = config.keyboard.current?.normalize(raw) ?: raw
+            if (equationEdit != null) typeInEquation(text) else editing { type(text) }
         }
 
         override fun deleteBefore(count: Int) {
+            if (equationEdit != null) {
+                val v = equationValue
+                if (v.text.isEmpty() || v.text == com.procesadortexto.shared.math.LinearMath.PLACEHOLDER) {
+                    acceptEquation("")
+                    return
+                }
+                if (!v.selection.collapsed) typeInEquation("") else {
+                    val k = (v.selection.start - count).coerceAtLeast(0)
+                    equationValue = TextFieldValue(v.text.removeRange(k, v.selection.start), TextRange(k))
+                }
+                return
+            }
             repeat(count) { editing { backspace() } }
         }
 
         override fun deleteAfter(count: Int) {
+            if (equationEdit != null) {
+                val v = equationValue
+                val k = (v.selection.max + count).coerceAtMost(v.text.length)
+                equationValue = TextFieldValue(v.text.removeRange(v.selection.min, k), TextRange(v.selection.min))
+                return
+            }
             repeat(count) { editing { delete() } }
         }
 
         override fun enter() {
-            editing { newParagraph() }
+            if (equationEdit != null) acceptEquation(equationText) else editing { newParagraph() }
         }
     }
 
@@ -1238,6 +2344,12 @@ class AppState(
     /** Zona de tabla bajo el ratón (para el puntero) y tabla sobre la que está (para su icono). */
     var hoverZone by mutableStateOf<TableZone?>(null)
     var hoverTable by mutableStateOf<Int?>(null)
+
+    /** Tirador de imagen bajo el ratón (hx, hy), o null. */
+    var hoverImage by mutableStateOf<Pair<Int, Int>?>(null)
+
+    /** El ratón está sobre una imagen: flecha normal, como en Word. */
+    var hoverOnImage by mutableStateOf(false)
     private var tableDrag: TableZone? = null
 
     /** Página y y del puntero, siguiendo a otras páginas si se sale de la suya. */
@@ -1299,10 +2411,17 @@ class AppState(
         val e = editor ?: return
         if (p.kind == PagePointer.Kind.HOVER) {
             val (page, y) = pageOf(p)
+            // Sobre los tiradores de la imagen seleccionada: flechas de cambiar el tamaño (RF-027).
+            // Sobre una imagen flotante: flecha de mover (se arrastra).
+            hoverImage = if (canEdit()) imageHandleAt(page, p.x, y, touch = false)?.let { it.hx to it.hy }
+                ?: (0 to 0).takeIf { imageAt(page, p.x, y)?.floating == true } else null
+            hoverOnImage = imageAt(page, p.x, y) != null
             hoverZone = tableZone(page, p.x, y)
             hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
             return
         }
+        if (imagePointer(p)) return
+        if (equationPointer(p)) return
         if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP) {
             tableDrag = null
             val (page, y) = pageOf(p)
@@ -1378,6 +2497,56 @@ class AppState(
         changed()
     }
 
+    private fun equationBoxAt(page: Int, x: Float, y: Float): EquationBox? =
+        editor?.pages?.getOrNull(page)?.items?.lastOrNull { it is EquationBox && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height } as EquationBox?
+
+    /**
+     * Clic sobre una ecuación (RF-019): la selecciona; doble clic (o doble toque) la abre en el
+     * editor; clic derecho la selecciona y abre el menú. Con la barra de ecuación abierta, un
+     * clic en otra parte del documento acepta la ecuación, como al salir de ella en Word.
+     */
+    private fun equationPointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        if (equationEdit != null && (p.kind == PagePointer.Kind.DRAG || p.kind == PagePointer.Kind.RELEASE)) {
+            // Arrastrar dentro de la ecuación selecciona parte de ella.
+            if (p.kind == PagePointer.Kind.DRAG) pageOf(p).let { (page, y) -> placeEquationCaret(page, p.x, y, extend = true) }
+            return true
+        }
+        val press = p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP || p.kind == PagePointer.Kind.SECONDARY
+        if (!press) return false
+        val (page, y) = pageOf(p)
+        val box = if (p.shift) null else equationBoxAt(page, p.x, y)
+        val editing = equationEdit
+        if (editing != null) {
+            if (box != null && box.paragraph == editing.ref.paragraph && box.offset == editing.ref.offset) {
+                if (p.kind != PagePointer.Kind.SECONDARY) placeEquationCaret(page, p.x, y)
+                focusRequests++
+                return true
+            }
+            acceptEquation(equationText)
+        }
+        if (box == null) return false
+        val sel = e.equationSelection(box.paragraph, box.offset) ?: return false
+        composer.reset()
+        desiredX = null
+        e.select(sel)
+        keepView = true
+        when {
+            p.kind == PagePointer.Kind.SECONDARY -> contextMenuAt = p.viewX to p.viewY
+            canEdit() -> {
+                // Un clic en la ecuación pone el cursor dentro de ella, donde se ha pulsado (como Word).
+                contextMenuAt = null
+                changed()
+                openEquation()
+                placeEquationCaret(page, p.x, y)
+                return true
+            }
+            else -> contextMenuAt = null
+        }
+        changed()
+        return true
+    }
+
     // ------------------------------------------------------------ Barra inferior
 
     fun statusText(currentPage: Int): String {
@@ -1390,6 +2559,19 @@ class AppState(
     }
 
     private companion object {
+        /** Texto que se deja en el portapapeles al copiar solo una imagen (para reconocerla al pegar). */
+        const val IMAGE_MARK = "\uFFFC"
+
+        /** Opciones de "Ajustar texto", en el orden de Word. */
+        val WRAP_OPTIONS = listOf(
+            com.procesadortexto.shared.model.ImageWrap.INLINE to "En línea con el texto",
+            com.procesadortexto.shared.model.ImageWrap.SQUARE to "Cuadrado",
+            com.procesadortexto.shared.model.ImageWrap.TIGHT to "Estrecho",
+            com.procesadortexto.shared.model.ImageWrap.TOP_AND_BOTTOM to "Arriba y abajo",
+            com.procesadortexto.shared.model.ImageWrap.BEHIND to "Detrás del texto",
+            com.procesadortexto.shared.model.ImageWrap.IN_FRONT to "Delante del texto",
+        )
+        val ARROWS = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
             Key.H to "H", Key.I to "I", Key.J to "J", Key.K to "K", Key.L to "L", Key.M to "M", Key.N to "N",

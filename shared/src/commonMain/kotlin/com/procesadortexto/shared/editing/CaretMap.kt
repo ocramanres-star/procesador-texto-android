@@ -50,7 +50,7 @@ class CaretMap(val pages: List<PageLayout>) {
     /** Final de la línea (tecla Fin): antes del espacio o del salto con que acaba si la línea sigue. */
     fun lineEnd(pos: DocPos): DocPos {
         val l = find(pos)?.line ?: return pos
-        return DocPos(l.paragraph, if (l.lastOfParagraph || l.end <= l.start) l.end else l.end - 1)
+        return DocPos(l.paragraph, if (l.lastOfParagraph || l.endsWithObject || l.end <= l.start) l.end else l.end - 1)
     }
 
     /** La línea entera (clic en el margen izquierdo). */

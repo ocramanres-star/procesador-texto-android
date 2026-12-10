@@ -20,7 +20,16 @@ class CommandHandler(
 )
 
 /** Una opción de un menú de la cinta; [swatch] es un color ARGB para las muestras de color. */
-class MenuOption(val label: String, val checked: Boolean = false, val swatch: Long? = null, val action: () -> Unit)
+class MenuOption(
+    val label: String,
+    val checked: Boolean = false,
+    val swatch: Long? = null,
+    /** Botón ✕ a la derecha que quita la opción sin cerrar el menú (recientes, RF-040). */
+    val remove: (() -> Unit)? = null,
+    /** Pide confirmación antes de [action], con este texto. */
+    val confirm: String? = null,
+    val action: () -> Unit,
+)
 
 /** Todos los comandos que aparecen en la especificación; los que no tienen manejador llegan en fases posteriores. */
 object CommandCatalog {
@@ -29,6 +38,7 @@ object CommandCatalog {
         CommandInfo("nuevo", "Nuevo", null, "RF-001"),
         CommandInfo("nuevoDesdePlantilla", "Nuevo desde plantilla", null, "RF-041"),
         CommandInfo("abrir", "Abrir", "📂", "RF-002"),
+        CommandInfo("recientes", "Recientes", null, "RF-040"),
         CommandInfo("guardar", "Guardar", "💾", "RF-003"),
         CommandInfo("guardarComo", "Guardar como", null, "RF-003"),
         CommandInfo("guardarComoPlantilla", "Guardar como plantilla", null, "RF-041"),
@@ -81,6 +91,11 @@ object CommandCatalog {
         CommandInfo("seleccionarTodo", "Seleccionar todo", null, "RF-005"),
         // Insertar
         CommandInfo("imagen", "Imagen", "🖼", "RF-012"),
+        CommandInfo("tamanoImagen", "Tamaño de imagen", "⤡", "RF-027"),
+        CommandInfo("ajusteTexto", "Ajustar texto", "⧉", "RF-027"),
+        CommandInfo("recortar", "Recortar", "⌗", "RF-027"),
+        CommandInfo("recortarMedidas", "Recortar con medidas", null, "RF-027"),
+        CommandInfo("bordeImagen", "Borde de imagen", "▢", "RF-027"),
         CommandInfo("tabla", "Tabla", "▦", "RF-011"),
         CommandInfo("ecuacion", "Ecuación", "π", "RF-019"),
         CommandInfo("indice", "Índice", null, "RF-018"),
@@ -109,7 +124,7 @@ object CommandCatalog {
         CommandInfo("referenciaCruzada", "Referencia cruzada", null, "RF-043"),
         // Vista
         CommandInfo("panelNavegacion", "Panel de navegación", null, "RF-017"),
-        CommandInfo("panelSimbolos", "Panel de símbolos", null, "RF-021"),
+        CommandInfo("panelSimbolos", "Símbolos de ecuación", null, "RF-021"),
         CommandInfo("zoom100", "100 %", null, "RF-036"),
         CommandInfo("anchoPagina", "Ancho de página", null, "RF-036"),
         CommandInfo("paginaCompleta", "Página completa", null, "RF-036"),
@@ -130,6 +145,7 @@ object CommandCatalog {
         CommandInfo("alineacionCelda", "Alineación", null, "RF-011"),
         CommandInfo("sombreadoCelda", "Sombreado", null, "RF-011"),
         CommandInfo("regla", "Regla", null, "RF-054"),
+        CommandInfo("pantallaCompleta", "Pantalla completa", null, "RF-060"),
         CommandInfo("estiloBorde", "Estilo de borde", null, "RF-011"),
         CommandInfo("grosorBorde", "Grosor de pluma", null, "RF-011"),
         CommandInfo("colorBorde", "Color de pluma", null, "RF-011"),

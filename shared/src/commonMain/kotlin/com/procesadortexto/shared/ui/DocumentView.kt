@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.procesadortexto.shared.layout.CellBox
+import com.procesadortexto.shared.layout.EquationBox
 import com.procesadortexto.shared.layout.CaretLine
 import com.procesadortexto.shared.layout.ImageItem
 import com.procesadortexto.shared.layout.LineItem
@@ -99,6 +100,8 @@ class PagePointer(
     /** Posición en la vista (para el menú contextual), en dp. */
     val viewX: Float = 0f,
     val viewY: Float = 0f,
+    /** Con el dedo (los tiradores de una imagen se cogen con más holgura). */
+    val touch: Boolean = false,
 ) {
     enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER }
 }
@@ -118,7 +121,25 @@ class Overlay(
     val pointerIcon: PointerIcon = PointerIcon.Text,
     /** Coincidencias de la búsqueda (RF-013), resaltadas en amarillo como en Word. */
     val highlights: List<Selection> = emptyList(),
+    /** Imagen seleccionada: marco con tiradores (RF-027). */
+    val imageFrame: ImageFrame? = null,
+    /** Tamaño nuevo mientras se arrastra un tirador. */
+    val imagePreview: ImageFrame? = null,
+    /** Dónde quedará una imagen en línea que se arrastra (RF-012): cursor de puntos, como en Word. */
+    val dropCaret: com.procesadortexto.shared.editing.DocPos? = null,
+    /** Modo recortar (RF-027): la imagen original entera; los tiradores pasan a ser de recorte. */
+    val cropFull: ImageFrame? = null,
+    /** Ecuación que se está escribiendo (RF-019): su recuadro, como el de Word. */
+    val equationFrame: ImageFrame? = null,
+    /** Cursor dentro de la ecuación que se escribe y lo seleccionado en ella. */
+    val equationCaret: EquationCaret? = null,
 )
+
+/** Cursor (raya de [caret].height) y selección dentro de una ecuación, en puntos de su página. */
+class EquationCaret(val caret: ImageFrame?, val selection: List<ImageFrame>, val visible: Boolean)
+
+/** Rectángulo de una imagen en su página, en puntos. */
+data class ImageFrame(val page: Int, val x: Float, val y: Float, val width: Float, val height: Float)
 
 /**
  * Vista de diseño de página (RF-014): las páginas una debajo de otra, siempre en blanco
@@ -136,6 +157,8 @@ fun DocumentView(
     onViewportWidth: (Float) -> Unit = {},
     overlay: Overlay = Overlay(null, null, false),
     onPointer: (PagePointer) -> Unit = {},
+    /** El dedo empieza donde se arrastra algo (un tirador): no desplaza, envía PRESS/DRAG/RELEASE. */
+    capturesTouch: (PagePointer) -> Boolean = { false },
     dark: Boolean = false,
     /** Desplazamiento horizontal de las páginas (la regla, RF-054, lo sigue). */
     hScroll: ScrollState = rememberScrollState(),
@@ -144,6 +167,7 @@ fun DocumentView(
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val currentZoom = rememberUpdatedState(zoom)
     val pointer = rememberUpdatedState(onPointer)
+    val capture = rememberUpdatedState(capturesTouch)
     BoxWithConstraints(
         modifier = modifier
             .background(if (dark) DESK_COLOR_DARK else DESK_COLOR)
@@ -176,7 +200,7 @@ fun DocumentView(
             contentPadding = PaddingValues(vertical = 24.dp),
         ) {
             itemsIndexed(pages) { index, page ->
-                PageCanvas(page, index, families, measurer, zoom, overlay) { pointer.value(it) }
+                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it) }) { pointer.value(it) }
             }
         }
     }
@@ -205,6 +229,7 @@ private fun PageCanvas(
     measurer: TextMeasurer,
     zoom: Float,
     overlay: Overlay,
+    capturesTouch: (PagePointer) -> Boolean,
     onPointer: (PagePointer) -> Unit,
 ) {
     val texts = remember(page, families) {
@@ -256,7 +281,7 @@ private fun PageCanvas(
     val currentPage = rememberUpdatedState(page)
     val pointerModifier = Modifier
         .pointerHoverIcon(overlay.pointerIcon)
-        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, onPointer) }
+        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, onPointer) }
     Canvas(Modifier.size(w.dp, h.dp).shadow(2.dp).background(Color.White).then(pointerModifier)) {
         val s = size.width / page.width // píxeles por punto
         for (item in page.items) {
@@ -265,7 +290,7 @@ private fun PageCanvas(
                 is LineItem -> drawLineItem(item, s)
                 is TextItem -> texts[item]?.let { drawTextItem(item, it, s) }
                 is ImageItem -> drawImageItem(item, images[item], s)
-                is CaretLine, is CellBox -> {}
+                is CaretLine, is CellBox, is EquationBox -> {}
             }
         }
         for ((mark, layout) in marks) drawMark(mark, layout, s)
@@ -309,6 +334,23 @@ private val FIND_COLOR = Color(0x66FFE600)
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
 private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
     overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
+    overlay.equationFrame?.takeIf { it.page == page }?.let { f ->
+        val pad = 2f
+        drawRect(Color(0x142B579A), Offset((f.x - pad) * s, (f.y - pad) * s), Size((f.width + 2 * pad) * s, (f.height + 2 * pad) * s))
+        drawRect(Color(0xFF8A9BB5), Offset((f.x - pad) * s, (f.y - pad) * s), Size((f.width + 2 * pad) * s, (f.height + 2 * pad) * s), style = Stroke(maxOf(1f, 0.6f * s)))
+    }
+    overlay.equationCaret?.let { ec ->
+        for (r in ec.selection) if (r.page == page) drawRect(SELECTION_COLOR, Offset(r.x * s, r.y * s), Size(r.width * s, r.height * s))
+        val c = ec.caret
+        if (ec.visible && c != null && c.page == page) {
+            drawLine(Color.Black, Offset(c.x * s, c.y * s), Offset(c.x * s, (c.y + c.height) * s), maxOf(1.5f, 0.8f * s))
+        }
+    }
+    overlay.imageFrame?.takeIf { it.page == page }?.let { f ->
+        val preview = overlay.imagePreview?.takeIf { p -> p.page == page }
+        val full = overlay.cropFull?.takeIf { it.page == page }
+        if (full != null) drawCropFrame(preview ?: f, full, s) else drawImageFrame(f, s, preview)
+    }
     val map = overlay.caretMap ?: return
     for (h in overlay.highlights) {
         for (r in map.selectionRects(page, h)) drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
@@ -325,6 +367,16 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
             drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
         }
     }
+    overlay.dropCaret?.let { pos ->
+        val placed = map.find(pos) ?: return@let
+        if (placed.page != page) return@let
+        val l = placed.line
+        val x = l.xOf(pos.offset) * s
+        drawLine(
+            Color.Black, Offset(x, (l.baseline - l.ascent) * s), Offset(x, (l.baseline + l.descent) * s), maxOf(1.5f, 0.75f * s),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.5f * s, 1.5f * s)),
+        )
+    }
     if (overlay.caretOn && sel.isCollapsed) {
         val placed = map.find(sel.focus) ?: return
         if (placed.page != page) return
@@ -337,6 +389,69 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
 }
 
 private val HANDLE_COLOR = Color(0xFF5B6B7F)
+private val IMAGE_FRAME_COLOR = Color(0xFF2B579A)
+
+/** Imagen seleccionada (RF-027): marco y ocho tiradores, como en Word; al arrastrar, el tamaño nuevo. */
+private fun DrawScope.drawImageFrame(f: ImageFrame, s: Float, preview: ImageFrame?) {
+    val stroke = maxOf(1f, 0.6f * s)
+    if (preview != null) {
+        drawRect(
+            IMAGE_FRAME_COLOR, Offset(preview.x * s, preview.y * s), Size(preview.width * s, preview.height * s),
+            style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f * s, 2f * s))),
+        )
+    }
+    drawRect(IMAGE_FRAME_COLOR, Offset(f.x * s, f.y * s), Size(f.width * s, f.height * s), style = Stroke(stroke))
+    val r = 3.5f * s.coerceAtMost(2.5f).coerceAtLeast(1.2f)
+    for (hx in -1..1) for (hy in -1..1) {
+        if (hx == 0 && hy == 0) continue
+        val c = Offset((f.x + f.width * (hx + 1) / 2f) * s, (f.y + f.height * (hy + 1) / 2f) * s)
+        drawCircle(Color.White, r, c)
+        drawCircle(IMAGE_FRAME_COLOR, r, c, style = Stroke(stroke))
+    }
+}
+
+private val CROP_SHADE = Color(0x66000000)
+
+/**
+ * Recortar (RF-027), como en Word: lo que se quita queda sombreado dentro del contorno de la
+ * imagen original, y la parte visible lleva tiradores negros en las esquinas (en L) y en los lados.
+ */
+private fun DrawScope.drawCropFrame(f: ImageFrame, full: ImageFrame, s: Float) {
+    val stroke = maxOf(1f, 0.6f * s)
+    val l = f.x * s
+    val t = f.y * s
+    val r = (f.x + f.width) * s
+    val b = (f.y + f.height) * s
+    val fl = full.x * s
+    val ft = full.y * s
+    val fr = (full.x + full.width) * s
+    val fb = (full.y + full.height) * s
+    // Sombra de lo recortado (cuatro franjas alrededor de lo visible).
+    drawRect(CROP_SHADE, Offset(fl, ft), Size(fr - fl, (t - ft).coerceAtLeast(0f)))
+    drawRect(CROP_SHADE, Offset(fl, b), Size(fr - fl, (fb - b).coerceAtLeast(0f)))
+    drawRect(CROP_SHADE, Offset(fl, t), Size((l - fl).coerceAtLeast(0f), b - t))
+    drawRect(CROP_SHADE, Offset(r, t), Size((fr - r).coerceAtLeast(0f), b - t))
+    drawRect(Color.Gray, Offset(fl, ft), Size(fr - fl, fb - ft), style = Stroke(stroke))
+    drawRect(Color.Black, Offset(l, t), Size(r - l, b - t), style = Stroke(stroke))
+    val arm = minOf(10f * s.coerceIn(1.2f, 2.5f), (r - l) / 3f, (b - t) / 3f)
+    val w = 2.5f * s.coerceIn(1.2f, 2.5f)
+    fun bar(x1: Float, y1: Float, x2: Float, y2: Float) {
+        drawLine(Color.White, Offset(x1, y1), Offset(x2, y2), w + 2f)
+        drawLine(Color.Black, Offset(x1, y1), Offset(x2, y2), w)
+    }
+    // Esquinas en L.
+    for ((cx, dx) in listOf(l to 1f, r to -1f)) for ((cy, dy) in listOf(t to 1f, b to -1f)) {
+        bar(cx, cy, cx + dx * arm, cy)
+        bar(cx, cy, cx, cy + dy * arm)
+    }
+    // Lados.
+    val mx = (l + r) / 2
+    val my = (t + b) / 2
+    bar(mx - arm / 2, t, mx + arm / 2, t)
+    bar(mx - arm / 2, b, mx + arm / 2, b)
+    bar(l, my - arm / 2, l, my + arm / 2)
+    bar(r, my - arm / 2, r, my + arm / 2)
+}
 
 /** Icono de la esquina superior izquierda de la tabla (RF-011): un cuadrito con una cruz, como en Word. */
 private fun DrawScope.drawTableHandle(layout: PageLayout, key: Int, s: Float) {
@@ -362,7 +477,12 @@ private fun DrawScope.drawTableHandle(layout: PageLayout, key: Int, s: Float) {
  * botón derecho abre el menú contextual. Dedo: un toque sin desplazamiento coloca el cursor;
  * arrastrar se deja a la lista para desplazar las páginas.
  */
-private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> PageLayout, onPointer: (PagePointer) -> Unit) {
+private suspend fun PointerInputScope.pagePointerInput(
+    index: Int,
+    page: () -> PageLayout,
+    capturesTouch: (PagePointer) -> Boolean,
+    onPointer: (PagePointer) -> Unit,
+) {
     var lastPressTime = 0L
     var lastPressPos = Offset.Zero
     var clicks = 0
@@ -375,6 +495,7 @@ private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> P
                 index, pos.x / pt, pos.y / pt, kind, n,
                 event.keyboardModifiers.isShiftPressed, event.keyboardModifiers.isCtrlPressed,
                 PAGE_GAP_DP.dp.toPx() / pt, pos.x / density, pos.y / density,
+                touch = change.type == PointerType.Touch,
             )
             if (event.type == PointerEventType.Move && change.type == PointerType.Mouse && !event.buttons.isPrimaryPressed) {
                 onPointer(make(PagePointer.Kind.HOVER, change.position, 0))
@@ -409,6 +530,22 @@ private suspend fun PointerInputScope.pagePointerInput(index: Int, page: () -> P
                     }
                 }
             } else {
+                // Dedo sobre un tirador: arrastrar cambia el tamaño en vez de desplazar (RF-027).
+                if (capturesTouch(make(PagePointer.Kind.PRESS, change.position, 1))) {
+                    change.consume()
+                    onPointer(make(PagePointer.Kind.PRESS, change.position, 1))
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        val c = e.changes.firstOrNull { it.id == change.id } ?: break
+                        c.consume()
+                        if (!c.pressed) {
+                            onPointer(make(PagePointer.Kind.RELEASE, c.position, 1))
+                            break
+                        }
+                        if (c.positionChanged()) onPointer(make(PagePointer.Kind.DRAG, c.position, 1))
+                    }
+                    continue
+                }
                 // Dedo: se espera a levantarlo; si no se ha movido, es un toque.
                 val down = change.position
                 var moved = false
@@ -436,6 +573,7 @@ private fun DrawScope.drawTextItem(item: TextItem, layout: TextLayoutResult, s: 
     withTransform({
         scale(k, k, pivot = Offset.Zero)
         if (stretch != 1f) scale(stretch, 1f, pivot = Offset(item.x * REF, 0f))
+        if (item.scaleY != 1f) scale(1f, item.scaleY, pivot = Offset(0f, item.baseline * REF))
     }) {
         drawText(layout, color = Color(item.color), topLeft = Offset(item.x * REF, item.baseline * REF - layout.firstBaseline))
     }
@@ -471,7 +609,17 @@ private fun DrawScope.drawImageItem(item: ImageItem, bitmap: ImageBitmap?, s: Fl
     val offset = IntOffset((item.x * s).roundToInt(), (item.y * s).roundToInt())
     val size = IntSize((item.width * s).roundToInt().coerceAtLeast(1), (item.height * s).roundToInt().coerceAtLeast(1))
     if (bitmap != null) {
-        drawImage(bitmap, dstOffset = offset, dstSize = size)
+        val c = item.crop
+        if (c == null) {
+            drawImage(bitmap, dstOffset = offset, dstSize = size)
+        } else {
+            // Recorte (RF-027): solo la parte de la imagen original que queda.
+            val sx = (c.left * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+            val sy = (c.top * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+            val sw = ((1f - c.left - c.right) * bitmap.width).roundToInt().coerceIn(1, bitmap.width - sx)
+            val sh = ((1f - c.top - c.bottom) * bitmap.height).roundToInt().coerceIn(1, bitmap.height - sy)
+            drawImage(bitmap, IntOffset(sx, sy), IntSize(sw, sh), dstOffset = offset, dstSize = size)
+        }
     } else {
         // Formato que aún no se puede mostrar (p. ej. EMF): marco en su sitio para no mover el texto.
         val gray = Color(0xFFB0B0B0)
@@ -480,5 +628,29 @@ private fun DrawScope.drawImageItem(item: ImageItem, bitmap: ImageBitmap?, s: Fl
         drawRect(gray, tl, Size(size.width.toFloat(), size.height.toFloat()), style = Stroke(1f))
         drawLine(gray, tl, br)
         drawLine(gray, Offset(br.x, tl.y), Offset(tl.x, br.y))
+    }
+    item.border?.let { drawImageBorder(item, it, s) }
+}
+
+/** Trazos de a:prstDash, en múltiplos del grosor de la línea (como los dibuja Word). */
+private val DASHES = mapOf(
+    "sysDot" to floatArrayOf(1f, 1f), "sysDash" to floatArrayOf(3f, 1f), "dash" to floatArrayOf(4f, 3f),
+    "dashDot" to floatArrayOf(4f, 3f, 1f, 3f), "lgDash" to floatArrayOf(8f, 3f), "lgDashDot" to floatArrayOf(8f, 3f, 1f, 3f),
+    "lgDashDotDot" to floatArrayOf(8f, 3f, 1f, 3f, 1f, 3f), "sysDashDot" to floatArrayOf(3f, 1f, 1f, 1f),
+    "sysDashDotDot" to floatArrayOf(3f, 1f, 1f, 1f, 1f, 1f),
+)
+
+/** Contorno de una imagen (RF-027): centrado en su borde, con el trazo y la línea doble de Word. */
+private fun DrawScope.drawImageBorder(item: ImageItem, b: com.procesadortexto.shared.model.ImageBorder, s: Float) {
+    val color = Color(b.color.toInt())
+    val w = maxOf(0.5f, b.width * s)
+    val effect = DASHES[b.dash]?.let { d -> PathEffect.dashPathEffect(FloatArray(d.size) { d[it] * w }) }
+    fun rect(inset: Float, width: Float) = drawRect(
+        color, Offset(item.x * s + inset, item.y * s + inset), Size(item.width * s - 2 * inset, item.height * s - 2 * inset),
+        style = Stroke(width, pathEffect = effect),
+    )
+    when (b.compound) {
+        "dbl" -> { rect(-w / 3f, w / 3f); rect(w / 3f, w / 3f) }
+        else -> rect(0f, w)
     }
 }

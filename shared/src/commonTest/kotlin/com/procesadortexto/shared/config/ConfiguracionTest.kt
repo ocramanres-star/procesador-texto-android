@@ -13,11 +13,11 @@ class ConfiguracionTest {
         val storage = MemoryConfigStorage()
         val c = AppConfig.load(storage, CommandCatalog.ids)
         assertEquals(emptyList(), c.errors)
-        assertEquals(setOf("atajos.json", "cinta.json", "interfaz.json", "teclado.json", "estilos.json"), storage.files.keys)
+        assertEquals(setOf("atajos.json", "cinta.json", "interfaz.json", "teclado.json", "estilos.json", "simbolos.json"), storage.files.keys)
         assertEquals("negrita", c.shortcuts.commandFor(KeyChord(ctrl = true, shift = false, alt = false, key = "N")))
         assertEquals("saltoPagina", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Intro")))
         assertEquals("mostrarTodo", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Mayús+8")))
-        assertEquals(listOf("Archivo", "Inicio", "Insertar", "Disposición", "Referencias", "Vista", "Tabla"), c.ribbon.tabs.map { it.name })
+        assertEquals(listOf("Archivo", "Inicio", "Insertar", "Disposición", "Referencias", "Vista", "Tabla", "Formato de imagen"), c.ribbon.tabs.map { it.name })
     }
 
     @Test
@@ -27,6 +27,30 @@ class ConfiguracionTest {
         val c = AppConfig.load(storage, CommandCatalog.ids)
         assertTrue(c.errors.single().startsWith("interfaz.json, línea 3"), c.errors.toString())
         assertEquals(UiConfig(), c.ui)
+    }
+
+    @Test
+    fun unAtajosJsonAntiguoRecibeLosAtajosNuevos() {
+        // RF-019: el atajo de Insertar ecuación llegó en la 0.17; un archivo anterior no lo tenía.
+        val storage = MemoryConfigStorage()
+        storage.files["atajos.json"] = "{ \"atajos\": { \"negrita\": [\"Ctrl+B\"], \"cursiva\": [\"Alt+Mayús+0\"] } }"
+        val c = AppConfig.load(storage, CommandCatalog.ids)
+        assertEquals("panelSimbolos", c.shortcuts.commandFor(KeyChord.parse("Alt+Mayús+S")))
+        // Si la combinación ya la usa otro comando del archivo, se respeta la del archivo.
+        assertEquals("cursiva", c.shortcuts.commandFor(KeyChord.parse("Alt+Mayús+0")))
+        val nuevo = AppConfig.load(MemoryConfigStorage().also { it.files["atajos.json"] = "{ \"atajos\": { \"negrita\": [\"Ctrl+B\"] } }" }, CommandCatalog.ids)
+        assertEquals("ecuacion", nuevo.shortcuts.commandFor(KeyChord.parse("Alt+Mayús+0")))
+    }
+
+    @Test
+    fun cintaAntiguaLlevaElBotonDeSimbolosDeEcuacionAInsertar() {
+        val old = Defaults.CINTA.replace("\"version\": 8", "\"version\": 7")
+            .replace("[\"ecuacion\", \"simbolo\", \"panelSimbolos\"]", "[\"ecuacion\", \"simbolo\", \"referenciaEcuaciones\"]")
+            .replace("[\"panelNavegacion\", \"mostrarTodo\", \"regla\"]", "[\"panelNavegacion\", \"panelSimbolos\", \"mostrarTodo\", \"regla\"]")
+        val r = RibbonConfig.parse(Json.parse(old)).withNewButtons()
+        val insertar = r.tabs.first { it.name == "Insertar" }.groups.first { it.name == "Símbolos" }.commands
+        assertEquals(listOf("ecuacion", "simbolo", "panelSimbolos"), insertar)
+        assertTrue("panelSimbolos" !in r.tabs.first { it.name == "Vista" }.groups.flatMap { it.commands })
     }
 
     @Test
@@ -55,6 +79,22 @@ class ConfiguracionTest {
         assertEquals("´", d.feed(" ", k))
         d.feed("¨", k)
         assertEquals("ü", d.feed("u", k))
+    }
+
+    @Test
+    fun mayusAcentoGraveEscribeCircunflejoAlMomento() {
+        val k = KeyboardConfig.parse(Json.parse(Defaults.TECLADO)).current!!
+        val d = DeadKeyComposer()
+        val caret = k.charFor("BracketLeft", shift = true, altGr = false, capsLock = false)!!
+        assertEquals("^", d.feed(caret, k), "no espera a la letra siguiente")
+        assertEquals("a", d.feed("a", k))
+        assertEquals("x^2", k.normalize("x\u02C62"), "el ˆ del sistema se escribe ^")
+        assertEquals("^", k.normalize("\u0302"))
+        // Con "circunflejoDirecto": false vuelve a ser tecla muerta (â).
+        val muerta = KeyboardConfig.parse(Json.parse(Defaults.TECLADO.replace("\"circunflejoDirecto\": true", "\"circunflejoDirecto\": false"))).current!!
+        assertEquals("", d.feed("^", muerta))
+        assertEquals("â", d.feed("a", muerta))
+        assertEquals("x\u02C62", muerta.normalize("x\u02C62"))
     }
 
     @Test

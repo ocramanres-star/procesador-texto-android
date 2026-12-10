@@ -13,3 +13,19 @@ expect fun PlatformBackHandler(onBack: () -> Unit)
 /** Cierra la app (Android: termina la actividad); null donde no se cierra así (escritorio). */
 @androidx.compose.runtime.Composable
 expect fun rememberExitApp(): (() -> Unit)?
+
+/** Pantalla completa (RF-060): oculta las barras del sistema, que vuelven al deslizar desde el borde. */
+@androidx.compose.runtime.Composable
+expect fun PlatformFullScreen(enabled: Boolean)
+
+/**
+ * Puntero del ratón sobre una imagen (RF-027): flechas dobles sobre sus tiradores, según la
+ * esquina o el lado ([hx], [hy] = -1, 0 o 1), y flecha de mover con 0 y 0, como en Word.
+ */
+expect fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer.PointerIcon
+
+/** Hora actual en milisegundos desde 1970 (autoguardado, recientes e historial). */
+expect fun nowMillis(): Long
+
+/** Fecha y hora locales para mostrar ("10/12/2026 09:41"). */
+expect fun formatDateTime(millis: Long): String

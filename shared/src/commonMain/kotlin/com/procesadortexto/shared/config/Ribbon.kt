@@ -15,12 +15,26 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
      */
     fun withNewButtons(): RibbonConfig {
         if (version >= CURRENT_VERSION) return this
-        val used = allCommands().toMutableSet()
-        var newTabs = tabs
-        for ((since, tabName, groupName, command, before) in NEW_BUTTONS) {
+        // Grupos que se han quitado de la cinta por omisión (sus botones pasan a otra pestaña).
+        var newTabs = tabs.map { t ->
+            val drop = REMOVED_GROUPS.filter { it.since > version && it.tab == t.name }.map { it.group }
+            if (drop.isEmpty()) t else RibbonTab(t.name, t.groups.filter { it.name !in drop }, t.context)
+        }.map { t ->
+            val gone = REMOVED_BUTTONS.filter { it.since > version && it.tab == t.name }
+            if (gone.isEmpty()) t else RibbonTab(
+                t.name,
+                t.groups.map { g -> RibbonGroup(g.name, g.commands.filter { c -> gone.none { it.group == g.name && it.command == c } }) },
+                t.context,
+            )
+        }
+        val used = (quickAccess + newTabs.flatMap { t -> t.groups.flatMap { it.commands } }).toMutableSet()
+        for ((since, tabName, groupName, command, before, newGroup) in NEW_BUTTONS) {
             if (version >= since || command in used) continue
             newTabs = newTabs.map { t ->
-                if (t.name != tabName) t else RibbonTab(t.name, t.groups.map { g ->
+                if (t.name != tabName) t else if (newGroup && t.groups.none { it.name == groupName }) {
+                    // Grupo nuevo: va el primero de la pestaña.
+                    RibbonTab(t.name, listOf(RibbonGroup(groupName, listOf(command))) + t.groups, t.context)
+                } else RibbonTab(t.name, t.groups.map { g ->
                     if (g.name != groupName) g else {
                         val i = before?.let { g.commands.indexOf(it) } ?: -1
                         RibbonGroup(g.name, if (i >= 0) g.commands.take(i) + command + g.commands.drop(i) else g.commands + command)
@@ -65,10 +79,13 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 3
+        const val CURRENT_VERSION = 8
 
-        /** Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final). */
-        private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?)
+        /**
+         * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
+         * [newGroup]: si la pestaña no tiene el grupo, se crea (el primero); si no, el botón no se añade.
+         */
+        private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?, val newGroup: Boolean = false)
 
         private val NEW_BUTTONS = listOf(
             NewButton(2, "Tabla", "Bordes", "estiloBorde", "bordesTabla"),
@@ -76,10 +93,29 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(2, "Tabla", "Bordes", "colorBorde", "bordesTabla"),
             NewButton(2, "Vista", "Mostrar", "regla", null),
             NewButton(3, "Inicio", "Portapapeles", "copiarEstilo", null),
+            NewButton(6, "Formato de imagen", "Estilos de imagen", "bordeImagen", null, newGroup = true),
+            NewButton(6, "Formato de imagen", "Tamaño", "recortarMedidas", "tamanoImagen"),
+            NewButton(7, "Archivo", "Documento", "recientes", "guardar"),
+            NewButton(8, "Insertar", "Símbolos", "panelSimbolos", null),
         )
 
+        /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
+        private data class RemovedButton(val since: Int, val tab: String, val group: String, val command: String)
+
+        // Ocram (2026-12-10): sin cuadro aparte de atajos; el panel de símbolos se abre desde Insertar > Símbolos.
+        private val REMOVED_BUTTONS = listOf(
+            RemovedButton(8, "Insertar", "Símbolos", "referenciaEcuaciones"),
+            RemovedButton(8, "Vista", "Mostrar", "panelSimbolos"),
+        )
+
+        /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
+        private data class RemovedGroup(val since: Int, val tab: String, val group: String)
+
+        // Petición de Ocram (2026-12-09): Inicio no repite el grupo Insertar; lo suyo está en la pestaña Insertar.
+        private val REMOVED_GROUPS = listOf(RemovedGroup(4, "Inicio", "Insertar"))
+
         /** Contextos de las pestañas que solo aparecen a veces. */
-        val CONTEXTS = listOf("tabla")
+        val CONTEXTS = listOf("tabla", "imagen")
     }
 }
 
@@ -96,14 +132,25 @@ data class UiConfig(
     val dark: Boolean = false,
     /** Modo táctil (RF-048): botones más grandes y teclado en pantalla. */
     val touchMode: Boolean = false,
-    /** Versiones del historial que se conservan por documento (RF-032, llegará en otra fase). */
-    val historyVersions: Int = 50,
+    /** Copias del historial que se conservan por documento (RF-032, Opciones > Archivos). */
+    val historyVersions: Int = 10,
     /** Regla sobre el documento (RF-054, Vista > Mostrar > Regla). */
     val ruler: Boolean = false,
     /** Panel de navegación con los títulos a la izquierda (RF-017, Vista > Mostrar). */
     val navigationPane: Boolean = false,
+    /** Panel de símbolos de ecuación a la derecha (RF-021, Vista > Mostrar). */
+    val equationPane: Boolean = false,
     /** Símbolos usados recientemente en Insertar símbolo (RF-042), el más reciente primero. */
     val recentSymbols: List<String> = emptyList(),
+    /** Segundos que se ven los avisos (guardado, etc.) antes de irse solos; 0 = no se van. */
+    val noticeSeconds: Float = 5f,
+    /** Pantalla completa (RF-060): barras del sistema ocultas; así arranca la app por omisión. */
+    val fullScreen: Boolean = true,
+    /** Tamaño de toda la cinta, en % (Opciones > Apariencia). */
+    val ribbonScale: Float = 100f,
+    /** Barra inferior (página, palabras, zoom): tamaño de toda la barra en % y de su texto (sp). */
+    val statusScale: Float = 100f,
+    val statusTextSize: Float = 14f,
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -113,12 +160,25 @@ data class UiConfig(
             "tamanoIcono" to iconSize,
             "tema" to if (dark) "oscuro" else "claro",
             "modoTactil" to touchMode,
-            "versionesHistorial" to historyVersions,
+            "copiasHistorial" to historyVersions,
             "regla" to ruler,
             "panelNavegacion" to navigationPane,
+            "panelSimbolos" to equationPane,
             "simbolosRecientes" to recentSymbols,
+            "segundosAviso" to noticeSeconds,
+            "pantallaCompleta" to fullScreen,
+            "tamanoCinta" to ribbonScale,
+            "tamanoBarraInferior" to statusScale,
+            "tamanoTextoBarraInferior" to statusTextSize,
         ),
     )
+
+    /** Las opciones del cuadro Opciones como al instalar; lo demás (regla, recientes…) se conserva. */
+    fun withDefaultOptions(): UiConfig {
+        val d = UiConfig()
+        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
+            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize)
+    }
 
     companion object {
         /** Word recuerda los 20 últimos símbolos. */
@@ -142,12 +202,20 @@ data class UiConfig(
                 iconSize = num("tamanoIcono", d.iconSize, 8f..48f),
                 dark = tema == "oscuro",
                 touchMode = (o["modoTactil"] ?: false) as? Boolean ?: throw ConfigException("\"modoTactil\" debe ser true o false"),
-                historyVersions = num("versionesHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
+                // "versionesHistorial" (antes, 50 por omisión) ya no se lee: ahora son 10 (Ocram, 2026-12-10).
+                historyVersions = num("copiasHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
                 ruler = (o["regla"] ?: false) as? Boolean ?: throw ConfigException("\"regla\" debe ser true o false"),
                 navigationPane = (o["panelNavegacion"] ?: false) as? Boolean
                     ?: throw ConfigException("\"panelNavegacion\" debe ser true o false"),
+                equationPane = (o["panelSimbolos"] ?: false) as? Boolean
+                    ?: throw ConfigException("\"panelSimbolos\" debe ser true o false"),
                 recentSymbols = (o["simbolosRecientes"] ?: emptyList<Any?>()).asList("\"simbolosRecientes\"")
                     .map { it.asText("Cada símbolo de \"simbolosRecientes\"") }.take(MAX_RECENT_SYMBOLS),
+                noticeSeconds = num("segundosAviso", d.noticeSeconds, 0f..120f),
+                fullScreen = (o["pantallaCompleta"] ?: d.fullScreen) as? Boolean ?: throw ConfigException("\"pantallaCompleta\" debe ser true o false"),
+                ribbonScale = num("tamanoCinta", d.ribbonScale, 50f..200f),
+                statusScale = num("tamanoBarraInferior", d.statusScale, 50f..200f),
+                statusTextSize = num("tamanoTextoBarraInferior", d.statusTextSize, 8f..28f),
             )
         }
     }

@@ -95,6 +95,8 @@ fun MovableDialog(
     onDismiss: () -> Unit,
     buttons: @Composable RowScope.() -> Unit,
     maxWidth: Int = 560,
+    /** Lo que hace Intro: el botón Aceptar (o el principal) del cuadro, como en Word. */
+    onConfirm: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -109,9 +111,13 @@ fun MovableDialog(
             tonalElevation = 6.dp,
             shadowElevation = 12.dp,
             modifier = Modifier.widthIn(min = 280.dp, max = maxWidth.dp).onPreviewKeyEvent {
-                if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
-                    onDismiss(); true
-                } else false
+                when {
+                    it.type == KeyEventType.KeyDown && it.key == Key.Escape -> { onDismiss(); true }
+                    it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter) && onConfirm != null -> { onConfirm(); true }
+                    // Que la tecla soltada no llegue al documento cuando el cuadro ya se ha cerrado.
+                    it.type == KeyEventType.KeyUp && (it.key == Key.Enter || it.key == Key.NumPadEnter) && onConfirm != null -> true
+                    else -> false
+                }
             },
         ) {
             Column {

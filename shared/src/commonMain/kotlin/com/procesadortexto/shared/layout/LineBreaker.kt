@@ -4,7 +4,12 @@ import com.procesadortexto.shared.fonts.FontCatalog
 import com.procesadortexto.shared.fonts.FontFace
 import com.procesadortexto.shared.fonts.FontGenericFamily
 import com.procesadortexto.shared.model.Alignment
+import com.procesadortexto.shared.math.MathBox
+import com.procesadortexto.shared.math.MathEquation
+import com.procesadortexto.shared.math.MathLayout
 import com.procesadortexto.shared.model.ColumnBreak
+import com.procesadortexto.shared.model.EquationInline
+import com.procesadortexto.shared.model.FloatingImage
 import com.procesadortexto.shared.model.InlineImage
 import com.procesadortexto.shared.model.LineBreak
 import com.procesadortexto.shared.model.LineRule
@@ -21,6 +26,9 @@ import com.procesadortexto.shared.model.VerticalPosition
 
 internal const val EPS = 0.01f
 
+/** Hueco mínimo junto a una imagen flotante para poner texto; si no, el texto pasa por debajo (RF-027). */
+internal const val MIN_WRAP_WIDTH = 36f
+
 /** Formato ya resuelto de un trozo de texto: fuente concreta, tamaño efectivo y desplazamiento vertical. */
 internal data class TextStyle(
     val props: RunProps,
@@ -35,7 +43,7 @@ internal data class TextStyle(
     val descent: Float get() = maxOf(0f, face.descentPt(size) - raise)
 }
 
-internal enum class TokenKind { TEXT, SPACE, TAB, LINE_BREAK, PAGE_BREAK, COLUMN_BREAK, IMAGE }
+internal enum class TokenKind { TEXT, SPACE, TAB, LINE_BREAK, PAGE_BREAK, COLUMN_BREAK, IMAGE, ANCHOR, EQUATION }
 
 /** Pieza mínima que el partidor de líneas coloca: una palabra (o parte), espacios, tabulación, salto o imagen. */
 internal class Token(
@@ -53,12 +61,33 @@ internal class Token(
      * caracteres del texto original, incluidos los invisibles; tamaño = caracteres + 1.
      */
     val adv: FloatArray? = null,
+    /** Imagen flotante anclada aquí (ANCHOR): no ocupa sitio en la línea. */
+    val floating: FloatingImage? = null,
+    /** Ecuación ya colocada (EQUATION, RF-019) y la ecuación de la que sale. */
+    val math: MathBox? = null,
+    val equation: MathEquation? = null,
 ) {
     /** Cuántas posiciones del texto del párrafo ocupa la pieza. */
     val srcLen: Int get() = adv?.let { it.size - 1 } ?: if (srcStart >= 0) 1 else 0
 
-    val ascent: Float get() = if (kind == TokenKind.IMAGE) image!!.height + style.raise else style.ascent
-    val descent: Float get() = if (kind == TokenKind.IMAGE) 0f else style.descent
+    val ascent: Float get() = when (kind) {
+        TokenKind.IMAGE -> image!!.height + style.raise
+        TokenKind.EQUATION -> maxOf(math?.ascent ?: 0f, style.ascent)
+        else -> style.ascent
+    }
+    val descent: Float get() = when (kind) {
+        TokenKind.IMAGE -> 0f
+        TokenKind.EQUATION -> maxOf(math?.descent ?: 0f, style.descent)
+        else -> style.descent
+    }
+}
+
+/** Franja libre para una línea junto a imágenes flotantes: de [left] a [right], o bajar hasta [skipTo]. */
+internal class Band(val left: Float, val right: Float, val skipTo: Float? = null)
+
+/** Dice qué parte del ancho puede usar una línea que empieza en [y] (desde el inicio del párrafo) y mide [height]. */
+internal fun interface Avoider {
+    fun band(y: Float, height: Float): Band?
 }
 
 /** Una pieza colocada en una línea; [x] es relativa al borde izquierdo del área de texto. */
@@ -144,6 +173,14 @@ internal class LineBreaker(
                 is InlineImage -> {
                     out.lastOrNull()?.breakAfter = true
                     out += Token(TokenKind.IMAGE, "", styleFor(inline.props), inline.width, breakAfter = true, image = inline, srcStart = pos++)
+                }
+                is FloatingImage -> out += Token(TokenKind.ANCHOR, "", styleFor(inline.props), 0f, floating = inline, srcStart = pos++)
+                is EquationInline -> {
+                    out.lastOrNull()?.breakAfter = true
+                    // Las ecuaciones se dibujan con STIX Two Math en lugar de Cambria Math (RF-019, DT-004).
+                    val style = styleFor(inline.props.copy(fontName = "Cambria Math", bold = false, italic = false))
+                    val box = fonts.mathFace?.let { MathLayout(it, style.size, style.color).layout(inline.equation) }
+                    out += Token(TokenKind.EQUATION, "", style, box?.width ?: 0f, breakAfter = true, srcStart = pos++, math = box, equation = inline.equation)
                 }
             }
         }
@@ -235,17 +272,42 @@ internal class LineBreaker(
      * Parte el párrafo en líneas para un área de texto de ancho [areaWidth]. Las x son
      * relativas al borde izquierdo del área (el margen de la página o de la celda).
      */
-    fun lines(p: Paragraph, tokens: List<Token>, areaWidth: Float): List<LineBox> {
+    fun lines(p: Paragraph, tokens: List<Token>, areaWidth: Float, avoid: Avoider? = null): List<LineBox> {
         val props = p.props
         val work = ArrayList(tokens)
         val lines = ArrayList<LineBox>()
         val markStyle = styleFor(p.markProps)
-        val right = areaWidth - props.indentRight
+        var right = areaWidth - props.indentRight
+        // Imágenes flotantes (RF-027): cada línea se estrecha o baja para no pisarlas.
+        var y = 0f
+        var band = 0f
+        val estimate = markStyle.ascent + markStyle.descent
+        fun applyBand(first: Boolean) {
+            band = 0f
+            right = areaWidth - props.indentRight
+            val a = avoid ?: return
+            var guard = 0
+            while (guard++ < 64) {
+                val h = (lines.lastOrNull { it.paragraph >= 0 }?.height ?: estimate).coerceAtLeast(1f)
+                val b = a.band(y, h) ?: return
+                val skip = b.skipTo
+                if (skip != null && skip > y) {
+                    // Sin sitio al lado de la imagen: la línea baja hasta debajo de ella (hueco sin texto).
+                    lines += LineBox(emptyList(), skip - y, 0f, LineEnd.WRAP)
+                    y = skip
+                    continue
+                }
+                band = b.left
+                right = b.right - props.indentRight
+                return
+            }
+        }
 
         var first = true
+        applyBand(true)
         // Posición del texto del párrafo donde empieza la línea en curso.
         var srcCursor = 0
-        var lineStart = props.indentLeft + props.indentFirstLine
+        var lineStart = band + props.indentLeft + props.indentFirstLine
         var x = lineStart
         var placed = ArrayList<Placed>()
         var hasContent = false
@@ -259,8 +321,10 @@ internal class LineBreaker(
             if (end == LineEnd.PARAGRAPH_END) to = maxOf(to, p.source?.length ?: to)
             srcCursor = to
             lines += buildLine(p, placed, end, lineStart, right, markStyle, isLast = end == LineEnd.PARAGRAPH_END, srcFrom = from, srcTo = to)
+            y += lines.last().height
             first = false
-            lineStart = props.indentLeft
+            if (end != LineEnd.PARAGRAPH_END) applyBand(false)
+            lineStart = band + props.indentLeft
             x = lineStart
             placed = ArrayList()
             hasContent = false
@@ -441,6 +505,7 @@ internal class LineBreaker(
         var descent = 0f
         var hasMetrics = false
         for (pl in placed) {
+            if (pl.token.kind == TokenKind.ANCHOR) continue
             ascent = maxOf(ascent, pl.token.ascent)
             descent = maxOf(descent, pl.token.descent)
             hasMetrics = true
@@ -464,7 +529,14 @@ internal class LineBreaker(
         while (lastContent >= 0 && placed[lastContent].token.kind == TokenKind.SPACE) lastContent--
         val contentEnd = if (lastContent >= 0) placed[lastContent].let { it.x + it.width } else lineStart
         val free = right - contentEnd
-        val alignment = props.alignment
+        // Ecuación en su propia línea: centrada (o como diga m:jc), como en Word.
+        val display = placed.firstOrNull { it.token.kind == TokenKind.EQUATION && it.token.equation?.display == true }?.token?.equation
+        val alignment = when (display?.justification) {
+            null -> if (display != null) Alignment.CENTER else props.alignment
+            "left" -> Alignment.LEFT
+            "right" -> Alignment.RIGHT
+            else -> Alignment.CENTER
+        }
         val emptyX = lineStart + when (alignment) {
             Alignment.CENTER -> free / 2
             Alignment.RIGHT -> free
