@@ -22,6 +22,54 @@ object LinearMath {
     }
 
     /**
+     * Como [parse], pero cada carácter recuerda de qué parte de [text] sale (MText.src, MDelim.begSrc…)
+     * y los huecos vacíos quedan como MText("") con su posición: con esto se coloca el cursor
+     * dentro de la ecuación ya construida (RF-019). Se dibuja igual que [parse].
+     */
+    fun parseTracked(text: String, shortcuts: Map<String, String> = emptyMap()): MathRow {
+        val sb = StringBuilder()
+        val starts = ArrayList<Int>()
+        val ends = ArrayList<Int>()
+        fun put(value: String, from: Int, to: Int) {
+            for (c in value) {
+                sb.append(c)
+                starts += from
+                ends += to
+            }
+        }
+        var i = 0
+        val pairs = mapOf("<=" to "≤", ">=" to "≥", "->" to "→", "+-" to "±")
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\\' && shortcuts.isNotEmpty()) {
+                var j = i + 1
+                while (j < text.length && text[j].isLetter()) j++
+                val value = shortcuts[text.substring(i, j)]
+                if (value != null && j > i + 1) {
+                    val to = if (j < text.length && text[j] == ' ') j + 1 else j
+                    put(value, i, to)
+                    i = to
+                    continue
+                }
+            }
+            if (i + 1 < text.length) {
+                val pair = pairs[text.substring(i, i + 2)]
+                if (pair != null) {
+                    put(pair, i, i + 2)
+                    i += 2
+                    continue
+                }
+            }
+            put(c.toString(), i, i + 1)
+            i++
+        }
+        return LinearParser(sb.toString(), Spans(starts.toIntArray(), ends.toIntArray(), text.length)).parseAll()
+    }
+
+    /** Por cada carácter (UTF-16) del texto preparado, su inicio y su fin en el texto original. */
+    internal class Spans(val starts: IntArray, val ends: IntArray, val length: Int)
+
+    /**
      * Sustituye los atajos `\nombre` (p. ej. `\alpha`, `\frac`) que van seguidos de algo que no
      * es una letra, como la autocorrección matemática de Word (RF-020).
      */
@@ -84,12 +132,15 @@ object LinearMath {
     }
 }
 
-private class LinearParser(text: String) {
+private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
+    /** Índice UTF-16 en el texto preparado de cada punto de código. */
+    private val units = ArrayList<Int>()
     private val cps: IntArray = run {
         val out = ArrayList<Int>()
         var i = 0
         while (i < text.length) {
             val c = text[i]
+            units += i
             if (c.isHighSurrogate() && i + 1 < text.length && text[i + 1].isLowSurrogate()) {
                 out += 0x10000 + ((c.code - 0xD800) shl 10) + (text[i + 1].code - 0xDC00)
                 i += 2
@@ -101,6 +152,36 @@ private class LinearParser(text: String) {
         out.toIntArray()
     }
     private var i = 0
+
+    // ------------------------------------------------------------ Posiciones en el texto (solo al editar)
+
+    private val tracked = spans != null
+    private val srcStart: IntArray? = spans?.let { sp -> IntArray(cps.size) { k -> sp.starts[units[k]] } }
+    private val srcEnd: IntArray? = spans?.let { sp ->
+        IntArray(cps.size) { k -> sp.ends[if (cps[k] > 0xFFFF) units[k] + 1 else units[k]] }
+    }
+    private val srcLength = spans?.length ?: 0
+
+    /** Dónde empieza en el texto original el punto de código [k] (o el final, si no hay). */
+    private fun startOf(k: Int): Int = srcStart?.let { if (k < it.size) it[k] else srcLength } ?: -1
+
+    private fun spanOf(from: Int, to: Int): IntArray? {
+        if (!tracked) return null
+        val out = IntArray((to - from) * 2)
+        for (k in from until to) {
+            out[(k - from) * 2] = srcStart!![k]
+            out[(k - from) * 2 + 1] = srcEnd!![k]
+        }
+        return out
+    }
+
+    /** Texto de un solo punto de código que sale del [k]. */
+    private fun textAt(k: Int, s: String, upright: Boolean = false) = MText(s, upright = upright, src = spanOf(k, k + 1))
+
+    /** Hueco vacío en la posición actual (lo que se escriba irá aquí); sin seguimiento, nada. */
+    private fun emptyHere(at: Int = i): MathRow = if (tracked) listOf(MText("", src = intArrayOf(startOf(at), startOf(at)))) else emptyList()
+
+    private fun orEmptyHere(r: MathRow, at: Int = i): MathRow = if (r.isEmpty()) emptyHere(at) else r
 
     /** Cierres que esperan los grupos abiertos (para |x| y los paréntesis). */
     private val closers = ArrayList<Int>()
@@ -117,9 +198,12 @@ private class LinearParser(text: String) {
         while (i < cps.size) {
             out += row()
             // Un cierre sin apertura se queda como texto.
-            if (i < cps.size) out += MText(str(cps[i++]))
+            if (i < cps.size) {
+                out += textAt(i, str(cps[i]))
+                i++
+            }
         }
-        return clean(out)
+        return orEmptyHere(clean(out), 0)
     }
 
     // ------------------------------------------------------------ Filas
@@ -152,29 +236,24 @@ private class LinearParser(text: String) {
                     repeat(num.size) { items.removeAt(items.size - 1) }
                     val den = ArrayList<MathNode>()
                     if (peek() == '-'.code || peek() == '−'.code) {
+                        den += textAt(i, "−")
                         i++
-                        den += MText("−")
                     }
                     while (!isStop(peek()) && !isOperator(peek()) && peek() != ' '.code && peek() != '/'.code && peek() != '¦'.code) {
                         den += factorWithPostfix() ?: break
                     }
-                    items += MFrac(unwrap(num), unwrap(den), if (c == '¦'.code) "noBar" else "bar")
+                    items += MFrac(orEmptyHere(unwrap(num), i - 1), orEmptyHere(unwrap(den)), if (c == '¦'.code) "noBar" else "bar")
                 }
                 isOperator(c) -> {
+                    items += textAt(i, if (c == '-'.code) "−" else str(c))
                     i++
-                    items += MText(
-                        when (c) {
-                            '-'.code -> "−"
-                            else -> str(c)
-                        },
-                    )
                     boundary = items.size
                 }
                 else -> {
                     val f = factorWithPostfix()
                     if (f == null) {
+                        items += textAt(i, str(c))
                         i++
-                        items += MText(str(c))
                     } else {
                         items += f
                     }
@@ -226,8 +305,8 @@ private class LinearParser(text: String) {
             // Función: el argumento es el siguiente factor (como "sin x" o "lim┬(n→∞) a_n").
             while (peek() == ' '.code || peek() == FA) i++
             val c = peek()
-            val arg = if (isStop(c) || isOperator(c) || c == '/'.code) emptyList() else factorWithPostfix()?.let { baseRow(it) } ?: emptyList()
-            return MFunc(listOf(base), arg)
+            val arg = if (isStop(c) || isOperator(c) || c == '/'.code) emptyHere() else factorWithPostfix()?.let { baseRow(it) } ?: emptyHere()
+            return MFunc(listOf(base), orEmptyHere(arg))
         }
         return base
     }
@@ -239,7 +318,7 @@ private class LinearParser(text: String) {
 
     private fun baseRow(n: MathNode): MathRow = when {
         n is MDelim && n.beg == GROUP_OPEN -> n.items.firstOrNull() ?: emptyList()
-        n is MText && n.text.isEmpty() -> emptyList()
+        n is MText && n.text.isEmpty() -> if (n.src != null) listOf(n) else emptyList()
         else -> listOf(n)
     }
 
@@ -247,7 +326,8 @@ private class LinearParser(text: String) {
     private fun splitForScript(n: MathNode): Pair<MathNode?, MathNode> {
         if (n is MText && !n.normalText && !n.upright && n.text.length > 1 && n.text.last().isLetter()) {
             val cut = n.text.length - (if (n.text.last().isLowSurrogate()) 2 else 1)
-            return MText(n.text.substring(0, cut)) to MText(n.text.substring(cut))
+            val src = n.src
+            return MText(n.text.substring(0, cut), src = src?.copyOfRange(0, src.size - 2)) to MText(n.text.substring(cut), src = src?.copyOfRange(src.size - 2, src.size))
         }
         return null to n
     }
@@ -256,13 +336,15 @@ private class LinearParser(text: String) {
     private fun scriptArg(): MathRow {
         val c = peek()
         if (c == '-'.code || c == '−'.code || c == '+'.code) {
+            val sign = textAt(i, if (c == '+'.code) "+" else "−")
             i++
             val f = factor()
-            return listOf(MText(if (c == '+'.code) "+" else "−")) + (f?.let { unwrap(listOf(it)) } ?: emptyList())
+            return listOf(sign) + (f?.let { unwrap(listOf(it)) } ?: emptyList())
         }
-        if (isStop(c) || isOperator(c) || c == ' '.code) return emptyList()
-        val f = factor() ?: return emptyList()
-        return unwrap(listOf(f))
+        if (isStop(c) || isOperator(c) || c == ' '.code) return emptyHere()
+        val at = i
+        val f = factor() ?: return emptyHere()
+        return orEmptyHere(unwrap(listOf(f)), at)
     }
 
     private fun factor(): MathNode? {
@@ -271,25 +353,29 @@ private class LinearParser(text: String) {
         when {
             c == '"'.code -> {
                 i++
+                val from = i
                 val sb = StringBuilder()
                 while (peek() != -1 && peek() != '"'.code) sb.append(str(cps[i++]))
+                val src = spanOf(from, i)
                 if (peek() == '"'.code) i++
-                return MText(sb.toString(), normalText = true)
+                return MText(sb.toString(), normalText = true, src = src)
             }
             c == PH -> {
                 i++
-                return MText("")
+                return MText("", src = spanOf(i - 1, i))
             }
             c == '〖'.code -> {
                 i++
                 closers += '〗'.code
+                val at = i
                 val r = row()
                 closers.removeAt(closers.size - 1)
                 if (peek() == '〗'.code) i++
-                return groupOf(clean(r))
+                return groupOf(orEmptyHere(clean(r), at))
             }
             c in OPEN_SET || c == '├'.code || c == '|'.code || c == '‖'.code -> return delimited()
             c == '√'.code || c == '∛'.code || c == '∜'.code -> {
+                val at = startOf(i)
                 i++
                 val fixed = when (c) {
                     '∛'.code -> listOf(MText("3"))
@@ -298,13 +384,14 @@ private class LinearParser(text: String) {
                 }
                 if (fixed == null && peek() == '('.code) {
                     val d = delimited() as MDelim
-                    if (d.items.size == 1 && d.sep == "&") return MRad(null, d.items[0])
-                    if (d.sep == "&" && d.items.size == 2) return MRad(d.items[0], d.items[1])
-                    return MRad(null, unwrap(listOf(d)))
+                    if (d.items.size == 1 && d.sep == "&") return MRad(null, d.items[0], at)
+                    if (d.sep == "&" && d.items.size == 2) return MRad(d.items[0], d.items[1], at)
+                    return MRad(null, unwrap(listOf(d)), at)
                 }
-                return MRad(fixed, scriptArg())
+                return MRad(fixed, scriptArg(), at)
             }
             c < 0x10000 && c.toChar() in MathChars.NARY -> {
+                val at = startOf(i)
                 i++
                 val chr = str(c)
                 var sub: MathRow? = null
@@ -317,22 +404,23 @@ private class LinearParser(text: String) {
                 val base: MathRow = when {
                     peek() == '▒'.code -> {
                         i++
-                        factorWithPostfix()?.let { unwrap(listOf(it)) } ?: emptyList()
+                        factorWithPostfix()?.let { unwrap(listOf(it)) } ?: emptyHere()
                     }
-                    isStop(peek()) || isOperator(peek()) -> emptyList()
-                    else -> factorWithPostfix()?.let { baseRow(it) } ?: emptyList()
+                    isStop(peek()) || isOperator(peek()) -> emptyHere()
+                    else -> factorWithPostfix()?.let { baseRow(it) } ?: emptyHere()
                 }
-                return MNary(chr, sub, sup, base, if (chr in MathChars.INTEGRALS) "subSup" else "undOvr")
+                return MNary(chr, sub, sup, orEmptyHere(base), if (chr in MathChars.INTEGRALS) "subSup" else "undOvr", at)
             }
             c == '■'.code || c == '█'.code -> {
                 i++
-                if (peek() != '('.code) return MText(str(c))
+                if (peek() != '('.code) return textAt(i - 1, str(c))
                 i++
                 closers += ')'.code
                 val rows = ArrayList<List<MathRow>>()
                 var cells = ArrayList<MathRow>()
                 while (true) {
-                    cells += clean(row())
+                    val at = i
+                    cells += orEmptyHere(clean(row()), at)
                     when (peek()) {
                         '&'.code -> i++
                         '@'.code -> {
@@ -382,21 +470,22 @@ private class LinearParser(text: String) {
                 if (!digits && s in MathChars.FUNCTIONS) {
                     val next = peek()
                     if (next == -1 || next == ' '.code || next == FA || next == '('.code || next == '_'.code || next == '^'.code || next == '┬'.code || next == '['.code) {
-                        return MText(s, upright = true)
+                        return MText(s, upright = true, src = spanOf(start, i))
                     }
                 }
-                return MText(s)
+                return MText(s, src = spanOf(start, i))
             }
             isOperator(c) -> return null
             else -> {
                 i++
-                return MText(str(c))
+                return textAt(i - 1, str(c))
             }
         }
     }
 
     /** ( … ), [ … ], |x|, ├ … ┤: m:d con sus separadores. */
     private fun delimited(): MathNode {
+        val begSrc = startOf(i)
         val open = cps[i++]
         val beg = if (open == '├'.code) "" else str(open)
         val expected = when (open) {
@@ -408,7 +497,8 @@ private class LinearParser(text: String) {
         val items = ArrayList<MathRow>()
         var sep = "|"
         while (true) {
-            items += clean(row())
+            val at = i
+            items += orEmptyHere(clean(row()), at)
             when (peek()) {
                 '│'.code -> {
                     i++
@@ -423,6 +513,7 @@ private class LinearParser(text: String) {
         }
         closers.removeAt(closers.size - 1)
         val close = peek()
+        val endSrc = if (close == -1) -1 else startOf(i)
         val end = when {
             close == '┤'.code -> {
                 i++
@@ -434,7 +525,7 @@ private class LinearParser(text: String) {
             }
             else -> ""
         }
-        return MDelim(beg, end, sep, items)
+        return MDelim(beg, end, sep, items, begSrc, if (end.isEmpty()) -1 else endSrc)
     }
 
     private fun isDigit(c: Int) = c in '0'.code..'9'.code
@@ -454,10 +545,16 @@ private class LinearParser(text: String) {
         val out = ArrayList<MathNode>()
         for (n in r) {
             when {
-                n is MText && n.text.isEmpty() -> {}
+                n is MText && n.text.isEmpty() -> if (n.src != null) out += n
                 n is MDelim && n.beg == GROUP_OPEN -> out.addAll(n.items.flatMap { clean(it) })
                 else -> out += n
             }
+        }
+        // Al editar, el hueco solo se queda si la fila no tiene nada más (como al dibujar sin seguimiento).
+        if (out.size > 1 && out.any { it is MText && it.text.isEmpty() }) {
+            val rest = out.filter { !(it is MText && it.text.isEmpty()) }
+            if (rest.isNotEmpty()) return rest
+            return listOf(out.first())
         }
         return out
     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
@@ -37,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -81,8 +83,6 @@ import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.ParagraphDialog
 import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
-import com.procesadortexto.shared.ui.EquationBar
-import com.procesadortexto.shared.ui.EquationShortcutsDialog
 import com.procesadortexto.shared.ui.EquationPane
 import com.procesadortexto.shared.ui.MovableDialog
 import com.procesadortexto.shared.ui.SymbolDialog
@@ -95,6 +95,7 @@ import com.procesadortexto.shared.ui.MIN_ZOOM
 import com.procesadortexto.shared.ui.InsertTableDialog
 import com.procesadortexto.shared.ui.NumberDialog
 import com.procesadortexto.shared.ui.ImageFrame
+import com.procesadortexto.shared.ui.EquationCaret
 import com.procesadortexto.shared.ui.ImageBorderDialog
 import com.procesadortexto.shared.ui.ImageSizeDialog
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
@@ -198,16 +199,31 @@ fun App(
                 )
                 }
                 if (state.findOpen) FindBar(state)
-                if (state.equationEdit != null) EquationBar(state)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
                     DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
                     if (ui.equationPane && state.doc != null) EquationPane(state)
                 }
-                StatusBar(state)
+                // Tamaño de la barra inferior (Opciones > Apariencia), como el de la cinta.
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * ui.statusScale / 100f, baseDensity.fontScale),
+                ) {
+                    androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = ui.statusTextSize.sp, fontFamily = uiFont)) {
+                        StatusBar(state)
+                    }
+                }
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
+            if (state.confirmClearRecents) {
+                AlertDialog(
+                    onDismissRequest = { state.confirmClearRecents = false },
+                    title = { Text("Borrar la lista de recientes") },
+                    text = { Text("Se quitan todos los documentos de la lista. Los archivos no se borran.") },
+                    confirmButton = { TextButton(onClick = { state.clearRecents() }) { Text("Borrar") } },
+                    dismissButton = { TextButton(onClick = { state.confirmClearRecents = false }) { Text("Cancelar") } },
+                )
+            }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
             state.imageSizeDialog?.let {
                 ImageSizeDialog(it, onPreview = state::previewImageSize, onAccept = state::acceptImageSize, onCancel = state::cancelImageSize)
@@ -223,9 +239,6 @@ fun App(
             }
             if (state.historyOpen) VersionHistoryDialog(state)
             state.versionPreview?.let { (v, editor) -> VersionPreviewDialog(state, v, editor) }
-            if (state.equationShortcutsOpen) {
-                EquationShortcutsDialog(state.config.symbols, onInsert = { state.insertEquationSymbol(it) }) { state.equationShortcutsOpen = false }
-            }
             state.imageBorderDialog?.let {
                 ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
             }
@@ -329,9 +342,13 @@ fun App(
 private fun Banners(state: AppState) {
     // Los avisos se van solos al cabo de unos segundos (Opciones); los errores se quedan hasta cerrarlos.
     val seconds = state.ui.noticeSeconds
+    // Lo que queda (de 1 a 0) antes de que se vaya el aviso: el disco junto al ✕ se va vaciando.
+    val left = remember { androidx.compose.animation.core.Animatable(1f) }
+    val timed = state.message != null && !state.messageIsError && seconds > 0f
     LaunchedEffect(state.messageId, seconds) {
-        if (state.message != null && !state.messageIsError && seconds > 0f) {
-            kotlinx.coroutines.delay((seconds * 1000).toLong())
+        left.snapTo(1f)
+        if (timed) {
+            left.animateTo(0f, androidx.compose.animation.core.tween((seconds * 1000).toInt(), easing = androidx.compose.animation.core.LinearEasing))
             state.show(null)
         }
     }
@@ -345,6 +362,14 @@ private fun Banners(state: AppState) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (timed) {
+                val color = MaterialTheme.colorScheme.primary
+                androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
+                    // Disco que se vacía: el trozo que falta, sobre un círculo transparente con borde.
+                    drawCircle(color.copy(alpha = 0.35f), style = Stroke(1.dp.toPx()))
+                    drawArc(color.copy(alpha = 0.7f), startAngle = -90f, sweepAngle = 360f * left.value, useCenter = true)
+                }
+            }
             TextButton(onClick = { state.show(null) }) { Text("✕", maxLines = 1) }
         }
     }
@@ -444,16 +469,28 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 // Documentos recientes (RF-040), con su ubicación y la fecha.
                 val recents = state.recentDocuments()
                 if (recents.isNotEmpty()) {
-                    Text("Recientes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 4.dp))
+                    Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(top = 24.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recientes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        // Papelera: borra toda la lista (con confirmación).
+                        HintBox("Borrar la lista de recientes") {
+                            TextButton(onClick = { state.confirmClearRecents = true }) { Text("🗑", style = MaterialTheme.typography.titleMedium) }
+                        }
+                    }
                     androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = 640.dp).heightIn(max = 360.dp)) {
                         items(recents.size) { k ->
                             val r = recents[k]
-                            Column(Modifier.fillMaxWidth().clickable(enabled = !state.busy) { state.openRecent(r) }.padding(vertical = 6.dp, horizontal = 8.dp)) {
-                                Text(r.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
-                                Text(
-                                    listOf(r.place, com.procesadortexto.shared.formatDateTime(r.time)).filter { it.isNotEmpty() }.joinToString("  ·  "),
-                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false,
-                                )
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).clickable(enabled = !state.busy) { state.openRecent(r) }.padding(vertical = 6.dp, horizontal = 8.dp)) {
+                                    Text(r.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
+                                    Text(
+                                        listOf(r.place, com.procesadortexto.shared.formatDateTime(r.time)).filter { it.isNotEmpty() }.joinToString("  ·  "),
+                                        style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false,
+                                    )
+                                }
+                                // La x quita este documento de la lista, sin preguntar.
+                                HintBox("Quitar de la lista") {
+                                    TextButton(onClick = { state.removeRecent(r) }) { Text("✕") }
+                                }
                             }
                         }
                     }
@@ -511,7 +548,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     .softKeyboardInput(state.ui.touchMode && focused && !e.readOnly, state.softKeyboard)
                     .focusable(),
                 overlay = Overlay(
-                    state.caretMap, e.selection, caretOn && focused,
+                    // Mientras se escribe una ecuación, el cursor es el de dentro de la ecuación.
+                    state.caretMap, if (state.equationEdit != null) null else e.selection, caretOn && focused && state.equationEdit == null,
                     marks = if (state.showMarks) { page -> FormattingMarks.forPage(e, page) } else null,
                     cellSelection = e.selectedCellParagraphs(),
                     tableHandle = state.handleTable(),
@@ -520,6 +558,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     imagePreview = state.imageResizePreview,
                     dropCaret = state.imageDropCaret,
                     equationFrame = state.editingEquationFrame(),
+                    equationCaret = state.equationCaret()?.let { (c, sel) -> EquationCaret(c, sel, caretOn && focused) },
                     cropFull = if (state.cropMode) state.selectedImageItem()?.let { (p, it) -> state.uncroppedFrame(p, it) } else null,
                     pointerIcon = state.hoverImage?.let { (hx, hy) -> com.procesadortexto.shared.imagePointerIcon(hx, hy) }
                         ?: PointerIcon.Default.takeIf { state.hoverOnImage } ?: when (state.hoverZone) {
@@ -613,13 +652,14 @@ private fun StatusBar(state: AppState) {
     val currentPage by remember { derivedStateOf { state.listState.firstVisibleItemIndex + 1 } }
     @Suppress("UNUSED_VARIABLE") val v = state.version
     val hasDoc = state.doc != null
+    val fs = state.ui.statusTextSize.sp
     Row(
         modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             state.statusText(currentPage),
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = fs,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(end = 12.dp),
@@ -629,18 +669,18 @@ private fun StatusBar(state: AppState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
-            TextButton(enabled = hasDoc, onClick = { state.run("paginaCompleta") }) { Text("Página completa", maxLines = 1, softWrap = false) }
-            TextButton(enabled = hasDoc, onClick = { state.run("anchoPagina") }) { Text("Ancho de página", maxLines = 1, softWrap = false) }
-            TextButton(onClick = { state.zoom = (state.zoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−") }
+            TextButton(enabled = hasDoc, onClick = { state.run("paginaCompleta") }) { Text("Página completa", fontSize = fs, maxLines = 1, softWrap = false) }
+            TextButton(enabled = hasDoc, onClick = { state.run("anchoPagina") }) { Text("Ancho de página", fontSize = fs, maxLines = 1, softWrap = false) }
+            TextButton(onClick = { state.zoom = (state.zoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−", fontSize = fs) }
             Slider(
                 value = state.zoom,
                 onValueChange = { state.zoom = it },
                 valueRange = MIN_ZOOM..MAX_ZOOM,
                 modifier = Modifier.width(160.dp),
             )
-            TextButton(onClick = { state.zoom = (state.zoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+") }
+            TextButton(onClick = { state.zoom = (state.zoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+", fontSize = fs) }
             TextButton(onClick = { state.run("zoom100") }) {
-                Text("${(state.zoom * 100).roundToInt()} %", maxLines = 1, softWrap = false)
+                Text("${(state.zoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -670,3 +710,15 @@ internal fun suggestedCopyName(name: String): String {
 
 /** Cada cuánto se hace la copia de recuperación (RF-004: se pierden como mucho 30 s). */
 private const val AUTOSAVE_MS = 30_000L
+
+
+/** Tooltip al pasar el ratón (o mantener pulsado), como los de la cinta. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun HintBox(text: String, content: @Composable () -> Unit) {
+    androidx.compose.material3.TooltipBox(
+        positionProvider = androidx.compose.material3.TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(text) } },
+        state = androidx.compose.material3.rememberTooltipState(),
+    ) { content() }
+}

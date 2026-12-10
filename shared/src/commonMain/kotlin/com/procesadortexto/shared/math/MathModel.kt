@@ -9,7 +9,17 @@ typealias MathRow = List<MathNode>
 sealed class MathNode
 
 /** m:r: texto. [normalText] = m:nor (texto normal, sin cursiva matemática); [upright] = m:sty "p". */
-data class MText(val text: String, val upright: Boolean = false, val normalText: Boolean = false, val bold: Boolean = false) : MathNode()
+data class MText(
+    val text: String,
+    val upright: Boolean = false,
+    val normalText: Boolean = false,
+    val bold: Boolean = false,
+    /**
+     * Solo al editar (LinearMath.parseTracked): de qué parte del texto lineal sale cada carácter,
+     * por pares [inicio, fin] (en un hueco vacío, un solo par). Sirve para el cursor dentro de la ecuación.
+     */
+    val src: IntArray? = null,
+) : MathNode()
 
 /** m:f: fracción; [type] es m:type ("bar", "skw", "lin", "noBar"). */
 data class MFrac(val num: MathRow, val den: MathRow, val type: String = "bar") : MathNode()
@@ -21,13 +31,13 @@ data class MScript(val base: MathRow, val sub: MathRow?, val sup: MathRow?) : Ma
 data class MPre(val sub: MathRow, val sup: MathRow, val base: MathRow) : MathNode()
 
 /** m:rad: raíz; [degree] null = sin índice (m:degHide). */
-data class MRad(val degree: MathRow?, val base: MathRow) : MathNode()
+data class MRad(val degree: MathRow?, val base: MathRow, val src: Int = -1) : MathNode()
 
 /** m:nary: sumatorio, integral…; [limLoc] "undOvr" (encima y debajo) o "subSup" (a la derecha). */
-data class MNary(val chr: String, val sub: MathRow?, val sup: MathRow?, val base: MathRow, val limLoc: String) : MathNode()
+data class MNary(val chr: String, val sub: MathRow?, val sup: MathRow?, val base: MathRow, val limLoc: String, val src: Int = -1) : MathNode()
 
 /** m:d: delimitadores; [beg] o [end] vacíos = sin delimitador; [items] separados por [sep]. */
-data class MDelim(val beg: String, val end: String, val sep: String, val items: List<MathRow>) : MathNode()
+data class MDelim(val beg: String, val end: String, val sep: String, val items: List<MathRow>, val begSrc: Int = -1, val endSrc: Int = -1) : MathNode()
 
 /** m:m: matriz, por filas. */
 data class MMatrix(val rows: List<List<MathRow>>) : MathNode()

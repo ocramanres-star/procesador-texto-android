@@ -131,7 +131,12 @@ class Overlay(
     val cropFull: ImageFrame? = null,
     /** Ecuación que se está escribiendo (RF-019): su recuadro, como el de Word. */
     val equationFrame: ImageFrame? = null,
+    /** Cursor dentro de la ecuación que se escribe y lo seleccionado en ella. */
+    val equationCaret: EquationCaret? = null,
 )
+
+/** Cursor (raya de [caret].height) y selección dentro de una ecuación, en puntos de su página. */
+class EquationCaret(val caret: ImageFrame?, val selection: List<ImageFrame>, val visible: Boolean)
 
 /** Rectángulo de una imagen en su página, en puntos. */
 data class ImageFrame(val page: Int, val x: Float, val y: Float, val width: Float, val height: Float)
@@ -333,6 +338,13 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
         val pad = 2f
         drawRect(Color(0x142B579A), Offset((f.x - pad) * s, (f.y - pad) * s), Size((f.width + 2 * pad) * s, (f.height + 2 * pad) * s))
         drawRect(Color(0xFF8A9BB5), Offset((f.x - pad) * s, (f.y - pad) * s), Size((f.width + 2 * pad) * s, (f.height + 2 * pad) * s), style = Stroke(maxOf(1f, 0.6f * s)))
+    }
+    overlay.equationCaret?.let { ec ->
+        for (r in ec.selection) if (r.page == page) drawRect(SELECTION_COLOR, Offset(r.x * s, r.y * s), Size(r.width * s, r.height * s))
+        val c = ec.caret
+        if (ec.visible && c != null && c.page == page) {
+            drawLine(Color.Black, Offset(c.x * s, c.y * s), Offset(c.x * s, (c.y + c.height) * s), maxOf(1.5f, 0.8f * s))
+        }
     }
     overlay.imageFrame?.takeIf { it.page == page }?.let { f ->
         val preview = overlay.imagePreview?.takeIf { p -> p.page == page }

@@ -93,6 +93,10 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 Slider(ui.buttonSize, { preview(ui.copy(buttonSize = it.roundToInt().toFloat())) }, valueRange = 20f..72f)
                 Text("Tamaño de los iconos: ${ui.iconSize.roundToInt()}")
                 Slider(ui.iconSize, { preview(ui.copy(iconSize = it.roundToInt().toFloat())) }, valueRange = 10f..36f)
+                Text("Tamaño de la barra inferior: ${ui.statusScale.roundToInt()} %")
+                Slider(ui.statusScale, { preview(ui.copy(statusScale = (it / 5f).roundToInt() * 5f)) }, valueRange = 50f..200f)
+                Text("Tamaño del texto de la barra inferior: ${ui.statusTextSize.roundToInt()}")
+                Slider(ui.statusTextSize, { preview(ui.copy(statusTextSize = it.roundToInt().toFloat())) }, valueRange = 8f..28f)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(ui.dark, { preview(ui.copy(dark = it)) })
                     Text("Modo oscuro (el documento se sigue viendo en blanco)")
@@ -121,6 +125,8 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 Text("Los errores se quedan siempre hasta cerrarlos.", style = MaterialTheme.typography.bodySmall)
             }
             else -> {
+                Text("Historial de versiones: se guardan las ${ui.historyVersions} últimas copias de cada documento")
+                Slider(ui.historyVersions.toFloat(), { preview(ui.copy(historyVersions = it.roundToInt().coerceAtLeast(1))) }, valueRange = 1f..100f)
                 Text("Carpeta de configuración", style = MaterialTheme.typography.titleSmall)
                 Text(state.configLocation, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {

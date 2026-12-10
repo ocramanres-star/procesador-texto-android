@@ -112,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 7,
+  "version": 8,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
@@ -141,7 +141,7 @@ internal object Defaults {
         { "nombre": "Tablas e ilustraciones", "botones": ["tabla", "imagen"] },
         { "nombre": "Vínculos", "botones": ["hipervinculo"] },
         { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
-        { "nombre": "Símbolos", "botones": ["ecuacion", "simbolo", "referenciaEcuaciones"] }
+        { "nombre": "Símbolos", "botones": ["ecuacion", "simbolo", "panelSimbolos"] }
       ]
     },
     {
@@ -163,7 +163,7 @@ internal object Defaults {
     {
       "nombre": "Vista",
       "grupos": [
-        { "nombre": "Mostrar", "botones": ["panelNavegacion", "panelSimbolos", "mostrarTodo", "regla"] },
+        { "nombre": "Mostrar", "botones": ["panelNavegacion", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
         { "nombre": "Ventana", "botones": ["documentosAbiertos"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }

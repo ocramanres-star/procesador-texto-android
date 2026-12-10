@@ -19,6 +19,13 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         var newTabs = tabs.map { t ->
             val drop = REMOVED_GROUPS.filter { it.since > version && it.tab == t.name }.map { it.group }
             if (drop.isEmpty()) t else RibbonTab(t.name, t.groups.filter { it.name !in drop }, t.context)
+        }.map { t ->
+            val gone = REMOVED_BUTTONS.filter { it.since > version && it.tab == t.name }
+            if (gone.isEmpty()) t else RibbonTab(
+                t.name,
+                t.groups.map { g -> RibbonGroup(g.name, g.commands.filter { c -> gone.none { it.group == g.name && it.command == c } }) },
+                t.context,
+            )
         }
         val used = (quickAccess + newTabs.flatMap { t -> t.groups.flatMap { it.commands } }).toMutableSet()
         for ((since, tabName, groupName, command, before, newGroup) in NEW_BUTTONS) {
@@ -72,7 +79,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 7
+        const val CURRENT_VERSION = 8
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
@@ -86,10 +93,19 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(2, "Tabla", "Bordes", "colorBorde", "bordesTabla"),
             NewButton(2, "Vista", "Mostrar", "regla", null),
             NewButton(3, "Inicio", "Portapapeles", "copiarEstilo", null),
-            NewButton(5, "Insertar", "Símbolos", "referenciaEcuaciones", null),
             NewButton(6, "Formato de imagen", "Estilos de imagen", "bordeImagen", null, newGroup = true),
             NewButton(6, "Formato de imagen", "Tamaño", "recortarMedidas", "tamanoImagen"),
             NewButton(7, "Archivo", "Documento", "recientes", "guardar"),
+            NewButton(8, "Insertar", "Símbolos", "panelSimbolos", null),
+        )
+
+        /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
+        private data class RemovedButton(val since: Int, val tab: String, val group: String, val command: String)
+
+        // Ocram (2026-12-10): sin cuadro aparte de atajos; el panel de símbolos se abre desde Insertar > Símbolos.
+        private val REMOVED_BUTTONS = listOf(
+            RemovedButton(8, "Insertar", "Símbolos", "referenciaEcuaciones"),
+            RemovedButton(8, "Vista", "Mostrar", "panelSimbolos"),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
@@ -116,8 +132,8 @@ data class UiConfig(
     val dark: Boolean = false,
     /** Modo táctil (RF-048): botones más grandes y teclado en pantalla. */
     val touchMode: Boolean = false,
-    /** Versiones del historial que se conservan por documento (RF-032, llegará en otra fase). */
-    val historyVersions: Int = 50,
+    /** Copias del historial que se conservan por documento (RF-032, Opciones > Archivos). */
+    val historyVersions: Int = 10,
     /** Regla sobre el documento (RF-054, Vista > Mostrar > Regla). */
     val ruler: Boolean = false,
     /** Panel de navegación con los títulos a la izquierda (RF-017, Vista > Mostrar). */
@@ -132,6 +148,9 @@ data class UiConfig(
     val fullScreen: Boolean = true,
     /** Tamaño de toda la cinta, en % (Opciones > Apariencia). */
     val ribbonScale: Float = 100f,
+    /** Barra inferior (página, palabras, zoom): tamaño de toda la barra en % y de su texto (sp). */
+    val statusScale: Float = 100f,
+    val statusTextSize: Float = 14f,
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -141,7 +160,7 @@ data class UiConfig(
             "tamanoIcono" to iconSize,
             "tema" to if (dark) "oscuro" else "claro",
             "modoTactil" to touchMode,
-            "versionesHistorial" to historyVersions,
+            "copiasHistorial" to historyVersions,
             "regla" to ruler,
             "panelNavegacion" to navigationPane,
             "panelSimbolos" to equationPane,
@@ -149,13 +168,16 @@ data class UiConfig(
             "segundosAviso" to noticeSeconds,
             "pantallaCompleta" to fullScreen,
             "tamanoCinta" to ribbonScale,
+            "tamanoBarraInferior" to statusScale,
+            "tamanoTextoBarraInferior" to statusTextSize,
         ),
     )
 
     /** Las opciones del cuadro Opciones como al instalar; lo demás (regla, recientes…) se conserva. */
     fun withDefaultOptions(): UiConfig {
         val d = UiConfig()
-        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale)
+        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
+            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize)
     }
 
     companion object {
@@ -180,7 +202,8 @@ data class UiConfig(
                 iconSize = num("tamanoIcono", d.iconSize, 8f..48f),
                 dark = tema == "oscuro",
                 touchMode = (o["modoTactil"] ?: false) as? Boolean ?: throw ConfigException("\"modoTactil\" debe ser true o false"),
-                historyVersions = num("versionesHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
+                // "versionesHistorial" (antes, 50 por omisión) ya no se lee: ahora son 10 (Ocram, 2026-12-10).
+                historyVersions = num("copiasHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
                 ruler = (o["regla"] ?: false) as? Boolean ?: throw ConfigException("\"regla\" debe ser true o false"),
                 navigationPane = (o["panelNavegacion"] ?: false) as? Boolean
                     ?: throw ConfigException("\"panelNavegacion\" debe ser true o false"),
@@ -191,6 +214,8 @@ data class UiConfig(
                 noticeSeconds = num("segundosAviso", d.noticeSeconds, 0f..120f),
                 fullScreen = (o["pantallaCompleta"] ?: d.fullScreen) as? Boolean ?: throw ConfigException("\"pantallaCompleta\" debe ser true o false"),
                 ribbonScale = num("tamanoCinta", d.ribbonScale, 50f..200f),
+                statusScale = num("tamanoBarraInferior", d.statusScale, 50f..200f),
+                statusTextSize = num("tamanoTextoBarraInferior", d.statusTextSize, 8f..28f),
             )
         }
     }

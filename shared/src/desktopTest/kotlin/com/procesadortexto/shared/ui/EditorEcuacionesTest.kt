@@ -1,19 +1,18 @@
 package com.procesadortexto.shared.ui
 
-import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.runComposeUiTest
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.config.MemoryConfigStorage
 import com.procesadortexto.shared.docx.BlankDocument
 import com.procesadortexto.shared.docx.DocxDocument
+import com.procesadortexto.shared.editing.DocPos
 import com.procesadortexto.shared.editing.DocxEditor
+import com.procesadortexto.shared.editing.Selection
 import com.procesadortexto.shared.layout.PruebaFuentes
+import com.procesadortexto.shared.math.LinearMath
+import com.procesadortexto.shared.math.MathEquation
+import com.procesadortexto.shared.math.MathLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlin.test.Test
@@ -22,8 +21,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Barra de ecuación (RF-019, RF-020): atajos al escribir, vista previa en el documento, Aceptar y Cancelar. */
-@OptIn(ExperimentalTestApi::class)
+/**
+ * Ecuaciones escritas en el propio documento (RF-019, RF-020), como en Word: sin barra aparte,
+ * con el cursor dentro de la ecuación construida.
+ */
 class EditorEcuacionesTest {
     private object SinArchivos : FileAccess {
         override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) = onPicked(null)
@@ -32,83 +33,133 @@ class EditorEcuacionesTest {
 
     private fun estado(): AppState {
         val state = AppState(SinArchivos, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))
+        state.loadConfig()
         state.doc = OpenDocument("prueba.docx", null, DocxEditor(DocxDocument.open(BlankDocument.create()), PruebaFuentes.catalogo), null, emptyList())
         return state
     }
 
     private fun AppState.body() = editor!!.document.mainDocument!!.root.toXmlString()
 
+    private fun AppState.write(text: String) {
+        for (c in text) softKeyboard.commitText(c.toString())
+    }
+
     @Test
-    fun escribirConAtajosVerLaVistaPreviaYAceptar() = runComposeUiTest {
+    fun escribirConAtajosSeVeAlMomentoYAceptar() {
         val state = estado()
         val depth = state.editor!!.undoDepth
         state.openEquation()
-        assertNotNull(state.equationEdit)
-        setContent { EquationBar(state) }
-        waitForIdle()
-        // Letra a letra, como en el teclado: "\alpha" + espacio se convierte en α.
-        for (c in "x^2+\\alpha ") onNode(hasSetTextAction()).performTextInput(c.toString())
-        mainClock.advanceTimeBy(500)
-        waitForIdle()
+        state.write("x^2+\\alpha ")
         assertEquals("x^2+α", state.equationText)
-        // Vista previa: la ecuación ya está en el documento.
+        // Se construye al momento en el documento, sin esperar.
         assertTrue("<m:sSup>" in state.body() && "α" in state.body(), state.body())
-        onNodeWithText("Aceptar").performClick()
-        waitForIdle()
+        state.softKeyboard.enter()
         assertNull(state.equationEdit)
         assertTrue("<m:oMathPara>" in state.body(), "en un párrafo vacío va en su propia línea")
         assertEquals(depth + 1, state.editor!!.undoDepth, "un solo paso de deshacer")
     }
 
     @Test
-    fun cancelarDejaLaEcuacionComoEstaba() = runComposeUiTest {
+    fun cancelarDejaLaEcuacionComoEstaba() {
         val state = estado()
         state.openEquation("a/b")
-        setContent { EquationBar(state) }
-        mainClock.advanceTimeBy(500)
-        waitForIdle()
-        onNodeWithText("Aceptar").performClick()
-        waitForIdle()
+        state.softKeyboard.enter()
         val before = state.body()
         assertTrue("<m:f>" in before, before)
-        // Abrir la misma ecuación (seleccionada), cambiarla y cancelar.
         state.editor!!.select(state.editor!!.equationSelection(0, 0)!!)
         state.openEquation()
         assertEquals("a/b", state.equationText)
-        onNode(hasSetTextAction()).performTextInput("+c")
-        mainClock.advanceTimeBy(500)
-        waitForIdle()
+        state.write("+c")
         assertTrue(state.body() != before)
-        onNodeWithText("Cancelar").performClick()
-        waitForIdle()
+        state.cancelEquation()
         assertEquals(before, state.body())
     }
 
     @Test
-    fun seEscribeEnElPropioDocumento() = runComposeUiTest {
+    fun cursorDentroDeLaEcuacionConstruida() {
         val state = estado()
         state.openEquation()
-        setContent { EquationBar(state) }
-        // Lo que llega al documento (teclado en pantalla o físico) entra en la ecuación, como en Word.
-        for (c in "x^2+\\alpha ") state.softKeyboard.commitText(c.toString())
-        assertEquals("x^2+α", state.equationText)
-        state.softKeyboard.deleteBefore(1)
-        assertEquals("x^2+", state.equationText)
-        mainClock.advanceTimeBy(500)
-        waitForIdle()
-        assertTrue("<m:sSup>" in state.body(), state.body())
-        assertNotNull(state.editingEquationFrame())
-        state.softKeyboard.enter()
-        assertNull(state.equationEdit)
-        assertTrue("<m:oMathPara>" in state.body())
+        state.write("a/b")
+        // Hay sitios para el cursor en el numerador (arriba) y el denominador (abajo).
+        val (caret, _) = state.equationCaret()!!
+        assertNotNull(caret)
+        state.editor!!.let { assertTrue(it.pages.isNotEmpty()) }
+        // Al final (detrás de la b, en el denominador), dentro del recuadro de la ecuación dibujada.
+        val atEnd = caret!!
+        val frame = state.editingEquationFrame()!!
+        assertTrue(atEnd.x > frame.x && atEnd.x <= frame.x + frame.width + 0.5f, "$atEnd en $frame")
+        assertTrue(atEnd.y >= frame.y - 1f && atEnd.y + atEnd.height <= frame.y + frame.height + 3f, "$atEnd en $frame")
+        // Flecha izquierda: antes de la b (en el denominador); otra vez: detrás de la a (numerador).
+        state.pressLeft()
+        assertEquals(2, state.equationValue.selection.end)
+        state.pressLeft()
+        assertEquals(1, state.equationValue.selection.end)
+        val (inNumerator, _) = state.equationCaret()!!
+        assertTrue(inNumerator!!.y < atEnd.y, "el numerador está más arriba que el denominador")
+        // Escribir ahí va al numerador.
+        state.write("c")
+        assertEquals("ac/b", state.equationText)
     }
 
     @Test
-    fun verTodosLosAtajosNoCierraElDocumento() {
+    fun huecoSeleccionadoAlEscribirUnaEstructura() {
         val state = estado()
-        val doc = state.doc
-        state.run("referenciaEcuaciones")
-        assertTrue(state.equationShortcutsOpen)
-        assertTrue(doc === state.doc)
+        state.openEquation("⬚/⬚")
+        // El primer hueco queda seleccionado y lo escrito va dentro.
+        val sel = state.equationValue.selection
+        assertEquals(0, sel.min)
+        assertEquals(1, sel.max)
+        state.write("x")
+        assertEquals("x/⬚", state.equationText)
+        // Derecha: pasa al hueco del denominador y lo selecciona.
+        state.pressRight()
+        assertEquals(2, state.equationValue.selection.min)
+        assertEquals(3, state.equationValue.selection.max)
+    }
+
+    @Test
+    fun conLasFlechasSeEntraYSeSaleDeLaEcuacion() {
+        val state = estado()
+        state.editor!!.type("ab")
+        state.editor!!.select(Selection(DocPos(0, 1)))
+        state.openEquation()
+        state.write("x")
+        state.softKeyboard.enter()
+        // a [ecuación] b; el cursor está detrás de la ecuación.
+        assertEquals(DocPos(0, 2), state.editor!!.selection.start)
+        state.pressLeft()
+        assertNotNull(state.equationEdit, "← junto a la ecuación entra en ella")
+        assertEquals(1, state.equationValue.selection.end)
+        state.pressLeft()
+        assertEquals(0, state.equationValue.selection.end)
+        state.pressLeft()
+        assertNull(state.equationEdit, "al pasar del principio se sale al texto")
+        assertEquals(DocPos(0, 1), state.editor!!.selection.start)
+        state.pressRight()
+        assertNotNull(state.equationEdit, "→ justo antes de la ecuación entra por el principio")
+        assertEquals(0, state.equationValue.selection.end)
+    }
+
+    @Test
+    fun lasPosicionesDelCursorSonLasDeLaEcuacionDibujada() {
+        val face = PruebaFuentes.catalogo.mathFace!!
+        for (text in listOf("x^2+y_i", "a/b+√(x+1)", "∑_(i=1)^n▒i", "(a+b)^2", "sin⁡x")) {
+            val normal = MathLayout(face, 11f, 0).layout(MathEquation(LinearMath.parse(text)))
+            val tracked = MathLayout(face, 11f, 0).layout(MathEquation(LinearMath.parseTracked(text)))
+            assertEquals(normal.width, tracked.width, 0.01f, text)
+            assertEquals(normal.ascent, tracked.ascent, 0.01f, text)
+            assertTrue(tracked.stops.isNotEmpty(), text)
+            // Las posiciones van de izquierda a derecha en la misma línea base.
+            assertTrue(tracked.stops.all { it.offset in 0..text.length }, text)
+        }
+    }
+
+    private fun AppState.pressLeft() = arrow(false)
+    private fun AppState.pressRight() = arrow(true)
+
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    private fun AppState.arrow(right: Boolean) {
+        val key = if (right) androidx.compose.ui.input.key.Key.DirectionRight else androidx.compose.ui.input.key.Key.DirectionLeft
+        onDocumentKey(androidx.compose.ui.input.key.KeyEvent(key, androidx.compose.ui.input.key.KeyEventType.KeyDown))
     }
 }

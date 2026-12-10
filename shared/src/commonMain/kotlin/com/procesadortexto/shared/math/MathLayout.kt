@@ -9,7 +9,16 @@ import com.procesadortexto.shared.layout.TextItem
  * Una ecuación (o parte) ya colocada: sus elementos van en coordenadas locales, con la
  * línea base en y = 0 y el borde izquierdo en x = 0 (y crece hacia abajo, como en la página).
  */
-class MathBox(val width: Float, val ascent: Float, val descent: Float, val items: List<PageItem>)
+class MathBox(val width: Float, val ascent: Float, val descent: Float, val items: List<PageItem>, val stops: List<MathStop> = emptyList())
+
+/**
+ * Sitio donde puede ir el cursor dentro de una ecuación que se edita (RF-019): posición [offset]
+ * del texto lineal, en x, de [top] a [bottom] (respecto a la línea base). En un hueco (⬚),
+ * [placeholderEnd] > [offset] es el fin del ⬚ (el cursor lo selecciona, como Word) y [x]..[right] su recuadro.
+ */
+data class MathStop(val offset: Int, val x: Float, val top: Float, val bottom: Float, val placeholderEnd: Int = -1, val right: Float = x) {
+    val isPlaceholder get() = placeholderEnd >= 0
+}
 
 /**
  * Motor de maquetación de ecuaciones (RF-019): coloca el árbol de OMML con las constantes
@@ -53,6 +62,7 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
 
     private class Builder {
         val items = ArrayList<PageItem>()
+        val stops = ArrayList<MathStop>()
         var ascent = 0f
         var descent = 0f
         var width = 0f
@@ -60,12 +70,26 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
 
     private fun Builder.place(b: MathBox, x: Float, y: Float) {
         for (it in b.items) items += shift(it, x, y)
+        for (st in b.stops) stops += st.copy(x = st.x + x, right = st.right + x, top = st.top + y, bottom = st.bottom + y)
         ascent = maxOf(ascent, b.ascent - y)
         descent = maxOf(descent, b.descent + y)
         width = maxOf(width, x + b.width)
     }
 
-    private fun Builder.box() = MathBox(width, ascent, descent, items)
+    private fun Builder.box() = MathBox(width, ascent, descent, items, stops)
+
+    /** Altura del cursor para el tamaño de [st]. */
+    private fun caretTop(st: St) = -0.78f * size(st)
+    private fun caretBottom(st: St) = 0.24f * size(st)
+
+    private fun MathBox.plusStops(extra: List<MathStop>) = if (extra.isEmpty()) this else MathBox(width, ascent, descent, items, stops + extra)
+
+    /** Cursor antes y después de un carácter que sale de [src] (posición en el texto lineal). */
+    private fun MathBox.aroundChar(src: Int, st: St) =
+        if (src < 0) this else plusStops(listOf(MathStop(src, 0f, caretTop(st), caretBottom(st)), MathStop(src + 1, width, caretTop(st), caretBottom(st))))
+
+    /** Fila sin nada más que un hueco (también el de edición, MText vacío con posición). */
+    private fun MathRow?.isBlank() = this == null || isEmpty() || all { it is MText && it.text.isEmpty() }
 
     private fun hbox(parts: List<Pair<MathBox, Float>>): MathBox {
         val b = Builder()
@@ -213,24 +237,52 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
     }
 
     private fun textAtoms(t: MText, st: St): List<Pair<MathBox, Cls>> {
-        if (t.text.isEmpty()) return listOf(placeholder(st) to Cls.ORD)
-        if (t.normalText) return listOf(glyphs(t.text, st) to Cls.ORD)
+        val src = t.src
+        if (t.text.isEmpty()) {
+            val ph = placeholder(st)
+            if (src == null || src.size < 2) return listOf(ph to Cls.ORD)
+            return listOf(ph.plusStops(listOf(MathStop(src[0], 0f, caretTop(st), caretBottom(st), placeholderEnd = src[1], right = ph.width))) to Cls.ORD)
+        }
+        val cps = codePoints(t.text)
+        /** Cursor a los lados de cada carácter de [from] a [to] de [box]. */
+        fun withStops(box: MathBox, from: Int, to: Int, shown: List<Int>): MathBox {
+            if (src == null || src.size < to * 2) return box
+            val sz = size(st)
+            val extra = ArrayList<MathStop>()
+            var x = 0f
+            for (k in from until to) {
+                val w = font.advancePt(shown[k - from], sz)
+                extra += MathStop(src[2 * k], x, caretTop(st), caretBottom(st))
+                x += w
+                extra += MathStop(src[2 * k + 1], x, caretTop(st), caretBottom(st))
+            }
+            return box.plusStops(extra)
+        }
+        if (t.normalText) return listOf(withStops(glyphs(t.text, st), 0, cps.size, cps) to Cls.ORD)
         val out = ArrayList<Pair<MathBox, Cls>>()
         val sb = StringBuilder()
-        fun flush() {
-            if (sb.isNotEmpty()) out += glyphs(sb.toString(), st) to Cls.ORD
+        val shown = ArrayList<Int>()
+        var runStart = 0
+        fun flush(at: Int) {
+            if (sb.isNotEmpty()) out += withStops(glyphs(sb.toString(), st), runStart, at, shown.toList()) to Cls.ORD
             sb.clear()
+            shown.clear()
+            runStart = at
         }
-        for (cp in codePoints(t.text)) {
+        for ((k, cp) in cps.withIndex()) {
             val cls = classOf(cp)
+            val m = mathChar(cp, t)
             if (cls == Cls.ORD) {
-                sb.append(strOf(mathChar(cp, t)))
+                if (sb.isEmpty()) runStart = k
+                sb.append(strOf(m))
+                shown += m
             } else {
-                flush()
-                out += glyphs(strOf(mathChar(cp, t)), st) to cls
+                flush(k)
+                out += withStops(glyphs(strOf(m), st), k, k + 1, listOf(m)) to cls
+                runStart = k + 1
             }
         }
-        flush()
+        flush(cps.size)
         return out
     }
 
@@ -368,12 +420,12 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
         val asc = items.maxOf { it.ascent }
         val desc = items.maxOf { it.descent }
         val parts = ArrayList<Pair<MathBox, Float>>()
-        if (n.beg.isNotEmpty()) parts += stretched(n.beg, st, asc, desc) to 0f
+        if (n.beg.isNotEmpty()) parts += stretched(n.beg, st, asc, desc).aroundChar(n.begSrc, st) to 0f
         for ((k, it) in items.withIndex()) {
             if (k > 0) parts += stretched(n.sep, st, asc, desc) to 0f
             parts += it to 0f
         }
-        if (n.end.isNotEmpty()) parts += stretched(n.end, st, asc, desc) to 0f
+        if (n.end.isNotEmpty()) parts += stretched(n.end, st, asc, desc).aroundChar(n.endSrc, st) to 0f
         return hbox(parts)
     }
 
@@ -390,8 +442,8 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
         val bounds = font.glyphBounds('√'.code)
         val b = Builder()
         var x0 = 0f
-        if (n.degree != null && n.degree.isNotEmpty()) {
-            val deg = row(n.degree, St(2, false))
+        if (!n.degree.isBlank()) {
+            val deg = row(n.degree!!, St(2, false))
             val raise = (m?.radicalDegreeBottomRaisePercent ?: 60) / 100f * (top + bottom) - bottom
             val before = u(m?.radicalKernBeforeDegree, st, 0.27f)
             val after = u(m?.radicalKernAfterDegree, st, -0.5f)
@@ -422,6 +474,7 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
         val barX = x0 + signW
         b.items += LineItem(barX - th / 2, -top + th / 2, barX + base.width + 0.05f * sz, -top + th / 2, th, color)
         b.place(base, barX, 0f)
+        if (n.src >= 0) b.stops += MathStop(n.src, 0f, caretTop(st), caretBottom(st))
         b.ascent = maxOf(b.ascent, top + extra)
         b.width = barX + base.width + 0.05f * sz
         return b.box()
@@ -466,7 +519,11 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
             op
         }
         val base = row(n.base, st)
-        return hbox(listOf(withLimits to 0f, base to 3f / 18f * sz))
+        val opX = (withLimits.width - op.width).coerceAtLeast(0f) / 2
+        val marked = if (n.src < 0) withLimits else withLimits.plusStops(
+            listOf(MathStop(n.src, if (limits) opX else 0f, caretTop(st), caretBottom(st)), MathStop(n.src + 1, if (limits) opX + op.width else op.width, caretTop(st), caretBottom(st))),
+        )
+        return hbox(listOf(marked to 0f, base to 3f / 18f * sz))
     }
 
     private fun matrix(rows: List<List<MathRow>>, st: St, center: Boolean): MathBox {

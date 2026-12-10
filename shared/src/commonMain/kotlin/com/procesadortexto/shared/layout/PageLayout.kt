@@ -59,7 +59,18 @@ class TextItem(
  * Hueco de una ecuación en la página (no se dibuja: sus partes son TextItem y LineItem):
  * para seleccionarla y abrir el editor de ecuaciones con un doble clic (RF-019).
  */
-class EquationBox(val x: Float, val y: Float, val width: Float, val height: Float, val paragraph: Int, val offset: Int) : PageItem
+class EquationBox(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val paragraph: Int,
+    val offset: Int,
+    /** Línea base, tamaño y forma con que se dibujó (para colocar el cursor dentro al editarla, RF-019). */
+    val baseline: Float = y + height,
+    val sizePt: Float = 11f,
+    val display: Boolean = false,
+) : PageItem
 
 /** Rectángulo relleno: resaltado, sombreado de texto, de párrafo o de celda. */
 class RectItem(val x: Float, val y: Float, val width: Float, val height: Float, val color: Long) : PageItem

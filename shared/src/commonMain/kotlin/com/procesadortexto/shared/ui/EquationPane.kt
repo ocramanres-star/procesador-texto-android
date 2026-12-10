@@ -44,7 +44,7 @@ const val EQUATION_PANE_DP = 260f
  * Panel de símbolos de ecuación (RF-021), a la derecha: las estructuras y símbolos de
  * simbolos.json por grupos. Al pasar el ratón (o mantener el dedo) se ve su nombre y su atajo;
  * un clic lo escribe en la ecuación que se está editando, o crea una nueva con él.
- * Se oculta con ✕, con Vista > Mostrar > Panel de símbolos o con su atajo.
+ * Se abre y se cierra con Insertar > Símbolos > Panel de símbolos (o su atajo) y con ✕.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -64,9 +64,6 @@ fun EquationPane(state: AppState, modifier: Modifier = Modifier) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (symbol in group.symbols) SymbolButton(symbol, mathFont) { state.insertEquationSymbol(symbol.text) }
                 }
-            }
-            TextButton(onClick = { state.run("referenciaEcuaciones") }, modifier = Modifier.padding(vertical = 8.dp)) {
-                Text("Ver todos los atajos", maxLines = 1, softWrap = false)
             }
         }
     }

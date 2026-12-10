@@ -37,6 +37,9 @@ import kotlin.math.abs
 class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private val root: XmlElement? = document.mainDocument?.root
 
+    /** Fuente de las ecuaciones (STIX Two Math), para colocar el cursor dentro de una al editarla. */
+    val mathFace get() = fonts.mathFace
+
     /** El documento no se puede editar (su XML no se ha podido interpretar sin pérdidas). */
     val readOnly: Boolean get() = root == null
 

@@ -448,6 +448,21 @@ class AppState(
         return runCatching { documents.recents() }.getOrDefault(emptyList())
     }
 
+    /** La x de un reciente: lo quita de la lista sin preguntar (no toca el archivo). */
+    fun removeRecent(r: com.procesadortexto.shared.storage.RecentDocument) {
+        runCatching { documents.removeRecent(r.location) }
+        recentsVersion++
+    }
+
+    /** Papelera: vacía la lista de recientes (tras confirmarlo; los archivos no se tocan). */
+    var confirmClearRecents by mutableStateOf(false)
+
+    fun clearRecents() {
+        runCatching { documents.clearRecents() }
+        recentsVersion++
+        confirmClearRecents = false
+    }
+
     fun openRecent(r: com.procesadortexto.shared.storage.RecentDocument) {
         val picked = runCatching { files.reopen(r.location) }.getOrNull()
         if (picked == null) {
@@ -585,8 +600,26 @@ class AppState(
      * como en Word (las teclas del documento van aquí); la barra lo muestra sin construir y
      * también deja escribir en él.
      */
-    var equationValue by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
-        private set
+    private var equationState by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+
+    /** Al cambiar el texto, la ecuación del documento se reconstruye al momento (como Word). */
+    var equationValue: androidx.compose.ui.text.input.TextFieldValue
+        get() = equationState
+        private set(v) {
+            val old = equationState
+            equationState = snapToPlaceholder(v)
+            if (v.text != old.text && equationEdit != null) previewEquation(v.text) else if (v != old) changed()
+        }
+
+    /** Un cursor que cae justo en un hueco ⬚ lo selecciona, para escribir encima (como Word). */
+    private fun snapToPlaceholder(v: androidx.compose.ui.text.input.TextFieldValue): androidx.compose.ui.text.input.TextFieldValue {
+        val k = v.selection.start
+        if (!v.selection.collapsed || k >= v.text.length) return v
+        if (v.text.startsWith(com.procesadortexto.shared.math.LinearMath.PLACEHOLDER, k)) {
+            return v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+        }
+        return v
+    }
 
     /** Texto lineal que hay ahora en la ecuación. */
     val equationText: String get() = equationValue.text
@@ -625,7 +658,7 @@ class AppState(
      * Insertar > Ecuación (o doble clic en una): abre la barra de ecuación con la ecuación
      * seleccionada o con una nueva en el cursor. Lo escrito se ve en el documento al momento.
      */
-    fun openEquation(text: String? = null) {
+    fun openEquation(text: String? = null, caretAtStart: Boolean = false) {
         val e = editor ?: return
         if (!canEdit()) return
         if (equationEdit != null) {
@@ -636,14 +669,16 @@ class AppState(
         if (ref != null) {
             equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row), ref, isNew = false)
             val t = equationEdit!!.initial
-            equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(t.length))
+            equationState = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(if (caretAtStart) 0 else t.length))
+            previewEquation(t)
         } else {
             val before = e.undoDepth
             editing { insertEquation(emptyList()) }
             val created = e.selectedEquation() ?: return
             equationSteps = if (e.undoDepth > before) 1 else 0
             equationEdit = EquationEdit("", created, isNew = true)
-            equationValue = androidx.compose.ui.text.input.TextFieldValue("")
+            equationState = androidx.compose.ui.text.input.TextFieldValue("")
+            previewEquation("")
         }
         text?.let { insertInEquation(it) }
         // Se escribe en el documento, como en Word.
@@ -664,6 +699,110 @@ class AppState(
         val placed = caretMap?.find(DocPos(ref.paragraph, ref.offset)) ?: return null
         val l = placed.line
         return ImageFrame(placed.page, l.xOf(ref.offset), l.baseline - l.ascent, 10f, l.ascent + l.descent)
+    }
+
+    // ------------------------------------------------ Cursor dentro de la ecuación (RF-019)
+
+    /** Dónde puede ir el cursor en la ecuación que se edita, ya en coordenadas de su página. */
+    private class EquationStops(val page: Int, val stops: List<com.procesadortexto.shared.math.MathStop>)
+
+    private var stopsCache: Pair<String, EquationStops?>? = null
+
+    private fun equationStops(): EquationStops? {
+        val d = equationEdit ?: return null
+        val e = editor ?: return null
+        val text = equationText
+        var found: Pair<Int, EquationBox>? = null
+        for ((k, page) in e.pages.withIndex()) for (item in page.items) {
+            if (item is EquationBox && item.paragraph == d.ref.paragraph && item.offset == d.ref.offset) found = k to item
+        }
+        val (page, box) = found ?: return null
+        val key = "$text|$page|${box.x}|${box.baseline}|${box.sizePt}|${box.display}"
+        stopsCache?.takeIf { it.first == key }?.let { return it.second }
+        val face = e.mathFace ?: return null
+        val row = runCatching { com.procesadortexto.shared.math.LinearMath.parseTracked(text, equationShortcuts) }.getOrNull() ?: return null
+        val laid = com.procesadortexto.shared.math.MathLayout(face, box.sizePt, 0xFF000000).layout(com.procesadortexto.shared.math.MathEquation(row, box.display))
+        val stops = EquationStops(page, laid.stops.map { it.copy(x = it.x + box.x, right = it.right + box.x, top = it.top + box.baseline, bottom = it.bottom + box.baseline) })
+        stopsCache = key to stops
+        return stops
+    }
+
+    /** Sitio del cursor para la posición [offset] del texto lineal (o el más cercano por delante). */
+    private fun stopFor(stops: List<com.procesadortexto.shared.math.MathStop>, offset: Int): com.procesadortexto.shared.math.MathStop? =
+        stops.firstOrNull { it.offset == offset && it.isPlaceholder } ?: stops.firstOrNull { it.offset == offset }
+            ?: stops.filter { it.offset <= offset }.maxByOrNull { it.offset } ?: stops.minByOrNull { it.offset }
+
+    /** Cursor de la ecuación (una raya) y lo seleccionado en ella, para dibujarlos en la página. */
+    fun equationCaret(): Pair<ImageFrame?, List<ImageFrame>>? {
+        equationEdit ?: return null
+        val all = equationStops()
+        if (all == null || all.stops.isEmpty()) {
+            val f = editingEquationFrame() ?: return null
+            return ImageFrame(f.page, f.x + 1f, f.y, 0f, f.height) to emptyList()
+        }
+        val sel = equationValue.selection
+        val ph = all.stops.firstOrNull { it.isPlaceholder && it.offset == sel.min && it.placeholderEnd == sel.max && it.placeholderEnd > it.offset }
+        if (ph != null) {
+            return ImageFrame(all.page, ph.x + 0.5f, ph.top, 0f, ph.bottom - ph.top) to listOf(ImageFrame(all.page, ph.x, ph.top, ph.right - ph.x, ph.bottom - ph.top))
+        }
+        val c = stopFor(all.stops, sel.end) ?: return null
+        val caret = ImageFrame(all.page, c.x, c.top, 0f, c.bottom - c.top)
+        if (sel.collapsed) return caret to emptyList()
+        val inside = all.stops.filter { it.offset in sel.min..sel.max }
+        if (inside.isEmpty()) return caret to emptyList()
+        val x0 = inside.minOf { it.x }
+        val x1 = inside.maxOf { it.right }
+        val y0 = inside.minOf { it.top }
+        val y1 = inside.maxOf { it.bottom }
+        return caret to listOf(ImageFrame(all.page, x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /** Pone el cursor de la ecuación en [offset] (con Mayús, amplía la selección). */
+    private fun setEquationCaret(offset: Int, extend: Boolean = false) {
+        val v = equationValue
+        val c = offset.coerceIn(0, v.text.length)
+        equationValue = v.copy(selection = if (extend) TextRange(v.selection.start, c) else TextRange(c))
+    }
+
+    /** Posición siguiente (o anterior) del cursor dentro de la ecuación construida; null si se sale de ella. */
+    private fun neighbourOffset(forward: Boolean): Int? {
+        val v = equationValue
+        val sel = v.selection
+        val stops = equationStops()?.stops ?: return if (forward) (sel.max + 1).takeIf { it <= v.text.length } else (sel.min - 1).takeIf { it >= 0 }
+        val offsets = stops.map { it.offset }.distinct().sorted()
+        return if (forward) {
+            val from = if (!sel.collapsed) sel.max - 1 else sel.end
+            offsets.firstOrNull { it > from && it >= sel.max }
+        } else {
+            val from = if (!sel.collapsed) sel.min else sel.end
+            offsets.lastOrNull { it < from }
+        }
+    }
+
+    /** Arriba o abajo dentro de la ecuación (de numerador a denominador, de base a índice…). */
+    private fun verticalOffset(up: Boolean): Int? {
+        val all = equationStops() ?: return null
+        val cur = stopFor(all.stops, equationValue.selection.end) ?: return null
+        val mid = (cur.top + cur.bottom) / 2
+        val candidates = all.stops.filter { val m = (it.top + it.bottom) / 2; if (up) m < mid - 1f else m > mid + 1f }
+        return candidates.minByOrNull { kotlin.math.abs(it.x - cur.x) + 3f * kotlin.math.abs((it.top + it.bottom) / 2 - mid) }?.offset
+    }
+
+    /** Clic dentro de la ecuación que se edita: el cursor va al sitio más cercano (como Word). */
+    private fun placeEquationCaret(page: Int, x: Float, y: Float, extend: Boolean = false): Boolean {
+        val all = equationStops() ?: return false
+        if (all.page != page || all.stops.isEmpty()) return false
+        val best = all.stops.minByOrNull { st ->
+            val dy = when {
+                y < st.top -> st.top - y
+                y > st.bottom -> y - st.bottom
+                else -> 0f
+            }
+            val dx = if (st.isPlaceholder && x >= st.x && x <= st.right) 0f else kotlin.math.abs(x - st.x)
+            dx + 2f * dy
+        } ?: return false
+        setEquationCaret(best.offset, extend)
+        return true
     }
 
     /** Doble clic sobre una ecuación: la selecciona y abre el editor. */
@@ -734,12 +873,6 @@ class AppState(
         if (equationEdit != null) insertInEquation(text) else openEquation(text)
     }
 
-    /** Cuadro con todos los atajos de simbolos.json (RF-022): no cierra el documento. */
-    var equationShortcutsOpen by mutableStateOf(false)
-
-    fun openEquationReference() {
-        equationShortcutsOpen = true
-    }
 
     // ---------------------------------------------------------- Buscar y reemplazar (RF-013)
 
@@ -1141,7 +1274,9 @@ class AppState(
         m["historialVersiones"] = CommandHandler(enabled = hasDoc) { openHistory() }
         // Documentos recientes (RF-040): menú con los últimos abiertos o guardados.
         m["recientes"] = CommandHandler(menu = {
-            recentDocuments().map { r -> MenuOption(r.name + (if (r.place.isNotEmpty()) "  ·  " + r.place else "")) { openRecent(r) } }
+            val list = recentDocuments()
+            list.map { r -> MenuOption(r.name + (if (r.place.isNotEmpty()) "  ·  " + r.place else ""), remove = { removeRecent(r) }) { openRecent(r) } } +
+                (if (list.isNotEmpty()) listOf(MenuOption("🗑  Borrar la lista de recientes…") { confirmClearRecents = true }) else emptyList())
                 .ifEmpty { listOf(MenuOption("(ninguno todavía)") {}) }
         })
         m["opciones"] = CommandHandler { optionsOpen = true }
@@ -1310,7 +1445,6 @@ class AppState(
         m["simbolo"] = CommandHandler(enabled = { canEdit() }) { symbolDialogOpen = true }
         m["ecuacion"] = CommandHandler(enabled = { canEdit() }) { openEquation() }
         m["panelSimbolos"] = CommandHandler(checked = { ui.equationPane }) { saveUi(ui.copy(equationPane = !ui.equationPane)) }
-        m["referenciaEcuaciones"] = CommandHandler { openEquationReference() }
         return m
     }
 
@@ -1865,6 +1999,7 @@ class AppState(
         val e = editor ?: return false
         if (equationEdit != null) return onEquationKey(event)
         if (onShortcut(event)) return true
+        if (enterEquationWithArrow(event)) return true
         val shift = event.isShiftPressed
         val ctrl = event.isCtrlPressed
         val map = caretMap
@@ -2035,16 +2170,27 @@ class AppState(
                 }
                 return true
             }
-            Key.DirectionLeft -> {
-                if (!shift && !sel.collapsed) moveTo(sel.min) else if (sel.end == 0 && !shift) leave(after = false) else moveTo(sel.end - 1)
+            // Las flechas recorren la ecuación ya construida (numerador, índices, huecos…), como Word;
+            // al pasar del principio o del final, el cursor sale al texto.
+            Key.DirectionLeft, Key.DirectionRight -> {
+                val forward = event.key == Key.DirectionRight
+                val placeholder = !sel.collapsed && text.substring(sel.min, sel.max) == com.procesadortexto.shared.math.LinearMath.PLACEHOLDER
+                if (shift) {
+                    moveTo(if (forward) sel.end + 1 else sel.end - 1)
+                } else if (!sel.collapsed && !placeholder) {
+                    moveTo(if (forward) sel.max else sel.min)
+                } else {
+                    val k = neighbourOffset(forward)
+                    if (k == null) leave(after = forward) else setEquationCaret(k)
+                }
                 return true
             }
-            Key.DirectionRight -> {
-                if (!shift && !sel.collapsed) moveTo(sel.max) else if (sel.end == text.length && !shift) leave(after = true) else moveTo(sel.end + 1)
+            Key.DirectionUp, Key.DirectionDown -> {
+                verticalOffset(event.key == Key.DirectionUp)?.let { setEquationCaret(it, shift) }
                 return true
             }
-            Key.MoveHome, Key.DirectionUp -> { moveTo(0); return true }
-            Key.MoveEnd, Key.DirectionDown -> { moveTo(text.length); return true }
+            Key.MoveHome -> { moveTo(equationStops()?.stops?.minOfOrNull { it.offset } ?: 0); return true }
+            Key.MoveEnd -> { moveTo(equationStops()?.stops?.maxOfOrNull { it.offset } ?: text.length); return true }
             Key.Backspace -> {
                 composer.reset()
                 if (!sel.collapsed) typeInEquation("")
@@ -2067,6 +2213,30 @@ class AppState(
         val typed = typedText(event) ?: return onShortcut(event)
         val out = composer.feed(typed, config.keyboard.current ?: run { typeInEquation(typed); return true })
         if (out.isNotEmpty()) typeInEquation(out)
+        return true
+    }
+
+    /**
+     * Al llegar con las flechas a una ecuación, el cursor entra en ella y sigue moviéndose dentro
+     * (RF-019, como Word): → justo antes de la ecuación, o ← justo detrás.
+     */
+    private fun enterEquationWithArrow(event: KeyEvent): Boolean {
+        val e = editor ?: return false
+        if (event.isShiftPressed || event.isCtrlPressed || event.isAltPressed || !canEdit()) return false
+        val forward = when (event.key) {
+            Key.DirectionRight -> true
+            Key.DirectionLeft -> false
+            else -> return false
+        }
+        val s = e.selection
+        if (!s.isCollapsed) return false
+        val at = s.start
+        val target = if (forward) at.offset else at.offset - 1
+        if (target < 0) return false
+        val sel = e.equationSelection(at.paragraph, target) ?: return false
+        composer.reset()
+        e.select(sel)
+        openEquation(caretAtStart = forward)
         return true
     }
 
@@ -2319,6 +2489,11 @@ class AppState(
      */
     private fun equationPointer(p: PagePointer): Boolean {
         val e = editor ?: return false
+        if (equationEdit != null && (p.kind == PagePointer.Kind.DRAG || p.kind == PagePointer.Kind.RELEASE)) {
+            // Arrastrar dentro de la ecuación selecciona parte de ella.
+            if (p.kind == PagePointer.Kind.DRAG) pageOf(p).let { (page, y) -> placeEquationCaret(page, p.x, y, extend = true) }
+            return true
+        }
         val press = p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP || p.kind == PagePointer.Kind.SECONDARY
         if (!press) return false
         val (page, y) = pageOf(p)
@@ -2326,6 +2501,7 @@ class AppState(
         val editing = equationEdit
         if (editing != null) {
             if (box != null && box.paragraph == editing.ref.paragraph && box.offset == editing.ref.offset) {
+                if (p.kind != PagePointer.Kind.SECONDARY) placeEquationCaret(page, p.x, y)
                 focusRequests++
                 return true
             }
@@ -2339,10 +2515,12 @@ class AppState(
         keepView = true
         when {
             p.kind == PagePointer.Kind.SECONDARY -> contextMenuAt = p.viewX to p.viewY
-            p.clicks >= 2 && canEdit() -> {
+            canEdit() -> {
+                // Un clic en la ecuación pone el cursor dentro de ella, donde se ha pulsado (como Word).
                 contextMenuAt = null
                 changed()
                 openEquation()
+                placeEquationCaret(page, p.x, y)
                 return true
             }
             else -> contextMenuAt = null

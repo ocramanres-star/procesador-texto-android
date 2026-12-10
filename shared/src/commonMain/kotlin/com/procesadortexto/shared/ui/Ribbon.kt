@@ -317,7 +317,24 @@ private fun RibbonButton(
                                     )
                                 }
                             },
-                            trailingIcon = if (option.checked) ({ Text("✓", style = textStyle) }) else null,
+                            trailingIcon = when {
+                                option.remove != null -> ({
+                                    TooltipBox(
+                                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                                        tooltip = { PlainTooltip { Text("Quitar de la lista") } },
+                                        state = rememberTooltipState(),
+                                    ) {
+                                        Text(
+                                            "✕",
+                                            style = textStyle,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.clickable { option.remove.invoke() }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                })
+                                option.checked -> ({ Text("✓", style = textStyle) })
+                                else -> null
+                            },
                             onClick = {
                                 menuOpen = false
                                 option.action()

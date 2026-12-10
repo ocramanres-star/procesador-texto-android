@@ -65,6 +65,20 @@ class ShortcutConfig(val bindings: Map<String, List<KeyChord>>, val problems: Li
     /** Texto del atajo para el tooltip de un botón ("Ctrl+N"). */
     fun label(command: String): String? = bindings[command]?.firstOrNull()?.toString()
 
+    /**
+     * Los comandos que el archivo no nombra (los de versiones nuevas) toman su atajo por omisión,
+     * si esa combinación no la usa ya otro comando: un atajos.json antiguo no deja sin atajo a lo nuevo.
+     */
+    fun withMissingDefaults(defaults: ShortcutConfig): ShortcutConfig {
+        val map = LinkedHashMap(bindings)
+        for ((cmd, chords) in defaults.bindings) {
+            if (cmd in map) continue
+            val free = chords.filter { it !in byChord }
+            if (free.isNotEmpty()) map[cmd] = free
+        }
+        return if (map.size == bindings.size) this else ShortcutConfig(map, problems)
+    }
+
     companion object {
         fun parse(json: Any?): ShortcutConfig {
             val root = json.asObject("El archivo")

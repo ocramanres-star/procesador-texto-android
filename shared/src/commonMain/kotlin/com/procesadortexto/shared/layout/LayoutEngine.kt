@@ -942,7 +942,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 }
                 TokenKind.EQUATION -> t.math?.let { box ->
                     for (item in box.items) texts += shiftItem(item, x, baseline)
-                    if (line.paragraph >= 0) texts += EquationBox(x, baseline - box.ascent, box.width, box.ascent + box.descent, line.paragraph, t.srcStart)
+                    if (line.paragraph >= 0) texts += EquationBox(x, baseline - box.ascent, box.width, box.ascent + box.descent, line.paragraph, t.srcStart, baseline, s.size, t.equation?.display == true)
                 }
                 else -> {}
             }

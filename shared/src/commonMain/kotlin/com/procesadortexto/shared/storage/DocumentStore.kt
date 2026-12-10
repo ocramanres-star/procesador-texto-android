@@ -43,6 +43,8 @@ class DocumentStore(private val store: AppDataStore) {
 
     fun removeRecent(location: String) = writeRecents(recents().filter { it.location != location })
 
+    fun clearRecents() = writeRecents(emptyList())
+
     private fun writeRecents(list: List<RecentDocument>) {
         store.write(RECENTS, Json.write(list.map { linkedMapOf("nombre" to it.name, "ubicacion" to it.location, "lugar" to it.place, "fecha" to it.time.toDouble()) }).encodeToByteArray())
     }

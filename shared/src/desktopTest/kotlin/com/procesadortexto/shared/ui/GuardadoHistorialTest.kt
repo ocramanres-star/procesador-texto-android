@@ -111,6 +111,25 @@ class GuardadoHistorialTest {
     }
 
     @Test
+    fun quitarUnRecienteYBorrarLaLista() {
+        val disco = Disco()
+        disco.archivos["mem:/a.docx"] = BlankDocument.create()
+        disco.archivos["mem:/b.docx"] = BlankDocument.create()
+        val state = estado(disco, MemoryDataStore())
+        state.abrir(disco, "mem:/a.docx")
+        state.abrir(disco, "mem:/b.docx")
+        // La x quita uno sin preguntar; los archivos siguen ahí.
+        state.removeRecent(state.recentDocuments().first())
+        assertEquals(listOf("a.docx"), state.recentDocuments().map { it.name })
+        state.confirmClearRecents = true
+        state.clearRecents()
+        assertTrue(state.recentDocuments().isEmpty())
+        assertTrue("mem:/a.docx" in disco.archivos && "mem:/b.docx" in disco.archivos)
+        // Historial: 10 copias por omisión (Opciones > Archivos).
+        assertEquals(10, com.procesadortexto.shared.config.UiConfig().historyVersions)
+    }
+
+    @Test
     fun recientesConUbicacionYFecha() {
         val disco = Disco()
         disco.archivos["mem:/a.docx"] = BlankDocument.create()
