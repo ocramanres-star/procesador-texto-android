@@ -9,6 +9,7 @@ import com.procesadortexto.shared.AppInfo
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
+import com.procesadortexto.shared.SiblingFile
 import com.procesadortexto.shared.config.ConfigStorage
 import java.awt.FileDialog
 import java.awt.Frame
@@ -58,6 +59,32 @@ private object DesktopFileAccess : FileAccess {
 
     override fun acceptsDrop(event: DragAndDropEvent): Boolean =
         event.awtTransferable.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor)
+
+    override fun pickPdfTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
+        val dialog = FileDialog(null as Frame?, "Imprimir a PDF", FileDialog.SAVE)
+        dialog.file = suggestedName
+        dialog.isVisible = true
+        val file = dialog.file?.let { n -> File(dialog.directory, if (n.lowercase().endsWith(".pdf")) n else "$n.pdf") }
+        onPicked(file?.let { f -> SaveTarget(f.name, f.absolutePath, f.parent ?: "") { bytes -> writeSafely(f, bytes) } })
+    }
+
+    override fun siblingFile(location: String, name: String, onResult: (SiblingFile?) -> Unit) {
+        val dir = File(location).parentFile?.takeIf { it.isDirectory && it.canWrite() }
+        onResult(dir?.let { d ->
+            val f = File(d, name)
+            SiblingFile(f.exists(), SaveTarget(f.name, f.absolutePath, d.absolutePath) { bytes -> writeSafely(f, bytes) })
+        })
+    }
+
+    /** Imprimir: el PDF se manda a la impresora con la aplicación de PDF del sistema. */
+    override fun print(name: String, pdf: ByteArray): Boolean {
+        val desktop = runCatching { java.awt.Desktop.getDesktop() }.getOrNull() ?: return false
+        val tmp = File.createTempFile(name.filter { it.isLetterOrDigit() || it == ' ' }.ifBlank { "documento" } + "-", ".pdf").apply { writeBytes(pdf); deleteOnExit() }
+        return runCatching {
+            if (desktop.isSupported(java.awt.Desktop.Action.PRINT)) desktop.print(tmp) else desktop.open(tmp)
+            true
+        }.getOrDefault(false)
+    }
 
     override fun droppedImages(event: DragAndDropEvent): List<PickedFile> {
         val t = event.awtTransferable

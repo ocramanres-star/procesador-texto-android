@@ -110,6 +110,9 @@ object CommandCatalog {
         CommandInfo("encabezado", "Encabezado", null, "RF-033"),
         CommandInfo("piePagina", "Pie de página", null, "RF-033"),
         CommandInfo("numeroPagina", "Número de página", "#", "RF-033"),
+        CommandInfo("primeraPaginaDiferente", "Primera página diferente", null, "RF-033"),
+        CommandInfo("paresImparesDiferentes", "Páginas pares e impares diferentes", null, "RF-033"),
+        CommandInfo("cerrarEncabezado", "Cerrar encabezado y pie de página", "✕", "RF-033"),
         CommandInfo("simbolo", "Símbolo", "Ω", "RF-042"),
         // Disposición
         CommandInfo("unaColumna", "Una columna", null, "RF-030"),

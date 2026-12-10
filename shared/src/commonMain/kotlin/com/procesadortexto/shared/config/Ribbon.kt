@@ -115,7 +115,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         private val REMOVED_GROUPS = listOf(RemovedGroup(4, "Inicio", "Insertar"))
 
         /** Contextos de las pestañas que solo aparecen a veces. */
-        val CONTEXTS = listOf("tabla", "imagen")
+        val CONTEXTS = listOf("tabla", "imagen", "encabezado")
     }
 }
 

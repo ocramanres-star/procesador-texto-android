@@ -6,6 +6,11 @@ import com.procesadortexto.shared.model.Block
 import com.procesadortexto.shared.model.Border
 import com.procesadortexto.shared.model.DocumentModel
 import com.procesadortexto.shared.model.FloatingImage
+import com.procesadortexto.shared.model.HeaderFooter
+import com.procesadortexto.shared.model.Numbering
+import com.procesadortexto.shared.model.PageField
+import com.procesadortexto.shared.model.TableRow
+import com.procesadortexto.shared.model.TextRun
 import com.procesadortexto.shared.model.ImageWrap
 import com.procesadortexto.shared.model.Paragraph
 import com.procesadortexto.shared.model.SectionSetup
@@ -32,6 +37,103 @@ import com.procesadortexto.shared.model.VerticalMerge
 class LayoutEngine(private val fonts: FontCatalog) {
 
     fun layout(model: DocumentModel): List<PageLayout> = Run(model).execute()
+
+    // ------------------------------------------------------------ Encabezados y pies (RF-033)
+
+    /** Datos de una página para elegir y rellenar su encabezado y pie. */
+    private class PageInfo(val setup: SectionSetup, val number: Int, val firstOfSection: Boolean, val section: Int) {
+        fun kind(evenAndOdd: Boolean): String = when {
+            firstOfSection && setup.titlePage -> "first"
+            evenAndOdd && number % 2 == 0 -> "even"
+            else -> "default"
+        }
+    }
+
+    private class StoryLayout(val items: List<PageItem>, val top: Float, val bottom: Float)
+
+    private val storyLayouts = HashMap<String, StoryLayout>()
+    private val storyFields = HashMap<String, Boolean>()
+
+    private fun storyFor(model: DocumentModel, info: PageInfo, header: Boolean): HeaderFooter? {
+        val set = if (header) info.setup.headers else info.setup.footers
+        return when (info.kind(model.evenAndOddHeaders)) {
+            "first" -> set.first
+            "even" -> set.even
+            else -> set.default
+        }
+    }
+
+    private fun hasPageFields(hf: HeaderFooter): Boolean = storyFields.getOrPut(hf.partName) {
+        fun any(blocks: List<Block>): Boolean = blocks.any { b ->
+            when (b) {
+                is Paragraph -> b.inlines.any { it is TextRun && it.pageField != null }
+                is Table -> b.rows.any { r -> r.cells.any { any(it.blocks) } }
+            }
+        }
+        any(hf.blocks)
+    }
+
+    /** Copia de los bloques con el texto de los campos de página ya puesto. */
+    private fun withFields(blocks: List<Block>, text: (PageField) -> String): List<Block> = blocks.map { b ->
+        when (b) {
+            is Paragraph -> Paragraph(
+                b.props,
+                b.inlines.map { if (it is TextRun && it.pageField != null) TextRun(text(it.pageField), it.props, it.pageField) else it },
+                b.markProps, b.listLabel, null, b.source,
+            )
+            is Table -> Table(
+                b.rows.map { r -> TableRow(r.cells.map { c -> TableCell(withFields(c.blocks, text), c.gridSpan, c.verticalMerge, c.borders, c.fill, c.verticalAlign) }, r.height, r.heightExact, r.header) },
+                b.gridColumns, b.props,
+            )
+        }
+    }
+
+    /**
+     * Maqueta un encabezado (desde w:pgMar w:header hacia abajo) o un pie (que acaba en
+     * w:pgMar w:footer desde abajo), como Word. [numbers] = página, total y páginas de la sección.
+     */
+    private fun layoutStory(model: DocumentModel, hf: HeaderFooter, setup: SectionSetup, header: Boolean, numbers: Triple<String, String, String>): StoryLayout {
+        val fields = hasPageFields(hf)
+        val key = buildString {
+            append(hf.partName).append('|').append(header).append('|').append(setup.pageWidth).append('x').append(setup.pageHeight)
+            append('|').append(setup.marginLeft).append(',').append(setup.marginRight).append(',').append(setup.gutter)
+            append('|').append(setup.headerDistance).append(',').append(setup.footerDistance)
+            append('|').append(setup.marginTop).append(',').append(setup.marginBottom)
+            if (fields) append('|').append(numbers)
+        }
+        return storyLayouts.getOrPut(key) {
+            val blocks = if (fields) withFields(hf.blocks) {
+                when (it) {
+                    PageField.PAGE -> numbers.first
+                    PageField.NUMPAGES -> numbers.second
+                    PageField.SECTIONPAGES -> numbers.third
+                }
+            } else hf.blocks
+            val frame = setup.copy(
+                headers = com.procesadortexto.shared.model.HeaderFooterSet(),
+                footers = com.procesadortexto.shared.model.HeaderFooterSet(),
+                columns = 1, start = SectionStart.NEXT_PAGE, titlePage = false,
+            )
+            val sub = DocumentModel(blocks, frame, emptyList(), model.defaultTabStop, model.fontGenerics, model.compatibilityMode)
+            fun run(top: Float): Pair<List<PageItem>, Float> {
+                val r = Run(sub, top, setup.pageHeight)
+                val pages = r.execute()
+                return (pages.firstOrNull()?.items ?: emptyList()) to r.endY
+            }
+            if (header) {
+                val top = setup.headerDistance
+                val (items, end) = run(top)
+                StoryLayout(items, top, end)
+            } else {
+                val (_, end0) = run(0f)
+                val top = (setup.pageHeight - setup.footerDistance - end0).coerceAtLeast(0f)
+                val (items, end) = run(top)
+                StoryLayout(items, top, end)
+            }
+        }
+    }
+
+    private fun pageNumberText(info: PageInfo): String = Numbering.format(info.number, info.setup.pageNumberFormat)
 
     /**
      * Anchos de un párrafo en puntos, para "Ajustar al contenido" (RF-011): el de la palabra más
@@ -141,7 +243,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
         val height: Float get() = rows.sumOf { it.height.toDouble() }.toFloat()
     }
 
-    private inner class Run(private val model: DocumentModel) {
+    /**
+     * Una maquetación. [storyTop] y [storyBottom] solo en encabezados y pies: dónde empieza y
+     * hasta dónde puede llegar su texto (sin encabezados propios).
+     */
+    private inner class Run(private val model: DocumentModel, private val storyTop: Float? = null, private val storyBottom: Float? = null) {
         private val breaker = LineBreaker(fonts, model.defaultTabStop, model.fontGenerics)
 
         // Estado de la paginación.
@@ -167,9 +273,66 @@ class LayoutEngine(private val fonts: FontCatalog) {
         private var floats = ArrayList<FloatBox>()
         private var front = ArrayList<PageItem>()
 
+        // Encabezados y pies (RF-033): número de la página actual, zona del cuerpo que dejan libre y datos de cada página.
+        private var pageNumber = 0
+        private var sectionIndex = 0
+        private var bodyTop = 0f
+        private var bodyBottom = 0f
+        private var info: PageInfo? = null
+        private val infos = ArrayList<PageInfo>()
+
+        /** Dónde ha acabado el texto (para medir un encabezado o pie). */
+        val endY: Float get() = y
+
         private val left get() = setup.marginLeft + setup.gutter + colIndex * (setup.columnWidth + setup.columnSpace)
-        private val bottom get() = limit ?: (setup.pageHeight - setup.marginBottom)
-        private val pageContentHeight get() = setup.pageHeight - setup.marginTop - setup.marginBottom
+        private val bottom get() = limit ?: bodyBottom
+        private val pageContentHeight get() = bodyBottom - bodyTop
+
+        /**
+         * Empieza una página: su número, y la zona del cuerpo, que el encabezado y el pie empujan
+         * si no caben en los márgenes (como Word).
+         */
+        private fun preparePage(firstOfSection: Boolean) {
+            val start = setup.pageNumberStart
+            pageNumber = if (firstOfSection && start != null) start else pageNumber + 1
+            val pi = PageInfo(setup, pageNumber, firstOfSection, sectionIndex)
+            info = pi
+            if (storyTop != null) {
+                bodyTop = storyTop
+                bodyBottom = storyBottom ?: (setup.pageHeight - setup.marginBottom)
+                return
+            }
+            bodyTop = setup.marginTop
+            bodyBottom = setup.pageHeight - setup.marginBottom
+            // Para medir, NUMPAGES aún no se sabe: se usa un número de la misma anchura aproximada.
+            val guess = Triple(pageNumberText(pi), (pages.size + 1).toString(), "1")
+            storyFor(model, pi, true)?.let { hf ->
+                bodyTop = maxOf(bodyTop, layoutStory(model, hf, setup, true, guess).bottom)
+            }
+            storyFor(model, pi, false)?.let { hf ->
+                bodyBottom = minOf(bodyBottom, layoutStory(model, hf, setup, false, guess).top)
+            }
+        }
+
+        /** Pone en cada página su encabezado y su pie, ya con el número total de páginas. */
+        private fun addStories() {
+            if (storyTop != null) return
+            val total = pages.size.toString()
+            val perSection = infos.groupingBy { it.section }.eachCount()
+            for (i in pages.indices) {
+                val pi = infos.getOrNull(i) ?: continue
+                val numbers = Triple(pageNumberText(pi), total, (perSection[pi.section] ?: 1).toString())
+                val areas = ArrayList<StoryArea>()
+                for (header in listOf(true, false)) {
+                    val hf = storyFor(model, pi, header) ?: continue
+                    val l = layoutStory(model, hf, pi.setup, header, numbers)
+                    areas += StoryArea(hf.partName, header, l.top, l.bottom, l.items)
+                }
+                if (areas.isEmpty()) continue
+                val p = pages[i]
+                pages[i] = PageLayout(p.width, p.height, p.items, p.contentLeft, p.contentRight, areas, p.section, p.storyKind, p.bodyTop, p.bodyBottom)
+            }
+        }
 
         fun execute(): List<PageLayout> {
             val groups = sections()
@@ -177,10 +340,12 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 val (section, blocks) = group
                 if (index == 0) {
                     setup = section
-                    y = section.marginTop
+                    preparePage(firstOfSection = true)
+                    y = bodyTop
                     colTop = y
                     colMaxY = y
                 } else {
+                    sectionIndex = index
                     startSection(section)
                 }
                 val measured = blocks.map { measure(it, section.columnWidth) }
@@ -191,6 +356,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 ) placeBalanced(measured) else placeAll(measured)
             }
             closePage()
+            addStories()
             return pages
         }
 
@@ -217,7 +383,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     else -> 0.0
                 }
             }.toFloat()
-            val pageBottom = setup.pageHeight - setup.marginBottom
+            val pageBottom = bodyBottom
             val start = State()
             // Intenta repartir con columnas de alto [h]; deja el estado como estaba si no cabe.
             fun attempt(h: Float, keep: Boolean): Boolean {
@@ -258,8 +424,18 @@ class LayoutEngine(private val fonts: FontCatalog) {
             private val colMaxY = this@Run.colMaxY
             private val floats = ArrayList(this@Run.floats)
             private val front = ArrayList(this@Run.front)
+            private val pageNumber = this@Run.pageNumber
+            private val bodyTop = this@Run.bodyTop
+            private val bodyBottom = this@Run.bodyBottom
+            private val info = this@Run.info
+            private val infos = this@Run.infos.size
 
             fun restore() {
+                this@Run.pageNumber = pageNumber
+                this@Run.bodyTop = bodyTop
+                this@Run.bodyBottom = bodyBottom
+                this@Run.info = info
+                while (this@Run.infos.size > infos) this@Run.infos.removeAt(this@Run.infos.size - 1)
                 this@Run.floats = ArrayList(floats)
                 this@Run.front = ArrayList(front)
                 while (this@Run.pages.size > pages) this@Run.pages.removeAt(this@Run.pages.size - 1)
@@ -308,26 +484,31 @@ class LayoutEngine(private val fonts: FontCatalog) {
             }
             closePage()
             setup = section
-            startPage(forced = true)
-            val number = pages.size + 1
+            startPage(forced = true, firstOfSection = true)
+            val number = pageNumber
             val wrongParity = (section.start == SectionStart.EVEN_PAGE && number % 2 == 1) ||
                 (section.start == SectionStart.ODD_PAGE && number % 2 == 0)
             if (wrongParity) {
                 closePage()
-                startPage(forced = true)
+                startPage(forced = true, firstOfSection = true)
             }
         }
 
         private fun closePage() {
             items.addAll(front)
-            pages += PageLayout(setup.pageWidth, setup.pageHeight, items, setup.marginLeft + setup.gutter, setup.pageWidth - setup.marginRight)
+            info?.let { infos += it }
+            pages += PageLayout(
+                setup.pageWidth, setup.pageHeight, items, setup.marginLeft + setup.gutter, setup.pageWidth - setup.marginRight,
+                emptyList(), info?.section ?: 0, info?.kind(model.evenAndOddHeaders) ?: "default", bodyTop, bodyBottom,
+            )
             items = ArrayList()
             floats = ArrayList()
             front = ArrayList()
         }
 
-        private fun startPage(forced: Boolean) {
-            y = setup.marginTop
+        private fun startPage(forced: Boolean, firstOfSection: Boolean = false) {
+            preparePage(firstOfSection)
+            y = bodyTop
             colIndex = 0
             colTop = y
             colMaxY = y

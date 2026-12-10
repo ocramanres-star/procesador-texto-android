@@ -194,7 +194,7 @@ fun App(
                     title = title,
                     onCommand = state::run,
                     contexts = state.version.let {
-                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null })
+                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null }, "encabezado".takeIf { state.editor?.story != null })
                     },
                 )
                 }
@@ -222,6 +222,24 @@ fun App(
                     text = { Text("Se quitan todos los documentos de la lista. Los archivos no se borran.") },
                     confirmButton = { TextButton(onClick = { state.clearRecents() }) { Text("Borrar") } },
                     dismissButton = { TextButton(onClick = { state.confirmClearRecents = false }) { Text("Cancelar") } },
+                )
+            }
+            state.confirmReplacePdf?.let { s ->
+                AlertDialog(
+                    onDismissRequest = { state.confirmReplacePdf = null },
+                    title = { Text("Exportar a PDF") },
+                    text = { Text("Ya existe ${s.target.name} en la carpeta del documento. ¿Quieres reemplazarlo?") },
+                    confirmButton = { TextButton(onClick = state::replacePdf) { Text("Reemplazar") } },
+                    dismissButton = { TextButton(onClick = { state.confirmReplacePdf = null }) { Text("Cancelar") } },
+                )
+            }
+            if (state.pdfNeedsFolder) {
+                AlertDialog(
+                    onDismissRequest = { state.pdfNeedsFolder = false },
+                    title = { Text("Exportar a PDF") },
+                    text = { Text(if (state.doc?.location == null) "El documento aún no está guardado en ninguna carpeta. Elige dónde guardar el PDF." else "No se puede crear el PDF junto al documento en esta ubicación. Elige otra carpeta.") },
+                    confirmButton = { TextButton(onClick = state::printToPdf) { Text("Elegir carpeta") } },
+                    dismissButton = { TextButton(onClick = { state.pdfNeedsFolder = false }) { Text("Cancelar") } },
                 )
             }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
@@ -552,11 +570,13 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 overlay = Overlay(
                     // Mientras se escribe una ecuación, el cursor es el de dentro de la ecuación.
                     state.caretMap, if (state.equationEdit != null) null else e.selection, caretOn && focused && state.equationEdit == null,
-                    marks = if (state.showMarks) { page -> FormattingMarks.forPage(e, page) } else null,
+                    marks = if (state.showMarks && e.story == null) { page -> FormattingMarks.forPage(e, page) } else null,
                     cellSelection = e.selectedCellParagraphs(),
                     tableHandle = state.handleTable(),
                     highlights = state.findMatches(),
-                    imageFrame = state.selectedImageItem()?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
+                    story = e.story,
+                    storyPage = e.storyPage,
+                    imageFrame = state.selectedImageItem()?.takeIf { e.story == null }?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
                     imagePreview = state.imageResizePreview,
                     dropCaret = state.imageDropCaret,
                     equationFrame = state.editingEquationFrame(),

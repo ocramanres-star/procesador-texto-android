@@ -16,6 +16,8 @@ import com.procesadortexto.shared.App
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
+import com.procesadortexto.shared.SiblingFile
+import android.provider.DocumentsContract
 import com.procesadortexto.shared.config.ConfigStorage
 import java.io.File
 
@@ -55,6 +57,27 @@ class MainActivity : ComponentActivity(), FileAccess {
         }
         onFolderPicked?.invoke(storage)
         onFolderPicked = null
+    }
+
+    // Imprimir a PDF: carpeta y nombre que elige el usuario (RF-049).
+    private var onPdfPicked: ((SaveTarget?) -> Unit)? = null
+    private val pdfLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument(PDF_MIME)) { uri ->
+        onPdfPicked?.invoke(uri?.let(::saveTarget))
+        onPdfPicked = null
+    }
+
+    // Exportar a PDF: permiso para escribir en la carpeta del documento, que se recuerda (RF-049).
+    private class SiblingRequest(val authority: String, val parentId: String, val name: String, val onResult: (SiblingFile?) -> Unit)
+    private var siblingRequest: SiblingRequest? = null
+    private val treeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val req = siblingRequest ?: return@registerForActivityResult
+        siblingRequest = null
+        if (uri == null) return@registerForActivityResult
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+        val treeId = DocumentsContract.getTreeDocumentId(uri)
+        // Si el usuario eligió otra carpeta, el PDF va a esa.
+        val parent = if (uri.authority == req.authority && covers(treeId, req.parentId)) req.parentId else treeId
+        req.onResult(runCatching { siblingIn(uri, parent, req.name) }.getOrNull())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,6 +192,88 @@ class MainActivity : ComponentActivity(), FileAccess {
         }
     }
 
+    override fun pickPdfTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
+        onPdfPicked = onPicked
+        pdfLauncher.launch(suggestedName)
+    }
+
+    override fun siblingFile(location: String, name: String, onResult: (SiblingFile?) -> Unit) {
+        val uri = Uri.parse(location)
+        if (uri.scheme == "file") {
+            val dir = uri.path?.let { File(it).parentFile }?.takeIf { it.canWrite() } ?: return onResult(null)
+            val f = File(dir, name)
+            return onResult(SiblingFile(f.exists(), SaveTarget(f.name, f.absolutePath, dir.absolutePath) { f.writeBytes(it) }))
+        }
+        val authority = uri.authority ?: return onResult(null)
+        if (!runCatching { DocumentsContract.isDocumentUri(this, uri) }.getOrDefault(false)) return onResult(null)
+        val docId = DocumentsContract.getDocumentId(uri)
+        // Solo el almacenamiento del dispositivo dice cuál es la carpeta de un archivo; Drive, OneDrive… no.
+        if (authority != EXTERNAL_STORAGE) return onResult(null)
+        val parentId = if ('/' in docId) docId.substringBeforeLast('/') else docId.substringBefore(':') + ":"
+        val tree = contentResolver.persistedUriPermissions.firstOrNull { p ->
+            p.isWritePermission && runCatching { DocumentsContract.isTreeUri(p.uri) }.getOrDefault(false) &&
+                p.uri.authority == authority && covers(DocumentsContract.getTreeDocumentId(p.uri), parentId)
+        }?.uri
+        if (tree != null) return onResult(runCatching { siblingIn(tree, parentId, name) }.getOrNull())
+        siblingRequest = SiblingRequest(authority, parentId, name, onResult)
+        treeLauncher.launch(DocumentsContract.buildDocumentUri(authority, parentId))
+    }
+
+    /** La carpeta con permiso [treeId] contiene la carpeta [docId] (o es ella). */
+    private fun covers(treeId: String, docId: String): Boolean =
+        docId == treeId || docId.startsWith(if (treeId.endsWith(":") || treeId.endsWith("/")) treeId else "$treeId/")
+
+    /** El archivo [name] dentro de la carpeta [parentId] del árbol [tree]: existente o por crear. */
+    private fun siblingIn(tree: Uri, parentId: String, name: String): SiblingFile {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        val existing = contentResolver.query(
+            children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null,
+        )?.use { c ->
+            var found: String? = null
+            while (c.moveToNext()) if (c.getString(1) == name) { found = c.getString(0); break }
+            found
+        }
+        val place = placeOf(tree)
+        val target = SaveTarget(name, null, place) { bytes ->
+            val dest = existing?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it) }
+                ?: DocumentsContract.createDocument(contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, parentId), PDF_MIME, name)
+                ?: error("No se puede crear el PDF en esa carpeta")
+            contentResolver.openOutputStream(dest, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el PDF")
+        }
+        return SiblingFile(existing != null, target)
+    }
+
+    /** Imprimir (RF-026): el PDF de la app, al servicio de impresión de Android. */
+    override fun print(name: String, pdf: ByteArray): Boolean {
+        val pm = getSystemService(android.print.PrintManager::class.java) ?: return false
+        pm.print(name, object : android.print.PrintDocumentAdapter() {
+            override fun onLayout(
+                oldAttributes: android.print.PrintAttributes?,
+                newAttributes: android.print.PrintAttributes?,
+                cancellationSignal: android.os.CancellationSignal?,
+                callback: LayoutResultCallback,
+                extras: Bundle?,
+            ) {
+                callback.onLayoutFinished(
+                    android.print.PrintDocumentInfo.Builder("$name.pdf").setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(),
+                    true,
+                )
+            }
+
+            override fun onWrite(
+                pages: Array<out android.print.PageRange>?,
+                destination: android.os.ParcelFileDescriptor,
+                cancellationSignal: android.os.CancellationSignal?,
+                callback: WriteResultCallback,
+            ) {
+                runCatching { java.io.FileOutputStream(destination.fileDescriptor).use { it.write(pdf) } }
+                    .onSuccess { callback.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES)) }
+                    .onFailure { callback.onWriteFailed(it.message) }
+            }
+        }, null)
+        return true
+    }
+
     private fun keepPermission(uri: Uri) {
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
             .recoverCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -205,6 +310,8 @@ class MainActivity : ComponentActivity(), FileAccess {
     private companion object {
         const val DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         const val DOCM_MIME = "application/vnd.ms-word.document.macroEnabled.12"
+        const val PDF_MIME = "application/pdf"
+        const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
         const val PREFS = "procesador"
         const val CRASH_FILE = "ultimo-error.txt"
         const val PREF_CONFIG_TREE = "carpetaConfiguracion"

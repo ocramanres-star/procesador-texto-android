@@ -15,6 +15,7 @@ import com.procesadortexto.shared.model.Alignment
 import com.procesadortexto.shared.model.Block
 import com.procesadortexto.shared.model.DocumentModel
 import com.procesadortexto.shared.model.DocxModelReader
+import com.procesadortexto.shared.model.HeaderFooter
 import com.procesadortexto.shared.model.Paragraph
 import com.procesadortexto.shared.model.ParagraphSource
 import com.procesadortexto.shared.model.PieceKind
@@ -35,13 +36,28 @@ import kotlin.math.abs
  * tocados, no del documento entero.
  */
 class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
-    private val root: XmlElement? = document.mainDocument?.root
+    private val mainRoot: XmlElement? = document.mainDocument?.root
+
+    /** Encabezado o pie que se está editando (nombre de su parte), o null en el cuerpo (RF-033). */
+    var story: String? = null
+        private set
+
+    /** Página en la que se edita el encabezado o pie (allí se ven el cursor y la selección). */
+    var storyPage: Int = 0
+        private set
+
+    /** Raíz del XML que se edita: w:document, o w:hdr / w:ftr al editar un encabezado o pie. */
+    private val root: XmlElement? get() = if (story == null) mainRoot else storyRootOf(story!!)
+
+    private fun storyRootOf(part: String): XmlElement? = document.pkg.part(part)?.xml?.root
+
+    private val editedStories = LinkedHashSet<String>()
 
     /** Fuente de las ecuaciones (STIX Two Math), para colocar el cursor dentro de una al editarla. */
     val mathFace get() = fonts.mathFace
 
     /** El documento no se puede editar (su XML no se ha podido interpretar sin pérdidas). */
-    val readOnly: Boolean get() = root == null
+    val readOnly: Boolean get() = mainRoot == null
 
     var model: DocumentModel = DocxModelReader.read(document)
         private set
@@ -49,7 +65,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         private set
 
     /** Párrafos en orden de lectura (incluidos los de las tablas), por [ParagraphSource.index]. */
-    var paragraphs: List<Paragraph> = flatten(model)
+    var paragraphs: List<Paragraph> = flatten(model.blocks)
         private set
 
     var selection: Selection = Selection(firstPosition())
@@ -83,7 +99,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * si se ha editado, y styles.xml, numbering.xml y sus registros si se añadieron estilos o listas.
      */
     val touchedParts: Set<String>
-        get() = (if (everEdited) setOf(document.mainPart.name.removePrefix("/")) else emptySet()) + extraParts
+        get() = (if (everEdited) setOf(document.mainPart.name.removePrefix("/")) else emptySet()) + extraParts +
+            editedStories.map { it.removePrefix("/") }
 
     private fun definitions(): StyleDefinitions = StyleDefinitions(document, stylesConfig)
 
@@ -107,7 +124,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     // ------------------------------------------------------------ Lectura
 
-    private fun flatten(m: DocumentModel): List<Paragraph> {
+    private fun flatten(blocks: List<Block>): List<Paragraph> {
         val out = ArrayList<Paragraph>()
         fun visit(blocks: List<Block>) {
             for (b in blocks) when (b) {
@@ -115,7 +132,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 is Table -> b.rows.forEach { r -> r.cells.forEach { c -> visit(c.blocks) } }
             }
         }
-        visit(m.blocks)
+        visit(blocks)
         out.sortBy { it.source!!.index }
         return out
     }
@@ -123,7 +140,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun refresh() {
         model = DocxModelReader.read(document)
         pages = LayoutEngine(fonts).layout(model)
-        paragraphs = flatten(model)
+        val st = story
+        if (st != null && headerFooter(st) == null) story = null
+        paragraphs = flatten(story?.let { headerFooter(it)?.blocks } ?: model.blocks)
         revision++
     }
 
@@ -212,6 +231,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * referencia) porque deshacer otros cambios puede sustituir los elementos por copias.
      */
     private class UndoRecord(
+        /** Parte del cambio: null = documento, o el encabezado o pie (RF-033). */
+        val part: String?,
         val containerPath: List<Int>,
         val index: Int,
         val before: List<XmlNode>,
@@ -235,8 +256,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return path.asReversed()
     }
 
-    private fun nodeAt(path: List<Int>): XmlElement {
-        var e = root!!
+    private fun nodeAt(part: String?, path: List<Int>): XmlElement {
+        var e = (if (part == null) mainRoot else storyRootOf(part))!!
         for (i in path) e = e.children[i] as XmlElement
         return e
     }
@@ -275,8 +296,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun editIn(container: XmlElement, i0: Int, i1: Int, typing: Boolean = false, block: () -> Selection?): Boolean {
         if (readOnly) return false
         val path = pathOf(container)
+        val part = partOf(container)
         val last = undoStack.lastOrNull()
-        val coalesce = typing && lastTyping && last != null && last.typing && last.containerPath == path &&
+        val coalesce = typing && lastTyping && last != null && last.typing && last.part == part && last.containerPath == path &&
             last.index == i0 && last.afterCount == i1 - i0 + 1 && last.selectionAfter == selection
         val before = if (coalesce) emptyList() else container.children.subList(i0, i1 + 1).map { it.deepCopy() }
         val countBefore = container.children.size
@@ -287,12 +309,13 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             last!!.afterCount = afterCount
             last.selectionAfter = result
         } else {
-            undoStack.addLast(UndoRecord(path, i0, before, afterCount, selBefore, result, typing))
+            undoStack.addLast(UndoRecord(part, path, i0, before, afterCount, selBefore, result, typing))
             while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
         }
         redoStack.clear()
         modified = true
         everEdited = true
+        part?.let { editedStories += it }
         refresh()
         selection = clamp(result.anchor).let { a -> Selection(a, clamp(result.focus)) }
         lastTyping = typing
@@ -301,7 +324,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     fun undo(): Boolean {
         val rec = undoStack.removeLastOrNull() ?: return false
-        val c = nodeAt(rec.containerPath)
+        historyStory(rec.part)
+        val c = nodeAt(rec.part, rec.containerPath)
         val current = c.children.subList(rec.index, rec.index + rec.afterCount).toList()
         rec.after = current.map { it.deepCopy() }
         replace(c, rec.index, current, rec.before)
@@ -312,12 +336,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     fun redo(): Boolean {
         val rec = redoStack.removeLastOrNull() ?: return false
-        val c = nodeAt(rec.containerPath)
+        historyStory(rec.part)
+        val c = nodeAt(rec.part, rec.containerPath)
         val current = c.children.subList(rec.index, rec.index + rec.before.size).toList()
         replace(c, rec.index, current, rec.after)
         undoStack.addLast(rec)
         afterHistory(rec.selectionAfter)
         return true
+    }
+
+    /** Deshacer o rehacer un cambio de otra parte (cuerpo, encabezado o pie) vuelve a ella, como Word. */
+    private fun historyStory(part: String?) {
+        if (part == story) return
+        if (part != null && storyRootOf(part)?.localName !in setOf("hdr", "ftr")) return
+        story = part
+        if (part != null) storyPage = pages.indexOfFirst { pg -> pg.stories.any { it.partName == part } }.coerceAtLeast(0)
     }
 
     private fun replace(c: XmlElement, index: Int, current: List<XmlNode>, with: List<XmlNode>) {
@@ -2870,7 +2903,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     /** Vínculo del documento: texto, dirección (web, correo) o marcador ("#nombre"), y su tramo. */
     data class HyperlinkInfo(val text: String, val address: String, val range: Selection)
 
-    private val mainPartName: String get() = document.mainPart.name
+    /** Parte que se está editando: el documento o el encabezado o pie abierto (RF-033). */
+    private val storyPartName: String get() = story ?: document.mainPart.name
 
     /** w:hyperlink que contiene [node] dentro del párrafo [p], o null. */
     private fun enclosingHyperlink(node: XmlElement, p: XmlElement): XmlElement? {
@@ -2895,7 +2929,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun addressOf(h: XmlElement): String {
         val id = h.attributes.firstOrNull { it.localName == "id" && it.prefix.isNotEmpty() && it.prefix != h.prefix }?.value
         val anchor = attr(h, "anchor")
-        val target = id?.let { rid -> document.pkg.relationships(mainPartName).firstOrNull { it.id == rid }?.target } ?: ""
+        val target = id?.let { rid -> document.pkg.relationships(storyPartName).firstOrNull { it.id == rid }?.target } ?: ""
         return when {
             anchor != null && target.isEmpty() -> "#$anchor"
             anchor != null -> "$target#$anchor"
@@ -2930,8 +2964,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (address.startsWith("#")) {
             h.setAttribute("${w}anchor", address.substring(1))
         } else {
-            val rid = document.pkg.addExternalRelationship(mainPartName, HYPERLINK_REL, address)
-            extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(mainPartName).removePrefix("/")
+            val rid = document.pkg.addExternalRelationship(storyPartName, HYPERLINK_REL, address)
+            extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(storyPartName).removePrefix("/")
             h.setAttribute("${relPrefix()}:id", rid)
         }
         h.setAttribute("${w}history", "1")
@@ -3317,11 +3351,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         var k = 1
         while (pkg.part("/word/media/image$k.${format.extension}") != null) k++
         val partName = "/word/media/image$k.${format.extension}"
-        pkg.addPart(partName, format.contentType, bytes, mainPartName, "$REL_NS/image")
-        val rid = pkg.relationships(mainPartName).first { it.targetPartName.equals(partName, ignoreCase = true) }.id
+        pkg.addPart(partName, format.contentType, bytes, storyPartName, "$REL_NS/image")
+        val rid = pkg.relationships(storyPartName).first { it.targetPartName.equals(partName, ignoreCase = true) }.id
         extraParts += partName.removePrefix("/")
         extraParts += "[Content_Types].xml"
-        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(mainPartName).removePrefix("/")
+        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(storyPartName).removePrefix("/")
         val s = selection
         return edit(selectionElements(s)) {
             val pos = deleteSelectionRaw(s) ?: return@edit null
@@ -3333,7 +3367,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun drawingElement(w: String, rid: String, width: Float, height: Float, name: String): XmlElement {
         val wp = prefixFor(WP_NS, "wp")
         val r = relPrefix()
-        val all = root!!.descendantsAndSelf().filter { it.localName == "docPr" }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        val all = allRoots().flatMap { it.descendantsAndSelf().filter { e -> e.localName == "docPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
         val id = ((all.maxOrNull() ?: 0) + 1).toString()
         val cx = emu(width)
         val cy = emu(height)
@@ -3671,7 +3705,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun contourOf(d: XmlElement): List<Pair<Int, Int>> {
         val blip = d.descendantsAndSelf().firstOrNull { it.localName == "blip" }
         val rid = blip?.attributes?.firstOrNull { it.localName == "embed" }?.value
-        val name = rid?.let { r -> document.pkg.relationships(mainPartName).firstOrNull { it.id == r }?.targetPartName }
+        val name = rid?.let { r -> document.pkg.relationships(storyPartName).firstOrNull { it.id == r }?.targetPartName }
         val bytes = name?.let { document.pkg.part(it)?.originalContent }
         val r = d.descendantsAndSelf().firstOrNull { it.localName == "srcRect" }
         fun frac(n: String) = (attr(r, n)?.toFloatOrNull() ?: 0f) / 100000f
@@ -3911,7 +3945,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun pasteDrawing(copy: XmlElement): Boolean {
         if (readOnly || paragraphs.isEmpty()) return false
         val d = copy.deepCopy()
-        val all = root!!.descendantsAndSelf().filter { it.localName == "docPr" }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        val all = allRoots().flatMap { it.descendantsAndSelf().filter { e -> e.localName == "docPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
         d.descendantsAndSelf().firstOrNull { it.localName == "docPr" }?.let { dp ->
             val id = ((all.maxOrNull() ?: 0) + 1).toString()
             dp.setAttribute(dp.attributes.first { it.localName == "id" }.name, id)
@@ -3939,7 +3973,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val d = drawingAt(img.paragraph, img.offset) ?: return null
         val blip = d.descendantsAndSelf().firstOrNull { it.localName == "blip" } ?: return null
         val rid = blip.attributes.firstOrNull { it.localName == "embed" }?.value ?: return null
-        val name = document.pkg.relationships(mainPartName).firstOrNull { it.id == rid }?.targetPartName ?: return null
+        val name = document.pkg.relationships(storyPartName).firstOrNull { it.id == rid }?.targetPartName ?: return null
         return document.pkg.part(name)?.originalContent
     }
 
@@ -4079,9 +4113,283 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return n
     }
 
+    // ------------------------------------------------------------ Encabezados y pies (RF-033, DOCX-007)
+
+    /** Parte del paquete a la que pertenece [node]: null = el documento. */
+    private fun partOf(node: XmlElement): String? {
+        var top = node
+        while (true) top = top.parent ?: break
+        if (top === mainRoot) return null
+        story?.let { if (storyRootOf(it) === top) return it }
+        return document.pkg.parts.firstOrNull { it.name.endsWith(".xml") && it.xml?.root === top }?.name
+    }
+
+    private fun allRoots(): List<XmlElement> = listOfNotNull(mainRoot) + model.let { m ->
+        sectionSetups(m).flatMap { listOf(it.headers.default, it.headers.first, it.headers.even, it.footers.default, it.footers.first, it.footers.even) }
+            .filterNotNull().map { it.partName }.distinct().mapNotNull { storyRootOf(it) }
+    }
+
+    private fun sectionSetups(m: DocumentModel): List<SectionSetup> =
+        m.blocks.mapNotNull { (it as? Paragraph)?.sectionEnd } + m.finalSection
+
+    /** Encabezado o pie del documento con ese nombre de parte. */
+    fun headerFooter(part: String): HeaderFooter? {
+        for (sec in sectionSetups(model)) {
+            for (hf in listOf(sec.headers.default, sec.headers.first, sec.headers.even, sec.footers.default, sec.footers.first, sec.footers.even)) {
+                if (hf?.partName == part) return hf
+            }
+        }
+        return null
+    }
+
+    /** Se edita un encabezado (true), un pie (false) o el cuerpo (null). */
+    val storyIsHeader: Boolean? get() = story?.let { storyRootOf(it)?.localName == "hdr" }
+
+    /** Página donde se ve el encabezado o pie que se edita. */
+    private fun storyPageIndex(): Int {
+        val st = story ?: return -1
+        if (pages.getOrNull(storyPage)?.stories?.any { it.partName == st } == true) return storyPage
+        return pages.indexOfFirst { pg -> pg.stories.any { it.partName == st } }
+    }
+
+    private var caretPagesCache: Pair<Int, List<PageLayout>>? = null
+
+    /**
+     * Páginas para el cursor y los clics: las del documento o, al editar un encabezado o pie,
+     * solo sus líneas en la página donde se edita.
+     */
+    val caretPages: List<PageLayout>
+        get() {
+            val st = story ?: return pages
+            val key = revision * 4096 + storyPage
+            caretPagesCache?.takeIf { it.first == key }?.let { return it.second }
+            val k = storyPageIndex()
+            val out = pages.mapIndexed { i, p ->
+                val area = if (i == k) p.stories.firstOrNull { it.partName == st } else null
+                PageLayout(p.width, p.height, area?.items ?: emptyList(), p.contentLeft, p.contentRight)
+            }
+            caretPagesCache = key to out
+            return out
+        }
+
+    private var bodySelection: Selection? = null
+
+    /**
+     * Abre el encabezado (o pie) de la página [page] para escribir en él, como el doble clic de
+     * Word. Si la página no tiene, lo crea vacío con el estilo Encabezado o Pie de página.
+     */
+    fun enterStory(page: Int, header: Boolean): Boolean {
+        if (readOnly) return false
+        val pg = pages.getOrNull(page) ?: return false
+        val existing = pg.stories.firstOrNull { it.header == header }?.partName
+        if (story != null && existing == story) {
+            storyPage = page
+            revision++
+            return true
+        }
+        if (story == null) bodySelection = selection
+        val wasStory = story
+        story = null
+        val part = existing ?: createStory(pg.section, header, pg.storyKind)
+        if (part == null) {
+            story = wasStory
+            return false
+        }
+        story = part
+        storyPage = page
+        pending = emptyMap()
+        lastTyping = false
+        refresh()
+        selection = Selection(DocPos(0, 0))
+        return true
+    }
+
+    /** Cierra el encabezado o pie y vuelve al cuerpo, con el cursor donde estaba. */
+    fun exitStory() {
+        if (story == null) return
+        story = null
+        pending = emptyMap()
+        lastTyping = false
+        refresh()
+        val b = bodySelection ?: Selection(firstPosition())
+        selection = Selection(clamp(b.anchor), clamp(b.focus))
+    }
+
+    /** w:sectPr de la sección número [section] (en orden; la última es la del cuerpo). */
+    private fun sectPrOfSection(section: Int): XmlElement? {
+        val body = mainRoot?.childElements?.firstOrNull { it.localName == "body" } ?: return null
+        val list = body.childElements.filter { it.localName == "p" }.mapNotNull { p -> child(p, "pPr")?.let { child(it, "sectPr") } }
+        val last = body.childElements.lastOrNull { it.localName == "sectPr" }
+            ?: XmlElement("${ns(body)}sectPr").also { body.addChild(it) }
+        return (list + last).getOrNull(section) ?: last
+    }
+
+    /** Crea un encabezado o pie vacío como Word (parte, relación y w:headerReference). Devuelve su parte. */
+    private fun createStory(section: Int, header: Boolean, kind: String): String? {
+        val main = mainRoot ?: return null
+        val sect = sectPrOfSection(section) ?: return null
+        val pkg = document.pkg
+        val base = if (header) "header" else "footer"
+        var k = 1
+        while (pkg.part("/word/$base$k.xml") != null) k++
+        val name = "/word/$base$k.xml"
+        val setup = sectionSetups(model).getOrNull(section) ?: model.finalSection
+        val styleId = withDefinitions { it.ensureHeaderFooterStyle(header, (setup.contentWidth * 20f).roundToInt()) }
+        val w = ns(main)
+        val decl = main.attributes.filter { it.name.startsWith("xmlns") || it.localName == "Ignorable" }
+            .joinToString(" ") { "${it.name}=\"${it.value.replace("&", "&amp;").replace("\"", "&quot;")}\"" }
+        val tag = if (header) "hdr" else "ftr"
+        val style = styleId?.let { "<${w}pPr><${w}pStyle ${w}val=\"$it\"/></${w}pPr>" } ?: ""
+        val xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<$w$tag $decl><${w}p>$style</${w}p></$w$tag>"
+        val type = "application/vnd.openxmlformats-officedocument.wordprocessingml.$base+xml"
+        pkg.addPart(name, type, xml.encodeToByteArray(), document.mainPart.name, "$REL_NS/$base")
+        val rid = pkg.relationships(document.mainPart.name).first { it.targetPartName.equals(name, ignoreCase = true) }.id
+        extraParts += name.removePrefix("/")
+        extraParts += "[Content_Types].xml"
+        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(document.mainPart.name).removePrefix("/")
+        val r = relPrefix()
+        val owner = sect.parent?.takeIf { it.localName == "pPr" }?.parent ?: sect
+        val s = selection
+        val ok = edit(listOf(owner)) {
+            val sw = ns(sect)
+            val ref = OoxmlEdit.element("$sw${base}Reference", "${sw}type" to kind, "$r:id" to rid)
+            // Las referencias van antes que todo lo demás; la del mismo tipo se sustituye.
+            sect.childElements.firstOrNull { it.localName == "${base}Reference" && (attr(it, "type") ?: "default") == kind }?.let { sect.removeChild(it) }
+            val at = sect.children.indexOfFirst { it is XmlElement && it.localName != "headerReference" && it.localName != "footerReference" }
+            sect.addChild(ref, if (at < 0) sect.children.size else at)
+            s
+        }
+        return name.takeIf { ok }
+    }
+
+    /** Sección de la página donde se edita el encabezado o pie, o la del cursor en el cuerpo. */
+    private fun storySectPr(): XmlElement? =
+        if (story != null) pages.getOrNull(storyPageIndex())?.let { sectPrOfSection(it.section) } else sectPrAtCursor()
+
+    /** ¿La sección tiene primera página diferente (w:titlePg)? */
+    fun differentFirstPage(): Boolean =
+        storySectPr()?.let { child(it, "titlePg") }?.let { attr(it, "val") !in setOf("0", "false", "off") } == true
+
+    fun differentOddEven(): Boolean = model.evenAndOddHeaders
+
+    /** Primera página diferente (w:titlePg en la sección), como la casilla de Word. */
+    fun setDifferentFirstPage(on: Boolean): Boolean {
+        if (readOnly || differentFirstPage() == on) return false
+        val sect = storySectPr() ?: return false
+        val owner = sect.parent?.takeIf { it.localName == "pPr" }?.parent ?: sect
+        val s = selection
+        val ok = edit(listOf(owner)) {
+            if (on) OoxmlEdit.setOrdered(sect, XmlElement("${ns(sect)}titlePg"), OoxmlEdit.SECTPR_ORDER)
+            else OoxmlEdit.removeChild(sect, "titlePg")
+            s
+        }
+        if (ok) reenterStory()
+        return ok
+    }
+
+    /** Pares e impares diferentes (w:evenAndOddHeaders de settings.xml): vale para todo el documento. */
+    fun setDifferentOddEven(on: Boolean): Boolean {
+        if (readOnly || differentOddEven() == on) return false
+        val rel = document.pkg.relationships(document.mainPart.name).firstOrNull { it.type.endsWith("/settings") && !it.isExternal }
+        val settingsPart = rel?.targetPartName?.let { document.pkg.part(it) } ?: return false
+        val root = settingsPart.xml?.root ?: return false
+        val s = selection
+        val n = root.children.size
+        val ok = editIn(root, 0, n - 1) {
+            if (on) OoxmlEdit.setOrdered(root, XmlElement("${ns(root)}evenAndOddHeaders"), SETTINGS_ORDER)
+            else OoxmlEdit.removeChild(root, "evenAndOddHeaders")
+            s
+        }
+        if (ok) {
+            extraParts += settingsPart.name.removePrefix("/")
+            reenterStory()
+        }
+        return ok
+    }
+
+    /** Tras cambiar qué encabezado toca a cada página, se abre el que ahora tiene la misma página (como Word). */
+    private fun reenterStory() {
+        val header = storyIsHeader ?: return
+        val page = storyPage
+        val shown = pages.getOrNull(page)?.stories?.firstOrNull { it.header == header }?.partName
+        if (shown == story) return
+        enterStory(page, header)
+    }
+
+    /**
+     * Número de página en el cursor: un campo PAGE como el de Word
+     * (begin, instrText " PAGE   \* MERGEFORMAT ", separate, resultado, end).
+     */
+    fun insertPageNumber(): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val s = selection
+        return edit(selectionElements(s)) {
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            val w = ns(pos.p)
+            val begin = OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to "begin")
+            val after = insertNodesRaw(pos, listOf(begin), 1, emptyList())
+            val run = begin.parent ?: return@edit null
+            val rPr = child(run, "rPr")
+            fun r(vararg kids: XmlElement) = OoxmlEdit.newRun(w, rPr).also { nr -> kids.forEach { nr.addChild(it) } }
+            val instr = XmlElement("${w}instrText").also {
+                it.setAttribute("xml:space", "preserve")
+                OoxmlEdit.setText(it, " PAGE   \\* MERGEFORMAT ")
+            }
+            val runs = listOf(
+                r(instr),
+                r(OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to "separate")),
+                r(OoxmlEdit.newText(w, "1")),
+                r(OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to "end")),
+            )
+            var prev: XmlElement = run
+            for (nr in runs) {
+                OoxmlEdit.insertAfter(prev, nr)
+                prev = nr
+            }
+            Selection(after.docPos)
+        }
+    }
+
+    /**
+     * Número de página > Principio o Final de página: abre el encabezado o pie de la página y le
+     * pone el número centrado (en un párrafo nuevo si ya tiene texto), como "Número sin formato 2".
+     */
+    fun addPageNumber(page: Int, top: Boolean): Boolean {
+        if (!enterStory(page, top)) return false
+        val last = paragraphs.size - 1
+        select(Selection(DocPos(last, paragraphLength(last))))
+        if (paragraphLength(last) > 0) type("\n")
+        align(ParagraphAlign.CENTER)
+        return insertPageNumber()
+    }
+
     companion object {
         /** Pasos de deshacer que se guardan (RF-006 pide al menos 100). */
         const val MAX_UNDO = 300
+
+        /** Orden de los hijos de w:settings (CT_Settings) alrededor de w:evenAndOddHeaders. */
+        private val SETTINGS_ORDER = listOf(
+            "writeProtection", "view", "zoom", "removePersonalInformation", "removeDateAndTime", "doNotDisplayPageBoundaries",
+            "displayBackgroundShape", "printPostScriptOverText", "printFractionalCharacterWidth", "printFormsData",
+            "embedTrueTypeFonts", "embedSystemFonts", "saveSubsetFonts", "saveFormsData", "mirrorMargins",
+            "alignBordersAndEdges", "bordersDoNotSurroundHeader", "bordersDoNotSurroundFooter", "gutterAtTop",
+            "hideSpellingErrors", "hideGrammaticalErrors", "activeWritingStyle", "proofState", "formsDesign",
+            "attachedTemplate", "linkStyles", "stylePaneFormatFilter", "stylePaneSortMethod", "documentType", "mailMerge",
+            "revisionView", "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting", "documentProtection",
+            "autoFormatOverride", "styleLockTheme", "styleLockQFSet", "defaultTabStop", "autoHyphenation",
+            "consecutiveHyphenLimit", "hyphenationZone", "doNotHyphenateCaps", "showEnvelope", "summaryLength",
+            "clickAndTypeStyle", "defaultTableStyle", "evenAndOddHeaders", "bookFoldRevPrinting", "bookFoldPrinting",
+            "bookFoldPrintingSheets", "drawingGridHorizontalSpacing", "drawingGridVerticalSpacing",
+            "displayHorizontalDrawingGridEvery", "displayVerticalDrawingGridEvery", "doNotUseMarginsForDrawingGridOrigin",
+            "drawingGridHorizontalOrigin", "drawingGridVerticalOrigin", "doNotShadeFormData", "noPunctuationKerning",
+            "characterSpacingControl", "printTwoOnOne", "strictFirstAndLastChars", "noLineBreaksAfter", "noLineBreaksBefore",
+            "savePreviewPicture", "doNotValidateAgainstSchema", "saveInvalidXml", "ignoreMixedContent",
+            "alwaysShowPlaceholderText", "doNotDemarcateInvalidXml", "saveXmlDataOnly", "useXSLTWhenSaving",
+            "saveThroughXslt", "showXMLTags", "alwaysMergeEmptyNamespace", "updateFields", "hdrShapeDefaults", "footnotePr",
+            "endnotePr", "compat", "docVars", "rsids", "mathPr", "attachedSchema", "themeFontLang", "clrSchemeMapping",
+            "doNotIncludeSubdocsInStats", "doNotAutoCompressPictures", "forceUpgrade", "captions", "readModeInkLockDown",
+            "smartTagType", "schemaLibrary", "shapeDefaults", "doNotEmbedSmartTags", "decimalSymbol", "listSeparator",
+        )
 
         const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         const val HYPERLINK_REL = "$REL_NS/hyperlink"

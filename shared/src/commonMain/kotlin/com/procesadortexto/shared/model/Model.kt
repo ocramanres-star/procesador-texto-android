@@ -22,6 +22,18 @@ class DocumentModel(
     val fontGenerics: Map<String, FontGenericFamily> = emptyMap(),
     /** Versión de Word con la que se maqueta (w:compatSetting compatibilityMode): 15 = Word 2013 o posterior. */
     val compatibilityMode: Int = 15,
+    /** Encabezados y pies distintos en páginas pares e impares (w:evenAndOddHeaders de settings.xml, RF-033). */
+    val evenAndOddHeaders: Boolean = false,
+)
+
+/** Encabezado o pie de página (w:hdr / w:ftr, RF-033): su parte del paquete y su contenido. */
+class HeaderFooter(val partName: String, val blocks: List<Block>)
+
+/** Encabezados (o pies) de una sección por tipo de página: general, primera y par. */
+data class HeaderFooterSet(
+    val default: HeaderFooter? = null,
+    val first: HeaderFooter? = null,
+    val even: HeaderFooter? = null,
 )
 
 /** Formato de página de una sección (w:sectPr, DOCX-007). */
@@ -40,6 +52,15 @@ data class SectionSetup(
     val columns: Int = 1,
     /** Separación entre columnas (w:cols w:space), en puntos. */
     val columnSpace: Float = 36f,
+    /** Encabezados y pies de la sección, ya con los heredados de la anterior (RF-033). */
+    val headers: HeaderFooterSet = HeaderFooterSet(),
+    val footers: HeaderFooterSet = HeaderFooterSet(),
+    /** Primera página diferente (w:titlePg). */
+    val titlePage: Boolean = false,
+    /** Número de la primera página de la sección (w:pgNumType w:start), o null si sigue la numeración. */
+    val pageNumberStart: Int? = null,
+    /** Formato del número de página (w:pgNumType w:fmt): decimal, lowerRoman, upperLetter… */
+    val pageNumberFormat: String = "decimal",
 ) {
     val contentWidth: Float get() = pageWidth - marginLeft - marginRight - gutter
 
@@ -132,7 +153,15 @@ enum class ListSuffix { TAB, SPACE, NOTHING }
 
 sealed interface Inline
 
-class TextRun(val text: String, val props: RunProps) : Inline
+class TextRun(
+    val text: String,
+    val props: RunProps,
+    /** Campo de número de página de un encabezado o pie: el texto cambia en cada página (RF-033). */
+    val pageField: PageField? = null,
+) : Inline
+
+/** Campos cuyo resultado depende de la página en la que se dibujan (RF-033). */
+enum class PageField { PAGE, NUMPAGES, SECTIONPAGES }
 class TabChar(val props: RunProps) : Inline
 class LineBreak(val props: RunProps) : Inline
 class PageBreak(val props: RunProps) : Inline

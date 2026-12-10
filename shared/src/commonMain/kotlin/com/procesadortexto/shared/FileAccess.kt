@@ -20,6 +20,9 @@ class PickedFile(
 /** Un destino elegido por el usuario para guardar. [write] se llama fuera del hilo de la interfaz. */
 class SaveTarget(val name: String, val location: String? = null, val place: String = "", val write: (ByteArray) -> Unit)
 
+/** Un archivo junto al documento (Exportar a PDF, RF-049): [exists] = ya hay uno con ese nombre. */
+class SiblingFile(val exists: Boolean, val target: SaveTarget)
+
 /**
  * Selectores de archivos de cada plataforma: en Android, el selector del sistema
  * (almacenamiento, Drive, OneDrive…; RF-002, RF-003); en escritorio, el diálogo de Windows.
@@ -48,4 +51,17 @@ interface FileAccess {
 
     /** Imágenes soltadas en el documento desde otra app (RF-012). */
     fun droppedImages(event: DragAndDropEvent): List<PickedFile> = emptyList()
+
+    /** Imprimir a PDF (RF-049): el usuario elige carpeta y nombre del PDF. */
+    fun pickPdfTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = onPicked(null)
+
+    /**
+     * Exportar a PDF (RF-049): el archivo [name] en la misma carpeta que el documento de
+     * [location]. Android puede pedir antes permiso para esa carpeta (y lo recuerda). null si
+     * la ubicación no admite crear archivos (algunos proveedores en la nube).
+     */
+    fun siblingFile(location: String, name: String, onResult: (SiblingFile?) -> Unit) = onResult(null)
+
+    /** Imprimir (RF-026): manda el PDF al sistema de impresión. false si la plataforma no puede. */
+    fun print(name: String, pdf: ByteArray): Boolean = false
 }

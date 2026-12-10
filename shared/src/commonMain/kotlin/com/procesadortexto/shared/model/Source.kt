@@ -34,6 +34,8 @@ class ParagraphSource(
     val pieces: List<TextPiece>,
     /** Texto visible: tabulación = '\t', salto = '\n', imagen = U+FFFC. */
     val text: String,
+    /** Parte del encabezado o pie de donde sale, o null si es del cuerpo del documento (RF-033). */
+    val story: String? = null,
 ) {
     val length: Int get() = text.length
 }

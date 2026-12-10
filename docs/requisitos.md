@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.28 · 2026-12-10 · Ocram
+Versión 0.29 · 2026-12-10 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -82,7 +82,7 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-030 | Poner partes del texto en 2 columnas (y volver a 1), mediante saltos de sección continuos y salto de columna, como en Word. Un salto de sección se borra con Suprimir o Retroceso, y al volver a una columna se quitan los saltos que sobran | Debe | Confirmado | Un fragmento a 2 columnas en mitad de una página se ve igual en Word |
 | RF-031 | Mostrar u ocultar marcas de formato para depurar el documento: saltos de página, de sección y de columna, marcas de párrafo, tabulaciones y espacios, como "Mostrar todo" de Word | Debe | Confirmado | Cada tipo de salto se muestra con su etiqueta (p. ej. "Salto de sección (continuo)"), que llega hasta el borde de su columna y no de la página; las marcas no se imprimen ni salen en el PDF |
 | RF-032 | Historial de versiones: cada guardado crea una copia en el almacenamiento privado de la app; un panel lista las versiones con fecha y hora, permite previsualizarlas y restaurarlas (restaurar crea una versión nueva). Se conservan las 10 últimas por documento (configurable en Opciones > Archivos) | Debe | Confirmado | Tras guardar 3 veces, se restaura la primera versión y el archivo es idéntico byte a byte al guardado entonces |
-| RF-033 | Encabezados y pies de página con número de página; primera página distinta y pares/impares | Debe | Confirmado | Ver DOCX-007 |
+| RF-033 | Encabezados y pies de página con número de página; primera página distinta y pares/impares. Como en Word: doble clic en la zona del encabezado o del pie para escribir en él (el cuerpo se ve atenuado y aparece la pestaña Encabezado y pie de página, con Primera página diferente, Pares e impares diferentes y Cerrar); Esc o doble clic en el cuerpo vuelve al texto | Debe | Confirmado | Ver DOCX-007 |
 | RF-034 | Revisor ortográfico y gramatical en español, sin conexión, como en Word: subraya en rojo (ondulado) las faltas de ortografía y en azul (doble línea) los posibles fallos de gramática, puntuación y espaciado redundante (espacios dobles, espacio antes de coma o punto, signos repetidos, palabra repetida, falta de ¿ o ¡, mayúscula tras punto). Clic derecho muestra sugerencias, Omitir y Agregar al diccionario | Debe | Confirmado | "Hola  mundo ,esto es es una prueva" marca en azul el espacio doble, el espacio antes de la coma y la palabra repetida, y en rojo "prueva"; los subrayados no se imprimen ni se guardan en el .docx |
 | RF-035 | Contador de palabras y de páginas en la barra inferior (página actual / total; palabras de la selección si la hay) | Debe | Confirmado | El recuento coincide con Word en el corpus de prueba ±1 % |
 | RF-036 | Zoom del documento con Ctrl+rueda del ratón, control deslizante en la barra inferior y ajustes "ancho de página" y "página completa" | Debe | Confirmado | Zoom de 10 % a 500 %; el zoom no altera la paginación |
@@ -374,6 +374,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-10 | 0.29 | Detalle de RF-033 (edición del encabezado y pie en su sitio, como Word) al hacer los encabezados y la exportación a PDF |
 | 2026-12-10 | 0.28 | Tras probar la 0.19.1: RF-019 (dentro de una estructura se sigue hasta Tab o flecha derecha), RF-021 (botón de símbolos a la derecha de la última pestaña), RF-060 (botón de pantalla completa a la derecha del todo), RF-046 (iconos planos con relleno de color; también pegar, imagen y modo táctil) |
 | 2026-12-10 | 0.27 | Tras probar la 0.19.0: RF-019 (espacios visibles, retroceso o salir con la ecuación vacía la quita, clic a la derecha de una ecuación al final de la línea), RF-021 (botón de símbolos de ecuación a la derecha de la cinta dentro de una ecuación), RF-046 (iconos en diseño plano) |
 | 2026-12-10 | 0.26 | Tras probar la 0.18.1: RF-019 (ecuación editada solo en el documento, con el cursor dentro de la ecuación construida; sin barra superior), RF-021 y RF-022 (botón del panel de símbolos en Insertar > Símbolos, atajos en el tooltip, sin cuadro aparte), RF-032 (10 copias por omisión), RF-040 (x y papelera), RF-058 (disco con el tiempo que falta), RF-059 (tamaño de la barra inferior) |

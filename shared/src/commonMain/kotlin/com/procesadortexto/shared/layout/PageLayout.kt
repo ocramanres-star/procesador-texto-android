@@ -16,8 +16,34 @@ class PageLayout(
     /** Márgenes izquierdo y derecho del texto, para las etiquetas de "Mostrar todo" (RF-031). */
     val contentLeft: Float = 0f,
     val contentRight: Float = width,
+    /** Encabezado y pie de esta página (RF-033). */
+    val stories: List<StoryArea> = emptyList(),
+    /** Número de su sección (en orden, la última es la del cuerpo) y tipo de encabezado que le toca: default, first o even. */
+    val section: Int = 0,
+    val storyKind: String = "default",
+    /** Zona del cuerpo: entre el encabezado y el pie. */
+    val bodyTop: Float = 0f,
+    val bodyBottom: Float = height,
 ) {
     /** Líneas de texto de la página, para colocar el cursor y la selección (Fase 3). */
+    val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
+
+    /** Lo que se dibuja o imprime: encabezado y pie (detrás) y el cuerpo. */
+    val drawItems: List<PageItem> by lazy { if (stories.isEmpty()) items else stories.flatMap { it.drawItems } + items }
+}
+
+/**
+ * Encabezado o pie colocado en una página (RF-033). [items] trae también las líneas del cursor
+ * de sus párrafos (que se cuentan dentro de su parte, no en el cuerpo) para editarlo en su sitio.
+ */
+class StoryArea(
+    val partName: String,
+    val header: Boolean,
+    val top: Float,
+    val bottom: Float,
+    val items: List<PageItem>,
+) {
+    val drawItems: List<PageItem> by lazy { items.filter { it is TextItem || it is LineItem || it is RectItem || it is ImageItem } }
     val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
 }
 

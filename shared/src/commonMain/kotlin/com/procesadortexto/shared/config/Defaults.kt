@@ -191,6 +191,16 @@ internal object Defaults {
         { "nombre": "Organizar", "botones": ["ajusteTexto"] },
         { "nombre": "Tamaño", "botones": ["recortar", "recortarMedidas", "tamanoImagen"] }
       ]
+    },
+    {
+      // Pestaña de contexto (RF-033): solo aparece al escribir en un encabezado o pie, como en Word.
+      "nombre": "Encabezado y pie de página",
+      "contexto": "encabezado",
+      "grupos": [
+        { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
+        { "nombre": "Opciones", "botones": ["primeraPaginaDiferente", "paresImparesDiferentes"] },
+        { "nombre": "Cerrar", "botones": ["cerrarEncabezado"] }
+      ]
     }
   ]
 }

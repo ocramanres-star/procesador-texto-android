@@ -168,6 +168,39 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         return id
     }
 
+    /**
+     * Estilos "Encabezado" (header) y "Pie de página" (footer) de Word (RF-033): basados en Normal,
+     * sin espacio después, interlineado sencillo y tabulaciones centrada y derecha en el centro y
+     * el final del texto. Devuelve su styleId.
+     */
+    fun ensureHeaderFooterStyle(header: Boolean, contentWidthTwips: Int): String? {
+        val wordName = if (header) "header" else "footer"
+        find(stylesRoot(create = false), "paragraph", wordName)?.let { return it }
+        val r = stylesRoot(create = true) ?: return null
+        val w = prefix(r)
+        val used = r.childElements.mapNotNull { attr(it, "styleId") }.toSet()
+        val base = if (header) "Encabezado" else "Piedepgina"
+        var id = base
+        var k = 1
+        while (id in used) id = "$base${k++}"
+        val st = XmlElement("${w}style")
+        st.setAttribute("${w}type", "paragraph")
+        st.setAttribute("${w}styleId", id)
+        st.addChild(el("${w}name", "${w}val" to wordName))
+        findStyleId("Normal")?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) }
+        st.addChild(el("${w}uiPriority", "${w}val" to "99"))
+        st.addChild(XmlElement("${w}unhideWhenUsed"))
+        st.addChild(XmlElement("${w}pPr").apply {
+            addChild(XmlElement("${w}tabs").apply {
+                addChild(el("${w}tab", "${w}val" to "center", "${w}pos" to (contentWidthTwips / 2).toString()))
+                addChild(el("${w}tab", "${w}val" to "right", "${w}pos" to contentWidthTwips.toString()))
+            })
+            addChild(el("${w}spacing", "${w}after" to "0", "${w}line" to "240", "${w}lineRule" to "auto"))
+        })
+        r.addChild(st)
+        return id
+    }
+
     private fun find(r: XmlElement?, type: String, name: String) = r?.childElements?.firstOrNull { s ->
         s.localName == "style" && attr(s, "type") == type &&
             s.childElements.firstOrNull { it.localName == "name" }?.let { attr(it, "val") }.equals(name, ignoreCase = true)

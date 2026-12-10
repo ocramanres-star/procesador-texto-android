@@ -160,7 +160,7 @@ class AppState(
 
     val editor: DocxEditor? get() = doc?.editor
 
-    val caretMap: CaretMap? get() = editor?.let { e -> cachedMap?.takeIf { cachedRevision == e.revision && cachedEditor === e } ?: CaretMap(e.pages).also {
+    val caretMap: CaretMap? get() = editor?.let { e -> cachedMap?.takeIf { cachedRevision == e.revision && cachedEditor === e } ?: CaretMap(e.caretPages).also {
         cachedMap = it
         cachedRevision = e.revision
         cachedEditor = e
@@ -457,6 +457,75 @@ class AppState(
     /** Papelera: vacía la lista de recientes (tras confirmarlo; los archivos no se tocan). */
     var confirmClearRecents by mutableStateOf(false)
 
+    // ------------------------------------------------------------ PDF e impresión (RF-026, RF-049)
+
+    /** Exportar encontró un PDF con el mismo nombre: se pregunta si reemplazarlo. */
+    var confirmReplacePdf by mutableStateOf<com.procesadortexto.shared.SiblingFile?>(null)
+
+    /** La carpeta del documento no admite crear archivos (o es nuevo): se ofrece elegir carpeta. */
+    var pdfNeedsFolder by mutableStateOf(false)
+
+    /** Imprimir a PDF: el usuario elige carpeta y nombre. */
+    fun printToPdf() {
+        val d = doc ?: return
+        pdfNeedsFolder = false
+        files.pickPdfTarget(com.procesadortexto.shared.export.PdfExport.pdfName(d.name)) { t -> t?.let(::writePdf) }
+    }
+
+    /** Exportar: el PDF con el mismo nombre que el .docx y en su carpeta, sin preguntar (salvo si ya existe). */
+    fun exportPdf() {
+        val d = doc ?: return
+        val location = d.location
+        if (location == null) {
+            pdfNeedsFolder = true
+            return
+        }
+        files.siblingFile(location, com.procesadortexto.shared.export.PdfExport.pdfName(d.name)) { s ->
+            when {
+                s == null -> pdfNeedsFolder = true
+                s.exists -> confirmReplacePdf = s
+                else -> writePdf(s.target)
+            }
+        }
+    }
+
+    fun replacePdf() {
+        val s = confirmReplacePdf ?: return
+        confirmReplacePdf = null
+        writePdf(s.target)
+    }
+
+    private fun writePdf(target: SaveTarget) {
+        val d = doc ?: return
+        val pages = d.editor.pages
+        val title = d.name.substringBeforeLast('.')
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching { target.write(com.procesadortexto.shared.export.PdfExport.create(pages, title)) }
+            }
+            busy = false
+            result.fold(
+                onSuccess = { show("PDF guardado: ${target.name}") },
+                onFailure = { show("No se ha podido crear el PDF: ${it.message ?: it::class.simpleName}", error = true) },
+            )
+        }
+    }
+
+    /** Imprimir: el mismo PDF, al sistema de impresión. */
+    fun printDocument() {
+        val d = doc ?: return
+        val pages = d.editor.pages
+        val name = d.name.substringBeforeLast('.')
+        busy = true
+        scope.launch {
+            val bytes = withContext(Dispatchers.Default) { runCatching { com.procesadortexto.shared.export.PdfExport.create(pages, name) } }
+            busy = false
+            val pdf = bytes.getOrNull()
+            if (pdf == null || !files.print(name, pdf)) show("No se puede imprimir en este dispositivo.", error = true)
+        }
+    }
+
     fun clearRecents() {
         runCatching { documents.clearRecents() }
         recentsVersion++
@@ -586,6 +655,54 @@ class AppState(
     }
 
     private fun canEdit(): Boolean = editor?.readOnly == false
+
+    /** Página del cursor (o la del encabezado o pie que se edita). */
+    private fun cursorPage(): Int {
+        val e = editor ?: return 0
+        if (e.story != null) return e.storyPage
+        return caretMap?.find(e.selection.focus)?.page ?: 0
+    }
+
+    /**
+     * Encabezados y pies con el ratón o el dedo (RF-033), como Word: doble clic en la zona del
+     * encabezado o del pie lo abre; mientras se edita, el cuerpo no responde salvo con doble clic,
+     * que lo cierra, y un clic en otro encabezado o pie pasa a él.
+     */
+    private fun storyPointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        if (e.readOnly) return false
+        val press = p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP
+        val (page, y) = pageOf(p)
+        val pg = e.pages.getOrNull(page) ?: return false
+        val zone: Boolean? = when {
+            y < pg.bodyTop -> true
+            y > pg.bodyBottom -> false
+            else -> null
+        }
+        if (e.story == null) {
+            if (!press || p.clicks < 2 || zone == null) return false
+            composer.reset()
+            e.enterStory(page, zone)
+            e.caretPages.getOrNull(page)?.let { _ -> caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) } }
+            changed()
+            return true
+        }
+        val current = e.storyIsHeader
+        if (zone == null) {
+            if (press && p.clicks >= 2) {
+                e.exitStory()
+                caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+                changed()
+            }
+            return p.kind != PagePointer.Kind.HOVER
+        }
+        if (press && (zone != current || page != e.storyPage)) {
+            composer.reset()
+            e.enterStory(page, zone)
+            changed()
+        }
+        return false
+    }
 
     // ---------------------------------------------------------- Ecuaciones (RF-019 a RF-022)
 
@@ -1285,6 +1402,10 @@ class AppState(
         m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let(::open) } }
         m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
         m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
+        // PDF (RF-026, RF-049): las mismas páginas que se ven, sin marcas ni cursor.
+        m["imprimirPdf"] = CommandHandler(enabled = hasDoc) { printToPdf() }
+        m["exportarPdf"] = CommandHandler(enabled = hasDoc) { exportPdf() }
+        m["imprimir"] = CommandHandler(enabled = hasDoc) { printDocument() }
         m["historialVersiones"] = CommandHandler(enabled = hasDoc) { openHistory() }
         // Documentos recientes (RF-040): menú con los últimos abiertos o guardados.
         m["recientes"] = CommandHandler(menu = {
@@ -1401,6 +1522,31 @@ class AppState(
         )
         // Tablas (RF-011): insertar con filas y columnas, y la pestaña Tabla.
         m["tabla"] = CommandHandler(enabled = ::canEdit) { insertTableOpen = true }
+        // Encabezados y pies (RF-033): se escriben en su sitio, como con el doble clic de Word.
+        m["encabezado"] = CommandHandler(enabled = ::canEdit) { editing { enterStory(cursorPage(), header = true) } }
+        m["piePagina"] = CommandHandler(enabled = ::canEdit) { editing { enterStory(cursorPage(), header = false) } }
+        m["numeroPagina"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                listOfNotNull(
+                    MenuOption("Principio de página") { editing { addPageNumber(cursorPage(), top = true) } },
+                    MenuOption("Final de página") { editing { addPageNumber(cursorPage(), top = false) } },
+                    // Como Word: "Posición actual" solo dentro del encabezado o pie.
+                    MenuOption("Posición actual") { editing { insertPageNumber() } }.takeIf { editor?.story != null },
+                )
+            },
+        )
+        val inStory = { canEdit() && version.let { editor?.story != null } }
+        m["primeraPaginaDiferente"] = CommandHandler(enabled = inStory, checked = { version.let { editor?.differentFirstPage() } }) {
+            editing { setDifferentFirstPage(!differentFirstPage()) }
+        }
+        m["paresImparesDiferentes"] = CommandHandler(enabled = inStory, checked = { version.let { editor?.differentOddEven() } }) {
+            editing { setDifferentOddEven(!differentOddEven()) }
+        }
+        m["cerrarEncabezado"] = CommandHandler(enabled = inStory) {
+            editor?.exitStory()
+            changed()
+        }
         m["imagen"] = CommandHandler(enabled = ::canEdit) { files.pickImage { it?.let { f -> insertImages(listOf(f)) } } }
         val onImage = { canEdit() && version.let { editor?.selectedImage() != null } }
         m["ajusteTexto"] = CommandHandler(
@@ -2114,6 +2260,12 @@ class AppState(
                     findOpen = false
                     return true
                 }
+                // Esc cierra el encabezado o pie y vuelve al cuerpo, como en Word (RF-033).
+                if (e.story != null) {
+                    e.exitStory()
+                    changed()
+                    return true
+                }
                 if (!e.selection.isCollapsed) move(focus)
                 return true
             }
@@ -2434,8 +2586,9 @@ class AppState(
             hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
             return
         }
-        if (imagePointer(p)) return
-        if (equationPointer(p)) return
+        if (storyPointer(p)) return
+        if (editor?.story == null && imagePointer(p)) return
+        if (editor?.story == null && equationPointer(p)) return
         if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP) {
             tableDrag = null
             val (page, y) = pageOf(p)

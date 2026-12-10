@@ -64,6 +64,7 @@ import com.procesadortexto.shared.layout.ImageItem
 import com.procesadortexto.shared.layout.LineItem
 import com.procesadortexto.shared.layout.LineStyle
 import com.procesadortexto.shared.layout.PageLayout
+import com.procesadortexto.shared.layout.PageItem
 import com.procesadortexto.shared.layout.RectItem
 import com.procesadortexto.shared.layout.TextItem
 import org.jetbrains.compose.resources.decodeToImageBitmap
@@ -133,6 +134,9 @@ class Overlay(
     val equationFrame: ImageFrame? = null,
     /** Cursor dentro de la ecuación que se escribe y lo seleccionado en ella. */
     val equationCaret: EquationCaret? = null,
+    /** Encabezado o pie que se edita (su parte), o null en el cuerpo (RF-033); y su página. */
+    val story: String? = null,
+    val storyPage: Int = -1,
 )
 
 /** Cursor (raya de [caret].height) y selección dentro de una ecuación, en puntos de su página. */
@@ -234,7 +238,7 @@ private fun PageCanvas(
 ) {
     val texts = remember(page, families) {
         val map = HashMap<TextItem, TextLayoutResult>()
-        for (item in page.items) {
+        for (item in page.drawItems) {
             if (item !is TextItem) continue
             map[item] = measurer.measure(
                 text = item.text,
@@ -255,7 +259,7 @@ private fun PageCanvas(
     }
     val images = remember(page) {
         val map = HashMap<ImageItem, ImageBitmap?>()
-        for (item in page.items) {
+        for (item in page.drawItems) {
             if (item is ImageItem) map[item] = item.data?.let { runCatching { it.decodeToImageBitmap() }.getOrNull() }
         }
         map
@@ -282,9 +286,20 @@ private fun PageCanvas(
     val pointerModifier = Modifier
         .pointerHoverIcon(overlay.pointerIcon)
         .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, onPointer) }
+    val storyLabels = remember(page, overlay.story) {
+        if (overlay.story == null) emptyMap() else page.stories.associate { a ->
+            a.partName + a.header to measurer.measure(
+                text = if (a.header) "Encabezado" else "Pie de página",
+                style = TextStyle(fontSize = (8f * REF).sp, color = STORY_COLOR),
+                softWrap = false,
+                maxLines = 1,
+                density = Density(1f, 1f),
+            )
+        }
+    }
     Canvas(Modifier.size(w.dp, h.dp).shadow(2.dp).background(Color.White).then(pointerModifier)) {
         val s = size.width / page.width // píxeles por punto
-        for (item in page.items) {
+        fun draw(item: PageItem) {
             when (item) {
                 is RectItem -> drawRect(Color(item.color), Offset(item.x * s, item.y * s), Size(item.width * s, item.height * s))
                 is LineItem -> drawLineItem(item, s)
@@ -293,12 +308,37 @@ private fun PageCanvas(
                 is CaretLine, is CellBox, is EquationBox -> {}
             }
         }
+        // Como Word: lo que no se edita (el encabezado y el pie, o el cuerpo al editarlos) se ve atenuado.
+        fun faded(on: Boolean, block: () -> Unit) {
+            if (!on) return block()
+            drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(Offset.Zero, size), androidx.compose.ui.graphics.Paint().apply { alpha = 0.45f })
+            block()
+            drawContext.canvas.restore()
+        }
+        if (page.stories.isNotEmpty()) faded(overlay.story == null) { for (a in page.stories) a.drawItems.forEach(::draw) }
+        faded(overlay.story != null) { page.items.forEach(::draw) }
+        if (overlay.story != null) for (a in page.stories) {
+            // Raya discontinua que separa el encabezado o pie del cuerpo, con su nombre.
+            val y = (if (a.header) maxOf(a.bottom, page.bodyTop) else minOf(a.top, page.bodyBottom)) * s
+            drawLine(STORY_COLOR, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f)))
+            storyLabels[a.partName + a.header]?.let { l ->
+                val top = if (a.header) y else y - l.size.height * s / REF
+                val scale = s / REF
+                withTransform({ translate(4f * s, top); scale(scale, scale, Offset.Zero) }) {
+                    drawRect(Color(0xFFE8EEF7), Offset.Zero, Size(l.size.width.toFloat() + 8f, l.size.height.toFloat()))
+                    drawText(l, topLeft = Offset(4f, 0f))
+                }
+            }
+        }
         for ((mark, layout) in marks) drawMark(mark, layout, s)
         drawOverlay(overlay, index, page, s)
     }
 }
 
 private val MARK_COLOR = Color(0xFF4A6FA5)
+
+/** Raya y nombre del encabezado o pie que se edita (RF-033). */
+private val STORY_COLOR = Color(0xFF2B579A)
 
 /** Una marca de "Mostrar todo" (RF-031); no se imprime porque no está en la maquetación. */
 private fun DrawScope.drawMark(mark: FormattingMark, layout: TextLayoutResult, s: Float) {
