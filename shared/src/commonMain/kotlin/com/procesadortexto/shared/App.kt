@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.MemoryConfigStorage
@@ -91,6 +92,7 @@ import com.procesadortexto.shared.ui.MIN_ZOOM
 import com.procesadortexto.shared.ui.InsertTableDialog
 import com.procesadortexto.shared.ui.NumberDialog
 import com.procesadortexto.shared.ui.ImageFrame
+import com.procesadortexto.shared.ui.ImageBorderDialog
 import com.procesadortexto.shared.ui.ImageSizeDialog
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropEvent
@@ -186,6 +188,9 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
             state.imageSizeDialog?.let {
                 ImageSizeDialog(it, onPreview = state::previewImageSize, onAccept = state::acceptImageSize, onCancel = state::cancelImageSize)
+            }
+            state.imageBorderDialog?.let {
+                ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
             }
             state.paragraphDialog?.let {
                 ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
@@ -459,6 +464,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     highlights = state.findMatches(),
                     imageFrame = state.selectedImageItem()?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
                     imagePreview = state.imageResizePreview,
+                    dropCaret = state.imageDropCaret,
+                    cropFull = if (state.cropMode) state.selectedImageItem()?.let { (p, it) -> state.uncroppedFrame(p, it) } else null,
                     pointerIcon = state.hoverImage?.let { (hx, hy) -> com.procesadortexto.shared.imagePointerIcon(hx, hy) }
                         ?: PointerIcon.Default.takeIf { state.hoverOnImage } ?: when (state.hoverZone) {
                         is TableZone.Handle -> PointerIcon.Hand
@@ -490,12 +497,38 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         val allItems = items +
                             (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
                             (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
-                            (if (onImage) listOf("recortar" to "Recortar…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
+                            (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
                         for ((id, label) in allItems) {
                             val shortcut = state.config.shortcuts.label(id)
+                            val handler = state.handlers[id]
+                            val sub = handler?.menu
+                            if (sub != null) {
+                                // Submenú (p. ej. Ajustar texto de una imagen, como en Word).
+                                var open by remember { mutableStateOf(false) }
+                                Box {
+                                    DropdownMenuItem(
+                                        text = { Text("$label   ▸", maxLines = 1, softWrap = false) },
+                                        enabled = handler.enabled() ,
+                                        onClick = { open = true },
+                                    )
+                                    DropdownMenu(expanded = open, onDismissRequest = { open = false }, offset = DpOffset(160.dp, (-40).dp)) {
+                                        for (o in sub()) {
+                                            DropdownMenuItem(
+                                                text = { Text((if (o.checked) "✓ " else "    ") + o.label, maxLines = 1, softWrap = false) },
+                                                onClick = {
+                                                    open = false
+                                                    state.contextMenuAt = null
+                                                    o.action()
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                continue
+                            }
                             DropdownMenuItem(
                                 text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 1, softWrap = false) },
-                                enabled = state.handlers[id]?.enabled?.invoke() == true,
+                                enabled = handler?.enabled?.invoke() == true,
                                 onClick = {
                                     state.contextMenuAt = null
                                     state.run(id)

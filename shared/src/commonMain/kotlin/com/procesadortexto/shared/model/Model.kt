@@ -150,7 +150,15 @@ class InlineImage(
     val description: String = "",
     /** Recorte (a:srcRect), o null si no está recortada (RF-027). */
     val crop: ImageCrop? = null,
+    /** Contorno de la imagen (a:ln de pic:spPr), o null si no tiene. */
+    val border: ImageBorder? = null,
 ) : Inline
+
+/**
+ * Contorno (borde) de una imagen, como "Contorno de imagen" de Word (a:ln): grosor en puntos,
+ * color ARGB, trazo (a:prstDash: solid, sysDot, dash, dashDot, lgDash…) y línea compuesta (a:ln cmpd: sng, dbl…).
+ */
+data class ImageBorder(val width: Float, val color: Long, val dash: String = "solid", val compound: String = "sng")
 
 /** Recorte de una imagen: fracción (0..1) que se quita de cada lado de la imagen original. */
 data class ImageCrop(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -183,6 +191,9 @@ class FloatingImage(
     val distBottom: Float,
     val distLeft: Float,
     val distRight: Float,
+    /** Contorno para "Estrecho" (wp:wrapPolygon), en fracciones (0..1) del tamaño de la imagen. */
+    val wrapPolygon: List<Pair<Float, Float>>? = null,
+    val border: ImageBorder? = null,
 ) : Inline
 
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY, DISTRIBUTE }

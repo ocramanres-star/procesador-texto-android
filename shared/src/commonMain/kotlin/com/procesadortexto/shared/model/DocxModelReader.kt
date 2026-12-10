@@ -281,7 +281,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val width = Ooxml.emu(extent?.attr("cx")) ?: return false
         val height = Ooxml.emu(extent?.attr("cy")) ?: return false
         val description = inline.child("docPr")?.attr("descr") ?: ""
-        out += InlineImage(width, height, pictureData(inline), props, description, crop(inline))
+        out += InlineImage(width, height, pictureData(inline), props, description, crop(inline), border(inline))
         return true
     }
 
@@ -300,6 +300,21 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val r = frame.descendantsAndSelf().firstOrNull { it.localName == "srcRect" } ?: return null
         fun f(n: String) = (r.attr(n)?.toFloatOrNull() ?: 0f) / 100000f
         return ImageCrop(f("l"), f("t"), f("r"), f("b")).takeIf { !it.isEmpty }
+    }
+
+    /** Contorno de la imagen: a:ln de pic:spPr con relleno sólido (sin a:noFill). */
+    private fun border(frame: XmlElement): ImageBorder? {
+        val spPr = frame.descendantsAndSelf().firstOrNull { it.localName == "spPr" && it.parent?.localName == "pic" } ?: return null
+        val ln = spPr.child("ln") ?: return null
+        if (ln.child("noFill") != null) return null
+        val fill = ln.child("solidFill") ?: return null
+        val rgb = fill.child("srgbClr")?.attr("val")?.toLongOrNull(16) ?: when (fill.child("prstClr")?.attr("val")) {
+            "black" -> 0x000000L
+            "white" -> 0xFFFFFFL
+            else -> 0x000000L
+        }
+        val width = Ooxml.emu(ln.attr("w")) ?: 0.75f
+        return ImageBorder(width, 0xFF000000L or rgb, ln.child("prstDash")?.attr("val") ?: "solid", ln.attr("cmpd") ?: "sng")
     }
 
     /** Imagen flotante (wp:anchor con pic:pic); las formas y gráficos todavía no se dibujan. */
@@ -327,6 +342,14 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             vAlign = v?.child("align")?.textContent?.trim(),
             vOffset = Ooxml.emu(v?.child("posOffset")?.textContent) ?: 0f,
             distTop = dist("distT"), distBottom = dist("distB"), distLeft = dist("distL"), distRight = dist("distR"),
+            wrapPolygon = (a.child("wrapTight") ?: a.child("wrapThrough"))?.child("wrapPolygon")?.let { poly ->
+                poly.childElements.filter { it.localName == "start" || it.localName == "lineTo" }.mapNotNull { pt ->
+                    val x = pt.attr("x")?.toFloatOrNull() ?: return@mapNotNull null
+                    val y = pt.attr("y")?.toFloatOrNull() ?: return@mapNotNull null
+                    x / 21600f to y / 21600f
+                }.takeIf { it.size >= 3 }
+            },
+            border = border(a),
         )
         return true
     }

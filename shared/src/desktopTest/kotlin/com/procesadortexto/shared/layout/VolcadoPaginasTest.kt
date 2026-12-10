@@ -33,6 +33,12 @@ class VolcadoPaginasTest {
                 }
             }
             File(dir, f.nameWithoutExtension + ".lineas.txt").writeText(det.toString())
+            // Imágenes: página, x, y, ancho y alto en puntos (para comparar posiciones, RF-027).
+            val img = StringBuilder()
+            for ((i, p) in pages.withIndex()) for (it in p.items.filterIsInstance<ImageItem>()) {
+                img.append("${i + 1} ${"%.1f".format(it.x)} ${"%.1f".format(it.y)} ${"%.1f".format(it.width)} ${"%.1f".format(it.height)}\n")
+            }
+            File(dir, f.nameWithoutExtension + ".imagenes.txt").writeText(img.toString())
         }
     }
 }

@@ -84,6 +84,8 @@ object CommandCatalog {
         CommandInfo("tamanoImagen", "Tamaño de imagen", "⤡", "RF-027"),
         CommandInfo("ajusteTexto", "Ajustar texto", "⧉", "RF-027"),
         CommandInfo("recortar", "Recortar", "⌗", "RF-027"),
+        CommandInfo("recortarMedidas", "Recortar con medidas", null, "RF-027"),
+        CommandInfo("bordeImagen", "Borde de imagen", "▢", "RF-027"),
         CommandInfo("tabla", "Tabla", "▦", "RF-011"),
         CommandInfo("ecuacion", "Ecuación", "π", "RF-019"),
         CommandInfo("referenciaEcuaciones", "Atajos de ecuaciones", null, "RF-022"),

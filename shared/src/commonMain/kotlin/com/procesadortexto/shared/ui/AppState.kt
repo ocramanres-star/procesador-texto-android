@@ -133,6 +133,7 @@ class AppState(
                 show(null)
             }
             contextMenuAt != null -> contextMenuAt = null
+            cropMode -> endCrop()
             equationEdit != null -> cancelEquation()
             findOpen -> closeFind()
             else -> confirmExit = true
@@ -167,6 +168,11 @@ class AppState(
 
     private fun changed() {
         version++
+        // Sin imagen seleccionada no hay nada que recortar.
+        if (cropMode && editor?.selectedImage() == null) {
+            cropMode = false
+            show(null)
+        }
         editor?.notice?.let {
             show(it)
             editor?.notice = null
@@ -1017,7 +1023,10 @@ class AppState(
                 WRAP_OPTIONS.map { (wrap, label) -> MenuOption(label, checked = current == wrap) { editing { setImageWrap(wrap) } } }
             },
         )
-        m["recortar"] = CommandHandler(enabled = onImage) { openCrop() }
+        // Recortar (RF-027): como en Word, tiradores de recorte que se arrastran con el ratón o el dedo.
+        m["recortar"] = CommandHandler(enabled = onImage, checked = { cropMode }) { if (cropMode) endCrop() else startCrop() }
+        m["recortarMedidas"] = CommandHandler(enabled = onImage) { openCrop() }
+        m["bordeImagen"] = CommandHandler(enabled = onImage) { openImageBorder() }
         m["tamanoImagen"] = CommandHandler(enabled = { canEdit() && version.let { editor?.selectedImage() != null } }) { openImageSize() }
         fun table(id: String, op: DocxEditor.() -> Boolean) {
             m[id] = CommandHandler(enabled = { canEdit() && version.let { editor?.inTable() == true } }) { editing(op) }
@@ -1247,6 +1256,50 @@ class AppState(
     private var imageSizePreviewed = false
 
     /** Tamaño de imagen (RF-027): ancho y alto en cm con vista previa en vivo, como el cuadro Párrafo. */
+    /** Borde de imagen abierto (RF-027): el borde que tenía la imagen al abrirlo (en una lista: puede ser null). */
+    var imageBorderDialog by mutableStateOf<List<com.procesadortexto.shared.model.ImageBorder?>?>(null)
+    private var imageBorderPreviewed = false
+
+    fun openImageBorder() {
+        val e = editor ?: return
+        if (e.selectedImage() == null) return
+        imageBorderPreviewed = false
+        imageBorderDialog = listOf(e.selectedImageBorder())
+    }
+
+    /** Vista previa: deshace la anterior y pone el borde [border] (null = sin borde). */
+    fun previewImageBorder(border: com.procesadortexto.shared.model.ImageBorder?) {
+        val e = editor ?: return
+        if (e.readOnly) return
+        if (imageBorderPreviewed) {
+            e.undo()
+            imageBorderPreviewed = false
+        }
+        if (border != imageBorderDialog?.firstOrNull()) {
+            val depth = e.undoDepth
+            e.setImageBorder(border)
+            imageBorderPreviewed = e.undoDepth > depth
+        }
+        keepView = true
+        changed()
+    }
+
+    fun acceptImageBorder() {
+        imageBorderPreviewed = false
+        imageBorderDialog = null
+        focusRequests++
+    }
+
+    fun cancelImageBorder() {
+        if (imageBorderPreviewed) {
+            editor?.undo()
+            imageBorderPreviewed = false
+            changed()
+        }
+        imageBorderDialog = null
+        focusRequests++
+    }
+
     fun openImageSize() {
         val e = editor ?: return
         val img = e.selectedImage() ?: return
@@ -1310,6 +1363,31 @@ class AppState(
         }
     }
 
+    /** Modo recortar (RF-027): la imagen seleccionada muestra tiradores de recorte en lugar de los de tamaño. */
+    var cropMode by mutableStateOf(false)
+
+    fun startCrop() {
+        if (selectedImageItem() == null) return
+        cropMode = true
+        show("Arrastra los tiradores negros para recortar. Esc, Intro o un clic fuera para terminar.")
+        changed()
+    }
+
+    fun endCrop() {
+        if (!cropMode) return
+        cropMode = false
+        show(null)
+        changed()
+    }
+
+    /** Rectángulo de la imagen original entera (sin recortar) de [item], en su página. */
+    fun uncroppedFrame(page: Int, item: ImageItem): ImageFrame {
+        val c = item.crop ?: return ImageFrame(page, item.x, item.y, item.width, item.height)
+        val fullW = item.width / (1f - c.left - c.right)
+        val fullH = item.height / (1f - c.top - c.bottom)
+        return ImageFrame(page, item.x - c.left * fullW, item.y - c.top * fullH, fullW, fullH)
+    }
+
     /** Imagen seleccionada, en la página: marco y tiradores (RF-027). */
     fun selectedImageItem(): Pair<Int, ImageItem>? {
         val e = editor ?: return null
@@ -1326,7 +1404,7 @@ class AppState(
      * Tirador que se arrastra: [hx], [hy] = -1, 0 o 1 (izquierda/centro/derecha, arriba/centro/abajo).
      * 0 y 0 = mover una imagen flotante desde ([startX], [startY]).
      */
-    private class ImageDrag(val page: Int, val item: ImageItem, val hx: Int, val hy: Int, val startX: Float = 0f, val startY: Float = 0f)
+    private class ImageDrag(val page: Int, val item: ImageItem, val hx: Int, val hy: Int, val startX: Float = 0f, val startY: Float = 0f, val crop: Boolean = false)
     private var imageDrag: ImageDrag? = null
 
     /** Se pulsó sobre una imagen: el arrastre no selecciona texto (mover imágenes llega con el ajuste de texto). */
@@ -1334,6 +1412,9 @@ class AppState(
 
     /** Rectángulo provisional mientras se cambia el tamaño: página, x, y, ancho, alto (puntos). */
     var imageResizePreview by mutableStateOf<ImageFrame?>(null)
+
+    /** Posición del texto donde caerá la imagen en línea que se arrastra (RF-012). */
+    var imageDropCaret by mutableStateOf<DocPos?>(null)
 
     private fun imageAt(page: Int, x: Float, y: Float): ImageItem? =
         editor?.pages?.getOrNull(page)?.items?.lastOrNull { it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height } as ImageItem?
@@ -1347,7 +1428,7 @@ class AppState(
             if (hx == 0 && hy == 0) continue
             val cx = item.x + item.width * (hx + 1) / 2f
             val cy = item.y + item.height * (hy + 1) / 2f
-            if (abs(x - cx) <= r && abs(y - cy) <= r) return ImageDrag(page, item, hx, hy)
+            if (abs(x - cx) <= r && abs(y - cy) <= r) return ImageDrag(page, item, hx, hy, crop = cropMode)
         }
         return null
     }
@@ -1363,7 +1444,7 @@ class AppState(
         // Una imagen flotante ya seleccionada se mueve con el dedo.
         val sel = selectedImageItem() ?: return false
         val item = imageAt(page, p.x, y) ?: return false
-        return sel.first == page && item.floating && item.paragraph == sel.second.paragraph && item.offset == sel.second.offset
+        return sel.first == page && item.paragraph == sel.second.paragraph && item.offset == sel.second.offset
     }
 
     private fun resizeFrame(d: ImageDrag, p: PagePointer): ImageFrame {
@@ -1373,6 +1454,17 @@ class AppState(
         while (page > d.page) { page--; y += editor!!.pages[page].height + p.gapPt }
         val it = d.item
         if (d.hx == 0 && d.hy == 0) return ImageFrame(d.page, it.x + p.x - d.startX, it.y + y - d.startY, it.width, it.height)
+        if (d.crop) {
+            // Recorte: cada borde se mueve por separado, sin salirse de la imagen original.
+            val full = uncroppedFrame(d.page, it)
+            var l = it.x
+            var t = it.y
+            var r = it.x + it.width
+            var b = it.y + it.height
+            when (d.hx) { -1 -> l = p.x.coerceIn(full.x, r - 4f); 1 -> r = p.x.coerceIn(l + 4f, full.x + full.width) }
+            when (d.hy) { -1 -> t = y.coerceIn(full.y, b - 4f); 1 -> b = y.coerceIn(t + 4f, full.y + full.height) }
+            return ImageFrame(d.page, l, t, r - l, b - t)
+        }
         val left = it.x
         val top = it.y
         val right = it.x + it.width
@@ -1390,6 +1482,25 @@ class AppState(
         return ImageFrame(d.page, x, ty, w, h)
     }
 
+    /**
+     * Deja visible de la imagen [item] solo el rectángulo [f] (recortar arrastrando, RF-027): el
+     * recorte y el tamaño en un paso de deshacer; una imagen flotante no se mueve de sitio.
+     */
+    private fun applyCropFrame(page: Int, item: ImageItem, f: ImageFrame) {
+        val e = editor ?: return
+        val full = uncroppedFrame(page, item)
+        val crop = com.procesadortexto.shared.model.ImageCrop(
+            ((f.x - full.x) / full.width).coerceIn(0f, 1f),
+            ((f.y - full.y) / full.height).coerceIn(0f, 1f),
+            ((full.x + full.width - f.x - f.width) / full.width).coerceIn(0f, 1f),
+            ((full.y + full.height - f.y - f.height) / full.height).coerceIn(0f, 1f),
+        )
+        if (crop == (item.crop ?: com.procesadortexto.shared.model.ImageCrop(0f, 0f, 0f, 0f))) return
+        // Flotante: el borde que no se ha tocado se queda donde estaba (se desplaza la imagen en el mismo paso).
+        val shift = if (item.floating) (f.x - item.x) to (f.y - item.y) else null
+        editing { setImageCrop(crop, shift) }
+    }
+
     /** Pulsar, arrastrar y soltar sobre la imagen o sus tiradores; true si el puntero era suyo. */
     private fun imagePointer(p: PagePointer): Boolean {
         val e = editor ?: return false
@@ -1405,10 +1516,18 @@ class AppState(
                     imageDrag = handle
                     return true
                 }
-                val item = imageAt(page, p.x, y) ?: return false
+                val item = imageAt(page, p.x, y)
+                val same = item != null && selectedImageItem()?.second?.let { it.paragraph == item.paragraph && it.offset == item.offset } == true
+                // Un clic fuera de la imagen (o en otra) termina el recorte, como en Word.
+                if (cropMode && !same) endCrop()
+                if (item == null) return false
+                // En modo recortar, arrastrar la imagen no la mueve.
+                if (cropMode) return true
                 val sel = e.imageSelection(item.paragraph, item.offset) ?: return false
-                // Una imagen flotante se mueve arrastrándola, como en Word (RF-027).
-                if (item.floating && canEdit()) imageDrag = ImageDrag(page, item, 0, 0, p.x, y)
+                // Una imagen se mueve arrastrándola, como en Word: la flotante a otro sitio de la
+                // página (RF-027) y la que va en línea a otro punto del texto (RF-012).
+                val wasSelected = selectedImageItem()?.second?.let { it.paragraph == item.paragraph && it.offset == item.offset } == true
+                if (canEdit() && (item.floating || !p.touch || wasSelected)) imageDrag = ImageDrag(page, item, 0, 0, p.x, y)
                 composer.reset()
                 desiredX = null
                 contextMenuAt = null
@@ -1422,6 +1541,7 @@ class AppState(
                 if (imagePressed) return true
                 val d = imageDrag ?: return false
                 imageResizePreview = resizeFrame(d, p)
+                if (d.hx == 0 && d.hy == 0 && !d.item.floating) imageDropCaret = hit(p)
                 return true
             }
             PagePointer.Kind.RELEASE -> {
@@ -1431,11 +1551,21 @@ class AppState(
                 }
                 val d = imageDrag ?: return false
                 val f = imageResizePreview
+                val drop = imageDropCaret
                 imageDrag = null
                 imageResizePreview = null
+                imageDropCaret = null
                 if (f != null) {
-                    if (d.hx == 0 && d.hy == 0) {
-                        if (abs(f.x - d.item.x) > 0.5f || abs(f.y - d.item.y) > 0.5f) editing { moveFloatingImage(f.x - d.item.x, f.y - d.item.y) }
+                    if (d.hx == 0 && d.hy == 0 && !d.item.floating) {
+                        if (drop != null) editing { moveInlineImage(drop) }
+                    } else if (d.hx == 0 && d.hy == 0) {
+                        if (abs(f.x - d.item.x) > 0.5f || abs(f.y - d.item.y) > 0.5f) {
+                            // La página y el punto donde se suelta (puede ser otra página).
+                            val (page, y) = pageOf(p)
+                            editing { moveFloatingImageTo(page, f.x, y - (d.startY - d.item.y)) }
+                        }
+                    } else if (d.crop) {
+                        applyCropFrame(d.page, d.item, f)
                     } else {
                         editing { resizeImage(f.width, f.height) }
                     }
@@ -1506,6 +1636,23 @@ class AppState(
             changed()
         }
         val focus = e.selection.focus
+        if (cropMode && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+            endCrop()
+            return true
+        }
+        // Imagen flotante seleccionada: las flechas la mueven (RF-027), como en Word: un paso de
+        // la cuadrícula de dibujo (0,32 cm) o, con Ctrl, un píxel.
+        if (!shift && canEdit() && event.key in ARROWS && selectedImageItem()?.second?.floating == true) {
+            val step = if (ctrl) 0.75f else 9f
+            val (dx, dy) = when (event.key) {
+                Key.DirectionLeft -> -step to 0f
+                Key.DirectionRight -> step to 0f
+                Key.DirectionUp -> 0f to -step
+                else -> 0f to step
+            }
+            editing { moveFloatingImage(dx, dy) }
+            return true
+        }
         when (event.key) {
             Key.DirectionLeft -> {
                 // Al principio de una tabla sin nada encima no hay adónde ir: Intro abre un párrafo (RF-011).
@@ -1569,6 +1716,10 @@ class AppState(
                     brushArmed = false
                     styleBrushArmed = false
                     show(null)
+                    return true
+                }
+                if (cropMode) {
+                    endCrop()
                     return true
                 }
                 if (findOpen) {
@@ -1897,6 +2048,7 @@ class AppState(
             com.procesadortexto.shared.model.ImageWrap.BEHIND to "Detrás del texto",
             com.procesadortexto.shared.model.ImageWrap.IN_FRONT to "Delante del texto",
         )
+        val ARROWS = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
             Key.H to "H", Key.I to "I", Key.J to "J", Key.K to "K", Key.L to "L", Key.M to "M", Key.N to "N",

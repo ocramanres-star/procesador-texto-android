@@ -94,6 +94,13 @@ class ImageItem(
     val crop: com.procesadortexto.shared.model.ImageCrop? = null,
     /** Imagen flotante (wp:anchor): se puede mover arrastrándola. */
     val floating: Boolean = false,
+    /**
+     * Referencias con las que se colocó la imagen flotante (para moverla sin que cambie de sitio al
+     * guardar): izquierda de su columna, principio del párrafo, de la línea y x del carácter ancla.
+     */
+    val anchorRef: FloatArray? = null,
+    /** Contorno de la imagen (a:ln), dibujado centrado en su borde como en Word. */
+    val border: com.procesadortexto.shared.model.ImageBorder? = null,
 ) : PageItem
 
 /**

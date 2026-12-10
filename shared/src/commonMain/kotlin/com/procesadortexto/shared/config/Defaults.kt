@@ -112,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 5,
+  "version": 6,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
@@ -187,8 +187,9 @@ internal object Defaults {
       "nombre": "Formato de imagen",
       "contexto": "imagen",
       "grupos": [
+        { "nombre": "Estilos de imagen", "botones": ["bordeImagen"] },
         { "nombre": "Organizar", "botones": ["ajusteTexto"] },
-        { "nombre": "Tamaño", "botones": ["recortar", "tamanoImagen"] }
+        { "nombre": "Tamaño", "botones": ["recortar", "recortarMedidas", "tamanoImagen"] }
       ]
     }
   ]

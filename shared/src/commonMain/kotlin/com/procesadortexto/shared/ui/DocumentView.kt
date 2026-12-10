@@ -125,6 +125,10 @@ class Overlay(
     val imageFrame: ImageFrame? = null,
     /** Tamaño nuevo mientras se arrastra un tirador. */
     val imagePreview: ImageFrame? = null,
+    /** Dónde quedará una imagen en línea que se arrastra (RF-012): cursor de puntos, como en Word. */
+    val dropCaret: com.procesadortexto.shared.editing.DocPos? = null,
+    /** Modo recortar (RF-027): la imagen original entera; los tiradores pasan a ser de recorte. */
+    val cropFull: ImageFrame? = null,
 )
 
 /** Rectángulo de una imagen en su página, en puntos. */
@@ -323,7 +327,11 @@ private val FIND_COLOR = Color(0x66FFE600)
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
 private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
     overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
-    overlay.imageFrame?.takeIf { it.page == page }?.let { drawImageFrame(it, s, overlay.imagePreview?.takeIf { p -> p.page == page }) }
+    overlay.imageFrame?.takeIf { it.page == page }?.let { f ->
+        val preview = overlay.imagePreview?.takeIf { p -> p.page == page }
+        val full = overlay.cropFull?.takeIf { it.page == page }
+        if (full != null) drawCropFrame(preview ?: f, full, s) else drawImageFrame(f, s, preview)
+    }
     val map = overlay.caretMap ?: return
     for (h in overlay.highlights) {
         for (r in map.selectionRects(page, h)) drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
@@ -339,6 +347,16 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
         for (r in map.selectionRects(page, sel)) {
             drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
         }
+    }
+    overlay.dropCaret?.let { pos ->
+        val placed = map.find(pos) ?: return@let
+        if (placed.page != page) return@let
+        val l = placed.line
+        val x = l.xOf(pos.offset) * s
+        drawLine(
+            Color.Black, Offset(x, (l.baseline - l.ascent) * s), Offset(x, (l.baseline + l.descent) * s), maxOf(1.5f, 0.75f * s),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.5f * s, 1.5f * s)),
+        )
     }
     if (overlay.caretOn && sel.isCollapsed) {
         val placed = map.find(sel.focus) ?: return
@@ -371,6 +389,49 @@ private fun DrawScope.drawImageFrame(f: ImageFrame, s: Float, preview: ImageFram
         drawCircle(Color.White, r, c)
         drawCircle(IMAGE_FRAME_COLOR, r, c, style = Stroke(stroke))
     }
+}
+
+private val CROP_SHADE = Color(0x66000000)
+
+/**
+ * Recortar (RF-027), como en Word: lo que se quita queda sombreado dentro del contorno de la
+ * imagen original, y la parte visible lleva tiradores negros en las esquinas (en L) y en los lados.
+ */
+private fun DrawScope.drawCropFrame(f: ImageFrame, full: ImageFrame, s: Float) {
+    val stroke = maxOf(1f, 0.6f * s)
+    val l = f.x * s
+    val t = f.y * s
+    val r = (f.x + f.width) * s
+    val b = (f.y + f.height) * s
+    val fl = full.x * s
+    val ft = full.y * s
+    val fr = (full.x + full.width) * s
+    val fb = (full.y + full.height) * s
+    // Sombra de lo recortado (cuatro franjas alrededor de lo visible).
+    drawRect(CROP_SHADE, Offset(fl, ft), Size(fr - fl, (t - ft).coerceAtLeast(0f)))
+    drawRect(CROP_SHADE, Offset(fl, b), Size(fr - fl, (fb - b).coerceAtLeast(0f)))
+    drawRect(CROP_SHADE, Offset(fl, t), Size((l - fl).coerceAtLeast(0f), b - t))
+    drawRect(CROP_SHADE, Offset(r, t), Size((fr - r).coerceAtLeast(0f), b - t))
+    drawRect(Color.Gray, Offset(fl, ft), Size(fr - fl, fb - ft), style = Stroke(stroke))
+    drawRect(Color.Black, Offset(l, t), Size(r - l, b - t), style = Stroke(stroke))
+    val arm = minOf(10f * s.coerceIn(1.2f, 2.5f), (r - l) / 3f, (b - t) / 3f)
+    val w = 2.5f * s.coerceIn(1.2f, 2.5f)
+    fun bar(x1: Float, y1: Float, x2: Float, y2: Float) {
+        drawLine(Color.White, Offset(x1, y1), Offset(x2, y2), w + 2f)
+        drawLine(Color.Black, Offset(x1, y1), Offset(x2, y2), w)
+    }
+    // Esquinas en L.
+    for ((cx, dx) in listOf(l to 1f, r to -1f)) for ((cy, dy) in listOf(t to 1f, b to -1f)) {
+        bar(cx, cy, cx + dx * arm, cy)
+        bar(cx, cy, cx, cy + dy * arm)
+    }
+    // Lados.
+    val mx = (l + r) / 2
+    val my = (t + b) / 2
+    bar(mx - arm / 2, t, mx + arm / 2, t)
+    bar(mx - arm / 2, b, mx + arm / 2, b)
+    bar(l, my - arm / 2, l, my + arm / 2)
+    bar(r, my - arm / 2, r, my + arm / 2)
 }
 
 /** Icono de la esquina superior izquierda de la tabla (RF-011): un cuadrito con una cruz, como en Word. */
@@ -548,5 +609,29 @@ private fun DrawScope.drawImageItem(item: ImageItem, bitmap: ImageBitmap?, s: Fl
         drawRect(gray, tl, Size(size.width.toFloat(), size.height.toFloat()), style = Stroke(1f))
         drawLine(gray, tl, br)
         drawLine(gray, Offset(br.x, tl.y), Offset(tl.x, br.y))
+    }
+    item.border?.let { drawImageBorder(item, it, s) }
+}
+
+/** Trazos de a:prstDash, en múltiplos del grosor de la línea (como los dibuja Word). */
+private val DASHES = mapOf(
+    "sysDot" to floatArrayOf(1f, 1f), "sysDash" to floatArrayOf(3f, 1f), "dash" to floatArrayOf(4f, 3f),
+    "dashDot" to floatArrayOf(4f, 3f, 1f, 3f), "lgDash" to floatArrayOf(8f, 3f), "lgDashDot" to floatArrayOf(8f, 3f, 1f, 3f),
+    "lgDashDotDot" to floatArrayOf(8f, 3f, 1f, 3f, 1f, 3f), "sysDashDot" to floatArrayOf(3f, 1f, 1f, 1f),
+    "sysDashDotDot" to floatArrayOf(3f, 1f, 1f, 1f, 1f, 1f),
+)
+
+/** Contorno de una imagen (RF-027): centrado en su borde, con el trazo y la línea doble de Word. */
+private fun DrawScope.drawImageBorder(item: ImageItem, b: com.procesadortexto.shared.model.ImageBorder, s: Float) {
+    val color = Color(b.color.toInt())
+    val w = maxOf(0.5f, b.width * s)
+    val effect = DASHES[b.dash]?.let { d -> PathEffect.dashPathEffect(FloatArray(d.size) { d[it] * w }) }
+    fun rect(inset: Float, width: Float) = drawRect(
+        color, Offset(item.x * s + inset, item.y * s + inset), Size(item.width * s - 2 * inset, item.height * s - 2 * inset),
+        style = Stroke(width, pathEffect = effect),
+    )
+    when (b.compound) {
+        "dbl" -> { rect(-w / 3f, w / 3f); rect(w / 3f, w / 3f) }
+        else -> rect(0f, w)
     }
 }

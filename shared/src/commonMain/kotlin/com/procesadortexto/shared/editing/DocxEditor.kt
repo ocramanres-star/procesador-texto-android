@@ -24,6 +24,7 @@ import com.procesadortexto.shared.model.TextPiece
 import com.procesadortexto.shared.model.Underline
 import com.procesadortexto.shared.model.VerticalPosition
 import kotlin.math.roundToInt
+import kotlin.math.abs
 
 /**
  * Editor de un .docx (Fase 3: RF-005, RF-006, RF-007, RF-008, RF-029).
@@ -3532,24 +3533,25 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
-    /** Dónde está dibujada la imagen del párrafo [i] en [offset]: página, rectángulo y alto de su párrafo. */
-    private fun imageBox(i: Int, offset: Int): Pair<SectionSetup, FloatArray>? {
-        for (page in pages) {
+    /** Dónde está dibujada una imagen: página, esquina y referencias con las que la colocó la maquetación. */
+    private class ImageBox(val page: Int, val sec: SectionSetup, val x: Float, val y: Float, val ref: FloatArray?)
+
+    private fun imageBox(i: Int, offset: Int): ImageBox? {
+        for ((k, page) in pages.withIndex()) {
             val item = page.items.firstOrNull { it is com.procesadortexto.shared.layout.ImageItem && it.paragraph == i && it.offset == offset }
                 as com.procesadortexto.shared.layout.ImageItem? ?: continue
-            val line = page.items.filterIsInstance<com.procesadortexto.shared.layout.CaretLine>().firstOrNull { it.paragraph == i }
-            val paraTop = line?.top ?: item.y
-            return sectionOf(i) to floatArrayOf(item.x, item.y, paraTop)
+            return ImageBox(k, sectionOf(i), item.x, item.y, item.anchorRef)
         }
         return null
     }
 
-    /** Inicio de la zona de referencia horizontal de Word ("column", "margin", "page"…) para la x [x]. */
-    private fun hReference(rel: String, sec: SectionSetup, x: Float): Float = when (rel) {
+    /** Inicio de la zona de referencia horizontal de Word ("column", "margin", "page", "character"…). */
+    private fun hReference(rel: String, sec: SectionSetup, ref: FloatArray?, x: Float): Float = when (rel) {
         "page", "leftMargin" -> 0f
         "rightMargin" -> sec.pageWidth - sec.marginRight
         "margin", "insideMargin", "outsideMargin" -> sec.marginLeft + sec.gutter
-        else -> {
+        "character" -> ref?.get(3) ?: (sec.marginLeft + sec.gutter)
+        else -> ref?.get(0) ?: run {
             val start = sec.marginLeft + sec.gutter
             val step = sec.columnWidth + sec.columnSpace
             val col = if (sec.columns <= 1) 0 else ((x - start) / step).toInt().coerceIn(0, sec.columns - 1)
@@ -3557,11 +3559,40 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
-    private fun vReference(rel: String, sec: SectionSetup, paraTop: Float): Float = when (rel) {
+    private fun vReference(rel: String, sec: SectionSetup, ref: FloatArray?): Float = when (rel) {
         "page", "topMargin" -> 0f
         "margin" -> sec.marginTop
         "bottomMargin" -> sec.pageHeight - sec.marginBottom
-        else -> paraTop
+        "line" -> ref?.get(2) ?: 0f
+        else -> ref?.get(1) ?: 0f
+    }
+
+    /**
+     * Escribe en wp:positionH/V de la imagen flotante del párrafo [i] en [offset] el desplazamiento
+     * que la deja en ([x], [y]) según cómo la coloca la maquetación (sus referencias), y repite hasta
+     * que cuadra. Se llama justo después de un [edit] y forma parte de él (el deshacer copia el XML
+     * al deshacer). Devuelve false si la imagen no se coloca donde se pedía (p. ej. en otra página).
+     */
+    private fun placeAnchorAt(i: Int, offset: Int, page: Int, x: Float, y: Float): Boolean {
+        repeat(3) {
+            val box = imageBox(i, offset) ?: return false
+            val ref = box.ref ?: return false
+            if (abs(box.x - x) < 0.05f && abs(box.y - y) < 0.05f && box.page == page) return true
+            val d = drawingAt(i, offset) ?: return false
+            val f = frameOf(d)?.takeIf { it.localName == "anchor" } ?: return false
+            val wp = f.name.substringBefore(':', "wp")
+            for (axis in listOf("positionH", "positionV")) {
+                val pos = f.childElements.firstOrNull { it.localName == axis } ?: continue
+                val horizontal = axis == "positionH"
+                val rel = attr(pos, "relativeFrom") ?: if (horizontal) "column" else "paragraph"
+                val target = if (horizontal) x - hReference(rel, box.sec, ref, box.x) else y - vReference(rel, box.sec, ref)
+                pos.childElements.toList().forEach { pos.removeChild(it) }
+                pos.addChild(OoxmlEdit.element("$wp:posOffset").apply { addChild(com.procesadortexto.shared.docx.xml.XmlText(emu(target))) })
+            }
+            refresh()
+        }
+        val box = imageBox(i, offset) ?: return false
+        return box.page == page && abs(box.x - x) < 0.5f && abs(box.y - y) < 0.5f
     }
 
     /**
@@ -3578,6 +3609,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val box = imageBox(img.paragraph, img.offset)
         val s = selection
         val wp = f.name.substringBefore(':', "wp")
+        val contour = if (wrap == com.procesadortexto.shared.model.ImageWrap.TIGHT) contourOf(d) else null
         fun e(n: String, vararg a: Pair<String, String>) = OoxmlEdit.element(n, *a)
         return edit(listOf(element(img.paragraph))) {
             val keep = f.childElements.filter { it.localName in setOf("extent", "effectExtent", "docPr", "cNvGraphicFramePr", "graphic") }
@@ -3588,12 +3620,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             } else if (f.localName == "anchor") {
                 nf = f
                 f.childElements.filter { it.localName.startsWith("wrap") }.forEach { f.removeChild(it) }
-                OoxmlEdit.setOrdered(f, wrapElement(wp, wrap), ANCHOR_ORDER)
+                OoxmlEdit.setOrdered(f, wrapElement(wp, wrap, contour), ANCHOR_ORDER)
                 f.setAttribute("behindDoc", if (wrap == com.procesadortexto.shared.model.ImageWrap.BEHIND) "1" else "0")
             } else {
-                val (sec, b) = box ?: (currentSection() to floatArrayOf(0f, 0f, 0f))
-                val hOff = if (box == null) 0f else b[0] - hReference("column", sec, b[0])
-                val vOff = if (box == null) 0f else b[1] - b[2]
+                // Desplazamientos provisionales: placeAnchorAt los ajusta tras maquetar.
+                val hOff = 0f
+                val vOff = 0f
                 val all = root!!.descendantsAndSelf().filter { it.localName == "anchor" }.mapNotNull { attr(it, "relativeHeight")?.toLongOrNull() }
                 val z = ((all.maxOrNull() ?: 251658239L) + 1).toString()
                 nf = e(
@@ -3607,7 +3639,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 keep.forEach { f.removeChild(it) }
                 keep.filter { it.localName == "extent" || it.localName == "effectExtent" }.forEach { nf.addChild(it) }
                 if (nf.childElements.none { it.localName == "effectExtent" }) nf.addChild(e("$wp:effectExtent", "l" to "0", "t" to "0", "r" to "0", "b" to "0"))
-                nf.addChild(wrapElement(wp, wrap))
+                nf.addChild(wrapElement(wp, wrap, contour))
                 keep.filter { it.localName != "extent" && it.localName != "effectExtent" }.forEach { nf.addChild(it) }
             }
             if (nf !== f) {
@@ -3616,46 +3648,129 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 d.addChild(nf, at)
             }
             s
+        }.also { ok ->
+            // Al pasar de en línea a flotante se queda donde estaba, como en Word.
+            if (ok && box != null && f.localName == "inline" && wrap != com.procesadortexto.shared.model.ImageWrap.INLINE) {
+                placeAnchorAt(img.paragraph, img.offset, box.page, box.x, box.y)
+            }
         }
     }
 
-    private fun wrapElement(wp: String, wrap: com.procesadortexto.shared.model.ImageWrap): XmlElement {
+    /** wp:wrapPolygon con el contorno [points] (unidades de 21600 del tamaño de la imagen), como Word. */
+    private fun wrapPolygonElement(wp: String, points: List<Pair<Int, Int>>): XmlElement =
+        OoxmlEdit.element("$wp:wrapPolygon", "edited" to "0").apply {
+            for ((k, pt) in points.withIndex()) {
+                addChild(OoxmlEdit.element(if (k == 0) "$wp:start" else "$wp:lineTo", "x" to pt.first.toString(), "y" to pt.second.toString()))
+            }
+        }
+
+    /** Contorno de la imagen del w:drawing [d] (sus zonas no transparentes, con su recorte), para "Estrecho". */
+    private fun contourOf(d: XmlElement): List<Pair<Int, Int>> {
+        val blip = d.descendantsAndSelf().firstOrNull { it.localName == "blip" }
+        val rid = blip?.attributes?.firstOrNull { it.localName == "embed" }?.value
+        val name = rid?.let { r -> document.pkg.relationships(mainPartName).firstOrNull { it.id == r }?.targetPartName }
+        val bytes = name?.let { document.pkg.part(it)?.originalContent }
+        val r = d.descendantsAndSelf().firstOrNull { it.localName == "srcRect" }
+        fun frac(n: String) = (attr(r, n)?.toFloatOrNull() ?: 0f) / 100000f
+        return ImageContour.polygon(bytes, com.procesadortexto.shared.model.ImageCrop(frac("l"), frac("t"), frac("r"), frac("b")))
+    }
+
+    private fun wrapElement(wp: String, wrap: com.procesadortexto.shared.model.ImageWrap, polygon: List<Pair<Int, Int>>? = null): XmlElement {
         fun e(n: String, vararg a: Pair<String, String>) = OoxmlEdit.element(n, *a)
         return when (wrap) {
             com.procesadortexto.shared.model.ImageWrap.SQUARE -> e("$wp:wrapSquare", "wrapText" to "bothSides")
             com.procesadortexto.shared.model.ImageWrap.TIGHT -> e("$wp:wrapTight", "wrapText" to "bothSides").apply {
-                // Contorno rectangular en unidades de 21600, como el que Word crea para una imagen.
-                addChild(e("$wp:wrapPolygon", "edited" to "0").apply {
-                    addChild(e("$wp:start", "x" to "0", "y" to "0"))
-                    addChild(e("$wp:lineTo", "x" to "0", "y" to "21600"))
-                    addChild(e("$wp:lineTo", "x" to "21600", "y" to "21600"))
-                    addChild(e("$wp:lineTo", "x" to "21600", "y" to "0"))
-                    addChild(e("$wp:lineTo", "x" to "0", "y" to "0"))
-                })
+                addChild(wrapPolygonElement(wp, polygon ?: ImageContour.RECTANGLE))
             }
             com.procesadortexto.shared.model.ImageWrap.TOP_AND_BOTTOM -> e("$wp:wrapTopAndBottom")
             else -> e("$wp:wrapNone")
         }
     }
 
-    /** Mueve la imagen flotante seleccionada [dx], [dy] puntos (arrastrándola, RF-027). */
+    /** Mueve la imagen flotante seleccionada [dx], [dy] puntos en su página (flechas del teclado, RF-027). */
     fun moveFloatingImage(dx: Float, dy: Float): Boolean {
+        val img = selectedImage() ?: return false
+        val box = imageBox(img.paragraph, img.offset) ?: return false
+        return moveFloatingImageTo(box.page, box.x + dx, box.y + dy)
+    }
+
+    /**
+     * Lleva la imagen flotante seleccionada a ([x], [y]) de la página [page] (arrastrándola, RF-027).
+     * Como Word, el ancla pasa al principio del párrafo que queda a la altura de la imagen, y la
+     * posición se guarda respecto a lo que indique su wp:positionH/V, para que Word la vea igual.
+     */
+    fun moveFloatingImageTo(page: Int, x: Float, y: Float): Boolean {
         val img = selectedImage() ?: return false
         if (readOnly) return false
         val d = drawingAt(img.paragraph, img.offset) ?: return false
-        val f = frameOf(d)?.takeIf { it.localName == "anchor" } ?: return false
-        val (sec, b) = imageBox(img.paragraph, img.offset) ?: return false
-        val s = selection
-        val wp = f.name.substringBefore(':', "wp")
-        return edit(listOf(element(img.paragraph))) {
-            for ((axis, pos) in listOf("positionH" to b[0] + dx, "positionV" to b[1] + dy)) {
-                val p = f.childElements.firstOrNull { it.localName == axis } ?: continue
-                val rel = attr(p, "relativeFrom") ?: if (axis == "positionH") "column" else "paragraph"
-                val ref = if (axis == "positionH") hReference(rel, sec, b[0]) else vReference(rel, sec, b[2])
-                p.childElements.toList().forEach { p.removeChild(it) }
-                p.addChild(OoxmlEdit.element("$wp:posOffset").apply { addChild(com.procesadortexto.shared.docx.xml.XmlText(emu(pos - ref))) })
-            }
-            s
+        frameOf(d)?.takeIf { it.localName == "anchor" } ?: return false
+        val pg = pages.getOrNull(page) ?: return false
+        // Dentro de la página: así Word y LibreOffice la dibujan en el mismo sitio.
+        val nx = x.coerceIn(0f, maxOf(0f, pg.width - img.width))
+        val ny = y.coerceIn(0f, maxOf(0f, pg.height - img.height))
+        // Sin un párrafo que empiece en esa página no hay dónde anclarla (Word la dibuja en la página de su ancla).
+        val target = anchorParagraphAt(page, nx, ny) ?: img.paragraph.takeIf { imageBox(it, img.offset)?.page == page } ?: return false
+        var at = DocPos(img.paragraph, img.offset)
+        val ok = edit(listOf(element(img.paragraph), element(target)).distinct()) {
+            if (target != img.paragraph) at = relocateDrawingRaw(img.paragraph, img.offset, DocPos(target, 0)) ?: return@edit null
+            Selection(at, DocPos(at.paragraph, at.offset + 1))
+        }
+        if (!ok) return false
+        placeAnchorAt(at.paragraph, at.offset, page, nx, ny)
+        return true
+    }
+
+    /**
+     * Párrafo al que se ancla una imagen soltada en ([x], [y]) de la página [page]: el último que
+     * empieza en esa página por encima de [y] (en la columna de [x]), o el primero de la página.
+     * Fuera de las tablas, como Word por omisión.
+     */
+    private fun anchorParagraphAt(page: Int, x: Float, y: Float): Int? {
+        val lines = pages.getOrNull(page)?.items?.filterIsInstance<CaretLine>() ?: return null
+        val starts = HashMap<Int, CaretLine>()
+        val earlier = HashSet<Int>()
+        for (k in 0 until page) for (item in pages[k].items) if (item is CaretLine) earlier += item.paragraph
+        for (l in lines) if (l.paragraph !in earlier && l.paragraph !in starts && l.paragraph in paragraphs.indices &&
+            ancestor(element(l.paragraph), "tc") == null) starts[l.paragraph] = l
+        if (starts.isEmpty()) return null
+        val sec = sectionOf(starts.keys.first())
+        fun column(px: Float): Int {
+            if (sec.columns <= 1) return 0
+            val step = sec.columnWidth + sec.columnSpace
+            return ((px - sec.marginLeft - sec.gutter) / step).toInt().coerceIn(0, sec.columns - 1)
+        }
+        val col = column(x)
+        val sameColumn = starts.filter { (_, l) -> column(l.xs.firstOrNull() ?: 0f) == col }.ifEmpty { starts }
+        return sameColumn.filter { it.value.top <= y }.maxByOrNull { it.key }?.key ?: sameColumn.minByOrNull { it.key }?.key
+    }
+
+    /**
+     * Quita la imagen (su w:drawing, o el nodo que la contiene) de [paragraph] en [offset] y la pone en
+     * [to], con el formato del texto de allí. Devuelve dónde ha quedado. Solo dentro de un [edit].
+     */
+    private fun relocateDrawingRaw(paragraph: Int, offset: Int, to: DocPos): DocPos? {
+        val piece = view.scan(element(paragraph)).pieces.firstOrNull { it.start == offset && it.length == 1 && it.kind == PieceKind.ATOM } ?: return null
+        val copy = piece.node.deepCopy()
+        deleteInParagraph(element(paragraph), offset, offset + 1)
+        val dest = if (to.paragraph == paragraph && to.offset > offset) DocPos(paragraph, to.offset - 1) else to
+        insertNodesRaw(raw(dest), listOf(copy), 1, emptyList())
+        return dest
+    }
+
+    /**
+     * Arrastrar una imagen en línea (RF-012): como en Word, se quita de donde estaba y se pone en
+     * [to], la posición del texto donde se suelta. Queda seleccionada.
+     */
+    fun moveInlineImage(to: DocPos): Boolean {
+        val img = selectedImage() ?: return false
+        if (readOnly) return false
+        val d = drawingAt(img.paragraph, img.offset) ?: return false
+        if (frameOf(d)?.localName != "inline") return false
+        if (to.paragraph == img.paragraph && (to.offset == img.offset || to.offset == img.offset + 1)) return false
+        if (to.paragraph !in paragraphs.indices) return false
+        return edit(listOf(element(img.paragraph), element(to.paragraph)).distinct()) {
+            val at = relocateDrawingRaw(img.paragraph, img.offset, to) ?: return@edit null
+            Selection(at, DocPos(at.paragraph, at.offset + 1))
         }
     }
 
@@ -3663,7 +3778,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * Recorta la imagen seleccionada (RF-027) como Word: a:srcRect con lo que se quita de cada lado
      * (en milésimas de porcentaje) y el tamaño visible cambia en proporción, sin deformarla.
      */
-    fun setImageCrop(crop: com.procesadortexto.shared.model.ImageCrop): Boolean {
+    fun setImageCrop(crop: com.procesadortexto.shared.model.ImageCrop, shift: Pair<Float, Float>? = null): Boolean {
         val img = selectedImage() ?: return false
         if (readOnly) return false
         if (crop.left < 0 || crop.top < 0 || crop.right < 0 || crop.bottom < 0 || crop.left + crop.right >= 0.99f || crop.top + crop.bottom >= 0.99f) return false
@@ -3677,7 +3792,22 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val h = fullH * (1f - crop.top - crop.bottom)
         val s = selection
         val a = blipFill.name.substringBefore(':', "a").let { if (it == "pic") prefixFor(A_NS, "a") else it }
+        val box = if (shift != null) imageBox(img.paragraph, img.offset) else null
         return edit(listOf(element(img.paragraph))) {
+            // Al recortar por la izquierda o por arriba, la imagen flotante se desplaza lo recortado.
+            val anchor = frameOf(d)?.takeIf { it.localName == "anchor" }
+            if (shift != null && box != null && anchor != null) {
+                val wp = anchor.name.substringBefore(':', "wp")
+                for ((axis, delta) in listOf("positionH" to shift.first, "positionV" to shift.second)) {
+                    if (abs(delta) < 0.01f) continue
+                    val pos = anchor.childElements.firstOrNull { it.localName == axis } ?: continue
+                    val horizontal = axis == "positionH"
+                    val rel = attr(pos, "relativeFrom") ?: if (horizontal) "column" else "paragraph"
+                    val now = if (horizontal) box.x - hReference(rel, box.sec, box.ref, box.x) else box.y - vReference(rel, box.sec, box.ref)
+                    pos.childElements.toList().forEach { pos.removeChild(it) }
+                    pos.addChild(OoxmlEdit.element("$wp:posOffset").apply { addChild(com.procesadortexto.shared.docx.xml.XmlText(emu(now + delta))) })
+                }
+            }
             old?.let { blipFill.removeChild(it) }
             if (!crop.isEmpty) {
                 fun v(x: Float) = (x * 100000f).roundToInt().toString()
@@ -3686,6 +3816,59 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 blipFill.addChild(rect, blipFill.indexOf(blipFill.childElements[blip]) + 1)
             }
             setExtent(d, w, h)
+            // "Estrecho": el contorno sigue a la parte que queda visible.
+            frameOf(d)?.childElements?.firstOrNull { it.localName == "wrapTight" }?.let { tight ->
+                val wp = tight.name.substringBefore(':', "wp")
+                tight.childElements.filter { it.localName == "wrapPolygon" }.forEach { tight.removeChild(it) }
+                tight.addChild(wrapPolygonElement(wp, contourOf(d)))
+            }
+            s
+        }
+    }
+
+    /** Contorno (borde) de la imagen seleccionada, o null si no tiene (RF-027). */
+    fun selectedImageBorder(): com.procesadortexto.shared.model.ImageBorder? {
+        val img = selectedImage() ?: return null
+        val d = drawingAt(img.paragraph, img.offset) ?: return null
+        val ln = picShapeProps(d)?.childElements?.firstOrNull { it.localName == "ln" } ?: return null
+        if (ln.childElements.any { it.localName == "noFill" }) return null
+        val rgb = ln.descendantsAndSelf().firstOrNull { it.localName == "srgbClr" }?.let { attr(it, "val")?.toLongOrNull(16) } ?: 0L
+        val width = (attr(ln, "w")?.toFloatOrNull() ?: 9525f) / 12700f
+        val dash = ln.childElements.firstOrNull { it.localName == "prstDash" }?.let { attr(it, "val") } ?: "solid"
+        return com.procesadortexto.shared.model.ImageBorder(width, 0xFF000000L or rgb, dash, attr(ln, "cmpd") ?: "sng")
+    }
+
+    private fun picShapeProps(d: XmlElement): XmlElement? =
+        d.descendantsAndSelf().firstOrNull { it.localName == "spPr" && it.parent?.localName == "pic" }
+
+    /**
+     * Contorno de la imagen seleccionada (RF-027), como "Contorno de imagen" de Word: a:ln en
+     * pic:spPr con su grosor (EMU), línea compuesta, color (a:solidFill) y trazo (a:prstDash).
+     * null lo quita.
+     */
+    fun setImageBorder(border: com.procesadortexto.shared.model.ImageBorder?): Boolean {
+        val img = selectedImage() ?: return false
+        if (readOnly) return false
+        val d = drawingAt(img.paragraph, img.offset) ?: return false
+        val spPr = picShapeProps(d) ?: return false
+        if (border == selectedImageBorder()) return false
+        val s = selection
+        val a = spPr.name.substringBefore(':', "a").let { if (it == "pic") prefixFor(A_NS, "a") else it }
+        fun e(n: String, vararg at: Pair<String, String>) = OoxmlEdit.element(n, *at)
+        return edit(listOf(element(img.paragraph))) {
+            spPr.childElements.filter { it.localName == "ln" }.forEach { spPr.removeChild(it) }
+            if (border != null) {
+                val ln = e("$a:ln", "w" to emu(border.width))
+                if (border.compound != "sng") ln.setAttribute("cmpd", border.compound)
+                ln.addChild(e("$a:solidFill").apply {
+                    addChild(e("$a:srgbClr", "val" to (border.color and 0xFFFFFFL).toString(16).uppercase().padStart(6, '0')))
+                })
+                if (border.dash != "solid") ln.addChild(e("$a:prstDash", "val" to border.dash))
+                // Tras la geometría y el relleno, antes de los efectos (orden de CT_ShapeProperties).
+                val before = setOf("xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
+                val last = spPr.childElements.lastOrNull { it.localName in before }
+                spPr.addChild(ln, if (last == null) 0 else spPr.indexOf(last) + 1)
+            }
             s
         }
     }
