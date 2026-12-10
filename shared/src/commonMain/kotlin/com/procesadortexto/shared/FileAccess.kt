@@ -7,10 +7,18 @@ import com.procesadortexto.shared.config.ConfigStorage
  * Un archivo elegido por el usuario para abrir. [read] se llama fuera del hilo de la interfaz.
  * [write], si existe, guarda encima del mismo archivo (Guardar, RF-003).
  */
-class PickedFile(val name: String, val write: ((ByteArray) -> Unit)? = null, val read: () -> ByteArray)
+class PickedFile(
+    val name: String,
+    val write: ((ByteArray) -> Unit)? = null,
+    /** Dónde está, para volver a abrirlo desde Recientes (RF-040) y para su historial (RF-032): URI o ruta; null si no se puede. */
+    val location: String? = null,
+    /** Dónde está, para mostrarlo (carpeta, Drive, OneDrive…). */
+    val place: String = "",
+    val read: () -> ByteArray,
+)
 
 /** Un destino elegido por el usuario para guardar. [write] se llama fuera del hilo de la interfaz. */
-class SaveTarget(val name: String, val write: (ByteArray) -> Unit)
+class SaveTarget(val name: String, val location: String? = null, val place: String = "", val write: (ByteArray) -> Unit)
 
 /**
  * Selectores de archivos de cada plataforma: en Android, el selector del sistema
@@ -25,6 +33,9 @@ interface FileAccess {
 
     /** Elige otra carpeta para los archivos de configuración y la recuerda. */
     fun pickConfigFolder(onPicked: (ConfigStorage?) -> Unit) = onPicked(null)
+
+    /** Vuelve a abrir un documento reciente por su [PickedFile.location] (RF-040); null si ya no se puede (sin permiso, borrado…). */
+    fun reopen(location: String): PickedFile? = null
 
     /** Elige una imagen para Insertar > Imagen (RF-012): en Android, el selector del sistema. */
     fun pickImage(onPicked: (PickedFile?) -> Unit) = onPicked(null)

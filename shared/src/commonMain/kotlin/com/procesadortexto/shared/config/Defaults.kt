@@ -112,13 +112,13 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 6,
+  "version": 7,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
       "nombre": "Archivo",
       "grupos": [
-        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "guardar", "guardarComo", "guardarComoPlantilla"] },
+        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "recientes", "guardar", "guardarComo", "guardarComoPlantilla"] },
         { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
         { "nombre": "Versiones", "botones": ["historialVersiones"] },
         { "nombre": "Configuración", "botones": ["opciones", "recargarConfiguracion"] }

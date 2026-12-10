@@ -29,6 +29,7 @@ object CommandCatalog {
         CommandInfo("nuevo", "Nuevo", null, "RF-001"),
         CommandInfo("nuevoDesdePlantilla", "Nuevo desde plantilla", null, "RF-041"),
         CommandInfo("abrir", "Abrir", "📂", "RF-002"),
+        CommandInfo("recientes", "Recientes", null, "RF-040"),
         CommandInfo("guardar", "Guardar", "💾", "RF-003"),
         CommandInfo("guardarComo", "Guardar como", null, "RF-003"),
         CommandInfo("guardarComoPlantilla", "Guardar como plantilla", null, "RF-041"),

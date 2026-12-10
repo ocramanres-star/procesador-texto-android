@@ -21,3 +21,8 @@ actual fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer
     }
     return androidx.compose.ui.input.pointer.PointerIcon(java.awt.Cursor(type))
 }
+
+actual fun nowMillis(): Long = System.currentTimeMillis()
+
+actual fun formatDateTime(millis: Long): String =
+    java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", java.util.Locale("es", "ES")).format(java.util.Date(millis))

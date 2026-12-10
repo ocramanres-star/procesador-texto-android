@@ -30,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -80,6 +82,7 @@ import com.procesadortexto.shared.ui.ParagraphDialog
 import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
 import com.procesadortexto.shared.ui.EquationBar
+import com.procesadortexto.shared.ui.EquationShortcutsDialog
 import com.procesadortexto.shared.ui.EquationPane
 import com.procesadortexto.shared.ui.MovableDialog
 import com.procesadortexto.shared.ui.SymbolDialog
@@ -108,6 +111,12 @@ import com.procesadortexto.shared.ui.softKeyboardInput
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.Font
 import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.AlertDialog
+import com.procesadortexto.shared.ui.VersionHistoryDialog
+import com.procesadortexto.shared.ui.VersionPreviewDialog
 
 /**
  * Pantalla principal (Fase 3): cinta de pestañas (RF-015, RF-016), documento paginado y
@@ -117,10 +126,24 @@ import kotlin.math.roundToInt
  * [incomingFile] es un archivo recibido desde "Abrir con" de Android (RF-002).
  */
 @Composable
-fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: ConfigStorage = MemoryConfigStorage(), lastCrash: String? = null) {
+fun App(
+    files: FileAccess,
+    incomingFile: PickedFile? = null,
+    configStorage: ConfigStorage = MemoryConfigStorage(),
+    lastCrash: String? = null,
+    /** Almacenamiento privado: autoguardado, recientes e historial (RF-004, RF-040, RF-032). */
+    dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
+) {
     var crashReport by remember { mutableStateOf(lastCrash) }
     val scope = rememberCoroutineScope()
-    val state = remember { AppState(files, configStorage, scope).also { it.loadConfig() } }
+    val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); it.checkRecovery() } }
+    // Autoguardado (RF-004): cada 30 s, una copia de recuperación si hay cambios sin guardar.
+    LaunchedEffect(state) {
+        while (true) {
+            kotlinx.coroutines.delay(AUTOSAVE_MS)
+            state.autosave()
+        }
+    }
     @Suppress("DEPRECATION")
     val clipboardManager: ClipboardManager = LocalClipboardManager.current
     state.clipboard = remember(clipboardManager) {
@@ -188,6 +211,20 @@ fun App(files: FileAccess, incomingFile: PickedFile? = null, configStorage: Conf
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
             state.imageSizeDialog?.let {
                 ImageSizeDialog(it, onPreview = state::previewImageSize, onAccept = state::acceptImageSize, onCancel = state::cancelImageSize)
+            }
+            state.recovery?.let { r ->
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text("Recuperar documento") },
+                    text = { Text("La app se cerró con cambios sin guardar en ${r.name}. Hay una copia del ${com.procesadortexto.shared.formatDateTime(r.time)}. ¿Quieres recuperarla?") },
+                    confirmButton = { TextButton(onClick = state::recover) { Text("Recuperar") } },
+                    dismissButton = { TextButton(onClick = state::discardRecovery) { Text("Descartar") } },
+                )
+            }
+            if (state.historyOpen) VersionHistoryDialog(state)
+            state.versionPreview?.let { (v, editor) -> VersionPreviewDialog(state, v, editor) }
+            if (state.equationShortcutsOpen) {
+                EquationShortcutsDialog(state.config.symbols, onInsert = { state.insertEquationSymbol(it) }) { state.equationShortcutsOpen = false }
             }
             state.imageBorderDialog?.let {
                 ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
@@ -404,6 +441,23 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     Button(enabled = !state.busy, onClick = { state.run("nuevo") }) { Text("Documento en blanco", maxLines = 1, softWrap = false) }
                     OutlinedButton(enabled = !state.busy, onClick = { state.run("abrir") }) { Text("Abrir .docx…", maxLines = 1, softWrap = false) }
                 }
+                // Documentos recientes (RF-040), con su ubicación y la fecha.
+                val recents = state.recentDocuments()
+                if (recents.isNotEmpty()) {
+                    Text("Recientes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 24.dp, bottom = 4.dp))
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = 640.dp).heightIn(max = 360.dp)) {
+                        items(recents.size) { k ->
+                            val r = recents[k]
+                            Column(Modifier.fillMaxWidth().clickable(enabled = !state.busy) { state.openRecent(r) }.padding(vertical = 6.dp, horizontal = 8.dp)) {
+                                Text(r.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, softWrap = false)
+                                Text(
+                                    listOf(r.place, com.procesadortexto.shared.formatDateTime(r.time)).filter { it.isNotEmpty() }.joinToString("  ·  "),
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         } else {
             val e = doc.editor
@@ -465,6 +519,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     imageFrame = state.selectedImageItem()?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
                     imagePreview = state.imageResizePreview,
                     dropCaret = state.imageDropCaret,
+                    equationFrame = state.editingEquationFrame(),
                     cropFull = if (state.cropMode) state.selectedImageItem()?.let { (p, it) -> state.uncroppedFrame(p, it) } else null,
                     pointerIcon = state.hoverImage?.let { (hx, hy) -> com.procesadortexto.shared.imagePointerIcon(hx, hy) }
                         ?: PointerIcon.Default.takeIf { state.hoverOnImage } ?: when (state.hoverZone) {
@@ -498,25 +553,34 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
                             (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
                             (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
+                        // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.
+                        var openSub by remember { mutableStateOf<String?>(null) }
                         for ((id, label) in allItems) {
                             val shortcut = state.config.shortcuts.label(id)
                             val handler = state.handlers[id]
                             val sub = handler?.menu
+                            val hover = remember { MutableInteractionSource() }
+                            val hovered by hover.collectIsHoveredAsState()
+                            LaunchedEffect(hovered) { if (hovered) openSub = if (sub != null) id else null }
                             if (sub != null) {
-                                // Submenú (p. ej. Ajustar texto de una imagen, como en Word).
-                                var open by remember { mutableStateOf(false) }
                                 Box {
                                     DropdownMenuItem(
                                         text = { Text("$label   ▸", maxLines = 1, softWrap = false) },
-                                        enabled = handler.enabled() ,
-                                        onClick = { open = true },
+                                        enabled = handler.enabled(),
+                                        onClick = { openSub = id },
+                                        interactionSource = hover,
                                     )
-                                    DropdownMenu(expanded = open, onDismissRequest = { open = false }, offset = DpOffset(160.dp, (-40).dp)) {
+                                    DropdownMenu(
+                                        expanded = openSub == id,
+                                        onDismissRequest = { if (openSub == id) openSub = null },
+                                        offset = DpOffset(160.dp, (-40).dp),
+                                        properties = androidx.compose.ui.window.PopupProperties(focusable = false),
+                                    ) {
                                         for (o in sub()) {
                                             DropdownMenuItem(
                                                 text = { Text((if (o.checked) "✓ " else "    ") + o.label, maxLines = 1, softWrap = false) },
                                                 onClick = {
-                                                    open = false
+                                                    openSub = null
                                                     state.contextMenuAt = null
                                                     o.action()
                                                 },
@@ -533,6 +597,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                                     state.contextMenuAt = null
                                     state.run(id)
                                 },
+                                interactionSource = hover,
                             )
                         }
                     }
@@ -602,3 +667,6 @@ internal fun suggestedCopyName(name: String): String {
     val dot = name.lastIndexOf('.')
     return if (dot > 0) name.substring(0, dot) + " (copia)" + name.substring(dot) else "$name (copia).docx"
 }
+
+/** Cada cuánto se hace la copia de recuperación (RF-004: se pierden como mucho 30 s). */
+private const val AUTOSAVE_MS = 30_000L

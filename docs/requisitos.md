@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.23 · 2026-12-10 · Ocram
+Versión 0.24 · 2026-12-10 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -53,7 +53,7 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-001 | Crear un documento nuevo en blanco | Debe | Confirmado | Se crea un .docx válido que Word abre sin avisos de reparación |
 | RF-002 | Abrir documentos .docx y .txt desde el almacenamiento de Android, desde cualquier gestor de archivos y desde apps tipo OneDrive o Drive; la app aparece como opción en "Abrir con" | Debe | Confirmado | Un .docx tocado en el gestor de archivos y en OneDrive se abre en la app; un archivo de 50 páginas abre en menos de 3 s |
 | RF-003 | Guardar (Ctrl+S) y Guardar como en .docx, en local o en el proveedor de origen | Debe | Confirmado | El archivo guardado abre en Word sin avisos y supera la prueba de ida y vuelta (DOCX-001) |
-| RF-004 | Autoguardado y recuperación tras cierre inesperado | Debe | Confirmado | Tras forzar el cierre, se recupera el trabajo con una pérdida máxima de 30 s |
+| RF-004 | Autoguardado y recuperación tras cierre inesperado: cada 30 s se guarda una copia de recuperación en el almacenamiento privado de la app (no en el archivo); al abrir la app tras un cierre sin guardar se ofrece Recuperar o Descartar, y lo recuperado se guarda en el archivo original | Debe | Confirmado | Tras forzar el cierre, se recupera el trabajo con una pérdida máxima de 30 s |
 | RF-005 | Editar texto: escribir, borrar, seleccionar, copiar (Ctrl+C), cortar (Ctrl+X) y pegar (Ctrl+V) | Debe | Confirmado | Pegar desde otra app conserva negrita, cursiva y enlaces |
 | RF-006 | Deshacer (Ctrl+Z) y rehacer (Ctrl+Y) | Debe | Confirmado | Al menos 100 pasos por sesión |
 | RF-007 | Formato de carácter: negrita (Ctrl+N), cursiva (Ctrl+I), subrayado (Ctrl+U), fuente, tamaño, tachado, color, resaltado, superíndice y subíndice | Debe | Confirmado | Cada atributo aplicado se ve igual al abrir el archivo en Word |
@@ -68,10 +68,10 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-016 | Pestaña Inicio con las herramientas de edición típicas de Word | Debe | Confirmado | Ver sección Interfaz de usuario |
 | RF-017 | Panel de navegación a la izquierda con los títulos del documento, que se puede ocultar o mostrar | Debe | Confirmado | Al tocar un título el documento salta a él; el panel se actualiza al editar títulos |
 | RF-018 | Generar un índice al inicio del documento con los títulos, como campo TOC de Word con números de página y botón Actualizar; también se actualiza con el clic derecho sobre el índice | Debe | Confirmado | El índice se ve igual en Word y Word lo puede actualizar |
-| RF-019 | Editor de ecuaciones como el de Word, guardado como ecuación nativa (OMML), editable en cualquier momento, incluidas las creadas en Word | Debe | Confirmado | Una ecuación creada en la app se edita en Word y viceversa |
+| RF-019 | Editor de ecuaciones como el de Word, guardado como ecuación nativa (OMML), editable en cualquier momento, incluidas las creadas en Word. Como en Word, la ecuación se escribe directamente en el documento (ya construida, en un recuadro); una barra bajo la cinta muestra a la vez el texto sin construir (formato lineal), que también se puede editar. Intro o salir con las flechas acepta; Esc cancela | Debe | Confirmado | Una ecuación creada en la app se edita en Word y viceversa |
 | RF-020 | Atajos de texto para símbolos de ecuaciones como en Word (p. ej. \alpha o \frac seguido de espacio) | Debe | Confirmado | Los atajos de la autocorrección matemática de Word producen el mismo símbolo o estructura |
 | RF-021 | Panel ocultable con los símbolos y estructuras de ecuación más típicos; al pasar el ratón se muestra el atajo de cada uno | Debe | Confirmado | Cada botón del panel muestra su atajo en un tooltip |
-| RF-022 | Documento de referencia con el atajo de cada símbolo, generado desde simbolos.json | Debe | Confirmado | Panel, tooltips y referencia muestran siempre los mismos atajos |
+| RF-022 | Documento de referencia con el atajo de cada símbolo, generado desde simbolos.json; en el panel de símbolos, "Todos los atajos" abre un cuadro con buscador (sin cerrar el documento) y un clic inserta el símbolo | Debe | Confirmado | Panel, tooltips y referencia muestran siempre los mismos atajos |
 | RF-023 | Atajos de teclado configurables en atajos.json; cualquier herramienta de la cinta se puede asignar a un atajo | Debe | Confirmado | Ver sección Atajos de teclado |
 | RF-024 | Idioma de la distribución del teclado físico elegible en un menú; por defecto español de España | Debe | Confirmado | Con un teclado español, ñ, tildes y símbolos salen como en Windows |
 | RF-025 | Cambiar el símbolo que produce una tecla desde el archivo teclado.json | Debe | Confirmado | Un cambio en el archivo surte efecto al recargar la configuración o reiniciar la app |
@@ -89,7 +89,7 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-037 | Hipervínculos: insertar y editar (Ctrl+K), abrir con Ctrl+clic como Word | Debe | Confirmado | Ver DOCX-008 |
 | RF-038 | Notas al pie: insertar, editar y renumerar automáticamente | Debe | Confirmado | Ver DOCX-011 |
 | RF-039 | Copiar formato (brocha; Ctrl+Mayús+C y Ctrl+Mayús+V como Word) y pegado especial (mantener formato, combinar formato, solo texto) | Debe | Confirmado | Pegar como solo texto aplica el estilo del párrafo destino |
-| RF-040 | Documentos recientes en la pantalla de inicio, con fecha y ubicación | Debe | Confirmado | Tocar un documento reciente lo abre aunque esté en OneDrive, si el permiso sigue vigente |
+| RF-040 | Documentos recientes en la pantalla de inicio y en Archivo > Recientes, con fecha y ubicación (los 20 últimos) | Debe | Confirmado | Tocar un documento reciente lo abre aunque esté en OneDrive, si el permiso sigue vigente |
 | RF-041 | Plantillas: crear un documento a partir de una plantilla (.dotx y .docx) y guardar un documento como plantilla | Debe | Confirmado | Un .dotx de Word abre como documento nuevo con sus estilos |
 | RF-042 | Insertar símbolo: cuadro con caracteres especiales y símbolos usados recientemente | Debe | Confirmado | El símbolo insertado se ve igual en Word |
 | RF-043 | Pies de figura y tabla numerados automáticamente y referencias cruzadas a títulos, figuras y tablas | Debe | Confirmado | Los pies y referencias son campos nativos de Word y se actualizan igual en Word |
@@ -199,7 +199,7 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 | Tamaño | Recortar (tiradores), Recortar con medidas, ancho y alto, mantener proporción, restablecer tamaño |
 | Organizar | Ajuste al texto (en línea, cuadrado, estrecho, arriba y abajo, detrás, delante), posición y alineación en la página |
 
-**Historial de versiones (RF-032):** en la pestaña Archivo: ver historial, previsualizar una versión, restaurar, guardar una copia de una versión como archivo nuevo.
+**Historial de versiones (RF-032):** en la pestaña Archivo (Historial): ver historial, previsualizar una versión, restaurar, guardar una copia de una versión como archivo nuevo.
 
 **Barra inferior:** página actual y total, número de palabras, idioma del corrector y control de zoom (RF-034, RF-035, RF-036).
 
@@ -211,7 +211,7 @@ La interfaz imita a Word de escritorio: una cinta de pestañas arriba, el docume
 - Doble clic selecciona una palabra; triple clic selecciona el párrafo; Ctrl + clic selecciona la frase (como en Word).
 - Ctrl + flechas mueve por palabras y párrafos; Inicio y Fin van al principio y final de línea; Ctrl+A selecciona todo.
 - Clic en el margen izquierdo selecciona la línea; arrastrar con el ratón selecciona texto.
-- Rueda del ratón para desplazarse; botón derecho abre un menú contextual; el puntero cambia a cursor de texto sobre el documento.
+- Rueda del ratón para desplazarse; botón derecho abre un menú contextual, cuyos submenús se abren al pasar el ratón por encima (con el dedo, al tocarlos); el puntero cambia a cursor de texto sobre el documento.
 - Ningún gesto táctil es necesario cuando se usa ratón y teclado. Para usar la tablet sin ellos existe el modo táctil (RF-048), que se activa a mano.
 
 ## Atajos de teclado
@@ -374,6 +374,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-10 | 0.24 | Tras probar la 0.17.1: submenús del clic derecho al pasar el ratón; RF-019 (ecuaciones escritas en el documento, la barra muestra el texto sin construir); RF-022 ("Todos los atajos" en un cuadro); detalle de RF-004 (autoguardado cada 30 s y recuperación), RF-040 (Archivo > Recientes) y RF-032 |
 | 2026-12-10 | 0.23 | Tras probar la 0.17.0: RF-027 (arrastrar imágenes en línea; mover flotantes con las flechas; el ancla sigue a la imagen y la posición se conserva en Word; Estrecho sigue el contorno; recorte con tiradores; Borde de imagen; Ajustar texto y Borde en el clic derecho) |
 | 2026-12-09 | 0.22 | Tras probar la 0.15.0: RF-027 (cuadro Tamaño de imagen con ▲▼, proporción bloqueable, Restablecer y vista previa; Recortar en el clic derecho; puntero sobre los tiradores; copiar y pegar conserva los cambios) |
 | 2026-12-09 | 0.21 | Tras probar la 0.14.0: RF-031 (la etiqueta de un salto llega solo hasta el borde de su columna), RF-059 (tamaño de toda la cinta en Opciones), RF-060 (arranca en pantalla completa y botón en la cinta para cambiarla); Índice se queda solo en Referencias |

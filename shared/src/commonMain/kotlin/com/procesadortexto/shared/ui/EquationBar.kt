@@ -41,40 +41,20 @@ import com.procesadortexto.shared.math.LinearMath
 import kotlinx.coroutines.delay
 
 /**
- * Editor de ecuaciones (RF-019, RF-020): una barra bajo la cinta donde se escribe la ecuación
- * en el formato lineal de Word (x^2, a/b, √(x), \alpha + espacio…); el documento la muestra
- * ya construida mientras se escribe. Intro acepta, Esc cancela y Tab salta al siguiente hueco.
+ * Editor de ecuaciones (RF-019, RF-020): la ecuación se escribe en el propio documento, como en
+ * Word, que la muestra ya construida; esta barra bajo la cinta enseña el texto sin construir
+ * (formato lineal: x^2, a/b, √(x), \alpha + espacio…) y también deja escribir en él.
+ * Intro acepta, Esc cancela y Tab salta al siguiente hueco.
  */
 @Composable
 fun EquationBar(state: AppState) {
     val edit = state.equationEdit ?: return
-    val focus = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }
-    var value by remember(edit) { mutableStateOf(TextFieldValue(edit.initial, TextRange(0, edit.initial.length))) }
     val families = rememberDocumentFontFamilies()
     val mathFont = families[BundledFonts.MATH_KEY]
+    val value = state.equationValue
 
-    fun set(v: TextFieldValue) {
-        value = v
-        state.equationText = v.text
-    }
-
-    // Lo que manda el panel de ecuaciones entra en el cursor (o en lugar de lo seleccionado).
-    LaunchedEffect(state.equationInsert) {
-        val text = state.equationInsert ?: return@LaunchedEffect
-        val r = LinearMath.insert(value.text, value.selection.min, value.selection.max, text)
-        set(TextFieldValue(r.text, TextRange(r.start, r.end)))
-        state.equationInsert = null
-    }
-    LaunchedEffect(state.equationFocusRequests) {
-        repeat(20) {
-            withFrameNanos { }
-            if (focused) return@LaunchedEffect
-            runCatching { focus.requestFocus() }
-        }
-    }
     // Vista previa en el documento, sin rehacerla en cada tecla si se escribe deprisa.
-    LaunchedEffect(value.text) {
+    LaunchedEffect(value.text, edit) {
         delay(120)
         state.previewEquation(value.text)
     }
@@ -92,7 +72,7 @@ fun EquationBar(state: AppState) {
             Key.Tab -> {
                 val from = if (ev.isShiftPressed) 0 else value.selection.max
                 LinearMath.nextPlaceholder(value.text, from)?.let { k ->
-                    value = value.copy(selection = TextRange(k, k + LinearMath.PLACEHOLDER.length))
+                    state.editEquationValue(value.copy(selection = TextRange(k, k + LinearMath.PLACEHOLDER.length)))
                 }
                 true
             }
@@ -107,16 +87,12 @@ fun EquationBar(state: AppState) {
         ) {
             OutlinedTextField(
                 value,
-                { v ->
-                    // Autocorrección: "\alpha" + espacio → α; "\frac" + espacio → fracción con huecos.
-                    val grew = v.text.length == value.text.length + 1 && v.selection.collapsed
-                    val fixed = if (grew) LinearMath.autocorrect(v.text, v.selection.start, state.equationShortcuts) else null
-                    set(if (fixed != null) TextFieldValue(fixed.text, TextRange(fixed.start, fixed.end)) else v)
-                },
-                label = { Text("Ecuación (formato lineal)", maxLines = 1) },
+                // Autocorrección: "\alpha" + espacio → α; "\frac" + espacio → fracción con huecos.
+                { v -> state.editEquationValue(v) },
+                label = { Text("Ecuación (texto sin construir)", maxLines = 1) },
                 singleLine = true,
                 textStyle = TextStyle(fontFamily = mathFont, fontSize = 18.sp),
-                modifier = Modifier.widthIn(min = 320.dp, max = 640.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused }.then(keys),
+                modifier = Modifier.widthIn(min = 320.dp, max = 640.dp).then(keys),
             )
             TextButton(onClick = { state.acceptEquation(value.text) }) { Text("Aceptar", maxLines = 1, softWrap = false) }
             TextButton(onClick = { state.cancelEquation() }) { Text("Cancelar", maxLines = 1, softWrap = false) }

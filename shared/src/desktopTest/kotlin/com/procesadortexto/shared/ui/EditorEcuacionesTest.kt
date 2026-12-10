@@ -83,4 +83,32 @@ class EditorEcuacionesTest {
         waitForIdle()
         assertEquals(before, state.body())
     }
+
+    @Test
+    fun seEscribeEnElPropioDocumento() = runComposeUiTest {
+        val state = estado()
+        state.openEquation()
+        setContent { EquationBar(state) }
+        // Lo que llega al documento (teclado en pantalla o físico) entra en la ecuación, como en Word.
+        for (c in "x^2+\\alpha ") state.softKeyboard.commitText(c.toString())
+        assertEquals("x^2+α", state.equationText)
+        state.softKeyboard.deleteBefore(1)
+        assertEquals("x^2+", state.equationText)
+        mainClock.advanceTimeBy(500)
+        waitForIdle()
+        assertTrue("<m:sSup>" in state.body(), state.body())
+        assertNotNull(state.editingEquationFrame())
+        state.softKeyboard.enter()
+        assertNull(state.equationEdit)
+        assertTrue("<m:oMathPara>" in state.body())
+    }
+
+    @Test
+    fun verTodosLosAtajosNoCierraElDocumento() {
+        val state = estado()
+        val doc = state.doc
+        state.run("referenciaEcuaciones")
+        assertTrue(state.equationShortcutsOpen)
+        assertTrue(doc === state.doc)
+    }
 }

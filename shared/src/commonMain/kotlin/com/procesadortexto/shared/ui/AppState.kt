@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -66,6 +68,9 @@ class OpenDocument(
     /** Guarda encima del archivo de origen; null = documento nuevo o de solo lectura. */
     var writer: ((ByteArray) -> Unit)?,
     val warnings: List<String>,
+    /** Dónde está el archivo (recientes e historial, RF-040, RF-032); null = documento nuevo. */
+    var location: String? = null,
+    var place: String = "",
 )
 
 /**
@@ -77,7 +82,11 @@ class AppState(
     val files: FileAccess,
     private var storage: ConfigStorage,
     private val scope: CoroutineScope,
+    dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
 ) {
+    /** Autoguardado, recientes e historial de versiones (RF-004, RF-040, RF-032). */
+    val documents = com.procesadortexto.shared.storage.DocumentStore(dataStore)
+
     var config by mutableStateOf(AppConfig.DEFAULT)
         private set
     val ui: UiConfig get() = uiPreview ?: config.ui
@@ -246,9 +255,13 @@ class AppState(
                     val bytes = picked.read()
                     val document = DocxDocument.open(bytes)
                     val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
-                    OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices)
+                    OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices, picked.location, picked.place)
                 }
                 setDocument(result)
+                // Lo que quedara del autoguardado era del documento anterior, que ya se ha cerrado.
+                documents.clearAutosave()
+                picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
+                recentsVersion++
                 show(if (result.editor.readOnly) "Este documento no se puede editar todavía: solo se muestra." else null, result.editor.readOnly)
             } catch (e: DocxException) {
                 show(e.message ?: "No se ha podido abrir el archivo.", true)
@@ -264,7 +277,8 @@ class AppState(
         composer.reset()
         desiredX = null
         doc = d
-        listState.scrollToItem(0)
+        // Aparte: sin la vista compuesta (pruebas) el desplazamiento espera a una maquetación que no llega.
+        scope.launch { listState.scrollToItem(0) }
         fitWidthPending = true
         focusRequests++
         changed()
@@ -280,6 +294,7 @@ class AppState(
             val fonts = DocumentFonts.catalog()
             val editor = DocxEditor(DocxDocument.open(BlankDocument.create(config.styles)), fonts).also { it.stylesConfig = config.styles }
             setDocument(OpenDocument("Documento1.docx", null, editor, null, emptyList()))
+            documents.clearAutosave()
             show(null)
         }
     }
@@ -298,11 +313,19 @@ class AppState(
     fun saveAs(then: (() -> Unit)? = null) {
         val d = doc ?: return
         files.pickSaveTarget(d.name) { target: SaveTarget? ->
-            if (target != null) write(d, target.name, target.write, then, newWriter = target.write)
+            if (target != null) write(d, target.name, target.write, then, newWriter = target.write, newLocation = target.location, newPlace = target.place)
         }
     }
 
-    private fun write(d: OpenDocument, name: String, writer: (ByteArray) -> Unit, then: (() -> Unit)?, newWriter: ((ByteArray) -> Unit)? = null) {
+    private fun write(
+        d: OpenDocument,
+        name: String,
+        writer: (ByteArray) -> Unit,
+        then: (() -> Unit)?,
+        newWriter: ((ByteArray) -> Unit)? = null,
+        newLocation: String? = null,
+        newPlace: String = "",
+    ) {
         busy = true
         scope.launch {
             try {
@@ -328,6 +351,10 @@ class AppState(
                     }
                     writer(bytes)
                     d.savedBytes = bytes
+                    // Historial (RF-032): cada guardado deja una copia en el almacenamiento de la app.
+                    (newLocation ?: d.location)?.let { loc ->
+                        runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions) }
+                    }
                     null
                 }
                 if (problem != null) {
@@ -335,6 +362,12 @@ class AppState(
                 } else {
                     d.name = name
                     if (newWriter != null) d.writer = newWriter
+                    if (newLocation != null) { d.location = newLocation; d.place = newPlace }
+                    d.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(name, it, d.place, com.procesadortexto.shared.nowMillis())) }
+                    recentsVersion++
+                    // Guardado: la copia de recuperación ya no hace falta (RF-004).
+                    documents.clearAutosave()
+                    autosavedRevision = d.editor.revision
                     d.editor.modified = false
                     changed()
                     show("Guardado: $name.")
@@ -347,6 +380,175 @@ class AppState(
             }
         }
     }
+
+    // ------------------------------------------------------------ Autoguardado (RF-004)
+
+    /** Revisión del documento que tiene la última copia de recuperación (para no repetirla). */
+    private var autosavedRevision = -1
+
+    /**
+     * Copia de recuperación del documento con cambios sin guardar, en el almacenamiento privado de
+     * la app (no toca el archivo, como el Autorrecuperar de Word). La app la hace cada 30 s.
+     */
+    fun autosave() {
+        val d = doc ?: return
+        val e = d.editor
+        if (!e.modified || e.readOnly || e.revision == autosavedRevision || equationEdit != null) return
+        val bytes = try { e.document.save() } catch (_: Exception) { return }
+        autosavedRevision = e.revision
+        val time = com.procesadortexto.shared.nowMillis()
+        scope.launch(Dispatchers.Default) { runCatching { documents.writeAutosave(d.name, d.location, time, bytes) } }
+    }
+
+    /** Documento que se puede recuperar al arrancar (la app se cerró con cambios sin guardar). */
+    var recovery by mutableStateOf<com.procesadortexto.shared.storage.AutosaveData?>(null)
+
+    /** Al arrancar: si quedó una copia de recuperación, se ofrece recuperarla. */
+    fun checkRecovery() {
+        recovery = runCatching { documents.readAutosave() }.getOrNull()
+    }
+
+    /** Recuperar: abre la copia con sus cambios sin guardar; Guardar la escribe en su archivo si se puede. */
+    fun recover() {
+        val r = recovery ?: return
+        recovery = null
+        scope.launch {
+            try {
+                val fonts = DocumentFonts.catalog()
+                val origin = r.location?.let { runCatching { files.reopen(it) }.getOrNull() }
+                val d = withContext(Dispatchers.Default) {
+                    val document = DocxDocument.open(r.bytes)
+                    val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
+                    // La referencia para no perder nada al guardar (DOCX-001) es la propia copia recuperada:
+                    // ya trae los cambios sin guardar, que el original no tiene.
+                    OpenDocument(r.name, r.bytes, editor, origin?.write, document.inventory.warnings, r.location, origin?.place ?: "")
+                }
+                d.editor.modified = true
+                setDocument(d)
+                show("Recuperado ${r.name} (copia del ${com.procesadortexto.shared.formatDateTime(r.time)}). Guárdalo para no perder los cambios.")
+            } catch (e: Exception) {
+                show("No se ha podido recuperar el documento: ${e.message}", true)
+            }
+        }
+    }
+
+    fun discardRecovery() {
+        recovery = null
+        documents.clearAutosave()
+    }
+
+    // ------------------------------------------------------------ Recientes (RF-040)
+
+    /** Cambia cuando cambia la lista de recientes (para redibujarla). */
+    var recentsVersion by mutableIntStateOf(0)
+        private set
+
+    fun recentDocuments(): List<com.procesadortexto.shared.storage.RecentDocument> {
+        @Suppress("UNUSED_VARIABLE") val v = recentsVersion
+        return runCatching { documents.recents() }.getOrDefault(emptyList())
+    }
+
+    fun openRecent(r: com.procesadortexto.shared.storage.RecentDocument) {
+        val picked = runCatching { files.reopen(r.location) }.getOrNull()
+        if (picked == null) {
+            documents.removeRecent(r.location)
+            recentsVersion++
+            show("${r.name} ya no se puede abrir desde aquí (se ha movido o falta el permiso). Ábrelo con Abrir.", true)
+            return
+        }
+        open(picked)
+    }
+
+    // ------------------------------------------------------------ Historial de versiones (RF-032)
+
+    var historyOpen by mutableStateOf(false)
+
+    /** Versión que se está viendo (vista previa del historial), con su documento ya maquetado. */
+    var versionPreview by mutableStateOf<Pair<com.procesadortexto.shared.storage.SavedVersion, DocxEditor>?>(null)
+
+    fun versions(): List<com.procesadortexto.shared.storage.SavedVersion> {
+        @Suppress("UNUSED_VARIABLE") val v = recentsVersion
+        val loc = doc?.location ?: return emptyList()
+        return runCatching { documents.versions(loc) }.getOrDefault(emptyList())
+    }
+
+    fun openHistory() {
+        val d = doc ?: return
+        if (d.location == null) {
+            show("El historial empieza cuando el documento se guarda por primera vez.")
+            return
+        }
+        historyOpen = true
+    }
+
+    fun previewVersion(v: com.procesadortexto.shared.storage.SavedVersion) {
+        val loc = doc?.location ?: return
+        scope.launch {
+            val fonts = DocumentFonts.catalog()
+            val editor = withContext(Dispatchers.Default) {
+                documents.versionBytes(loc, v)?.let { b -> runCatching { editorFor(b, fonts) }.getOrNull() }
+            }
+            if (editor == null) show("No se puede leer esa versión.", true) else versionPreview = v to editor
+        }
+    }
+
+    /**
+     * Restaurar una versión (RF-032): el archivo pasa a tener exactamente los bytes de esa
+     * versión y el historial guarda esa restauración como versión nueva.
+     */
+    fun restoreVersion(v: com.procesadortexto.shared.storage.SavedVersion, ask: Boolean = true) {
+        val d = doc ?: return
+        if (ask) {
+            guardUnsaved { restoreVersion(v, ask = false) }
+            return
+        }
+        val loc = d.location ?: return
+        val bytes = documents.versionBytes(loc, v) ?: run { show("No se puede leer esa versión.", true); return }
+        busy = true
+        scope.launch {
+            try {
+                val fonts = DocumentFonts.catalog()
+                val editor = withContext(Dispatchers.Default) {
+                    val editor = editorFor(bytes, fonts).also { it.stylesConfig = config.styles }
+                    d.writer?.invoke(bytes)
+                    documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, "Restaurada la del ${com.procesadortexto.shared.formatDateTime(v.time)}")
+                    editor
+                }
+                // Sin archivo donde escribir (solo lectura), la versión queda abierta para guardarla con Guardar como.
+                val restored = OpenDocument(d.name, bytes, editor, d.writer, emptyList(), d.location, d.place)
+                if (d.writer == null) editor.modified = true
+                versionPreview = null
+                historyOpen = false
+                setDocument(restored)
+                recentsVersion++
+                show("Restaurada la versión del ${com.procesadortexto.shared.formatDateTime(v.time)}.")
+            } catch (e: Exception) {
+                show("No se ha podido restaurar: ${e.message}", true)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Guarda una copia de una versión como archivo nuevo, sin cambiar el documento abierto. */
+    fun saveVersionCopy(v: com.procesadortexto.shared.storage.SavedVersion) {
+        val d = doc ?: return
+        val loc = d.location ?: return
+        val bytes = documents.versionBytes(loc, v) ?: return
+        files.pickSaveTarget(d.name.removeSuffix(".docx") + " (versión).docx") { target ->
+            if (target == null) return@pickSaveTarget
+            scope.launch {
+                try {
+                    withContext(Dispatchers.Default) { target.write(bytes) }
+                    show("Copia guardada: ${target.name}.")
+                } catch (e: Exception) {
+                    show("No se ha podido guardar la copia: ${e.message}", true)
+                }
+            }
+        }
+    }
+
+    private fun editorFor(bytes: ByteArray, fonts: com.procesadortexto.shared.fonts.FontCatalog): DocxEditor = DocxEditor(DocxDocument.open(bytes), fonts)
 
     // ------------------------------------------------------------ Comandos (RNF-012)
 
@@ -378,14 +580,40 @@ class AppState(
     var equationEdit by mutableStateOf<EquationEdit?>(null)
         private set
 
-    /** Texto lineal que hay ahora en la barra de ecuación. */
-    var equationText by mutableStateOf("")
+    /**
+     * Texto lineal de la ecuación que se edita y su cursor. Se escribe en el propio documento,
+     * como en Word (las teclas del documento van aquí); la barra lo muestra sin construir y
+     * también deja escribir en él.
+     */
+    var equationValue by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+        private set
 
-    /** Texto que el panel de ecuaciones manda a la barra (se inserta en su cursor). */
-    var equationInsert by mutableStateOf<String?>(null)
+    /** Texto lineal que hay ahora en la ecuación. */
+    val equationText: String get() = equationValue.text
 
-    /** Pide el foco para el campo de la barra de ecuación. */
-    var equationFocusRequests by mutableIntStateOf(0)
+    /** Cambia el texto de la ecuación; si se ha escrito un carácter, aplica la autocorrección (\alpha + espacio…). */
+    fun editEquationValue(v: androidx.compose.ui.text.input.TextFieldValue) {
+        val old = equationValue
+        val grew = v.text.length == old.text.length + 1 && v.selection.collapsed
+        val fixed = if (grew) com.procesadortexto.shared.math.LinearMath.autocorrect(v.text, v.selection.start, equationShortcuts) else null
+        equationValue = if (fixed != null) androidx.compose.ui.text.input.TextFieldValue(fixed.text, androidx.compose.ui.text.TextRange(fixed.start, fixed.end)) else v
+    }
+
+    /** Escribe [text] en el cursor de la ecuación (en lugar de lo seleccionado). */
+    fun typeInEquation(text: String) {
+        val v = equationValue
+        val a = v.selection.min
+        val b = v.selection.max
+        editEquationValue(androidx.compose.ui.text.input.TextFieldValue(v.text.substring(0, a) + text + v.text.substring(b), androidx.compose.ui.text.TextRange(a + text.length)))
+    }
+
+    /** Inserta lo que manda el panel de ecuaciones (puede llevar huecos ⬚, que quedan seleccionados). */
+    private fun insertInEquation(text: String) {
+        val v = equationValue
+        val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, v.selection.min, v.selection.max, text)
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
+    }
+
 
     /** Pasos de deshacer que ha dejado la vista previa de la ecuación (se quitan al cambiarla). */
     private var equationSteps = 0
@@ -401,25 +629,41 @@ class AppState(
         val e = editor ?: return
         if (!canEdit()) return
         if (equationEdit != null) {
-            text?.let { equationInsert = it }
-            equationFocusRequests++
+            text?.let { insertInEquation(it) }
             return
         }
         val ref = e.selectedEquation()
         if (ref != null) {
             equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row), ref, isNew = false)
-            equationText = equationEdit!!.initial
+            val t = equationEdit!!.initial
+            equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(t.length))
         } else {
             val before = e.undoDepth
             editing { insertEquation(emptyList()) }
             val created = e.selectedEquation() ?: return
             equationSteps = if (e.undoDepth > before) 1 else 0
             equationEdit = EquationEdit("", created, isNew = true)
-            equationText = ""
+            equationValue = androidx.compose.ui.text.input.TextFieldValue("")
         }
-        text?.let { equationInsert = it }
-        ownFocus = true
-        equationFocusRequests++
+        text?.let { insertInEquation(it) }
+        // Se escribe en el documento, como en Word.
+        focusRequests++
+        changed()
+    }
+
+    /** Recuadro en la página de la ecuación que se está escribiendo (vacía: un hueco pequeño en el cursor). */
+    fun editingEquationFrame(): ImageFrame? {
+        val ref = equationEdit?.ref ?: return null
+        val e = editor ?: return null
+        for ((k, page) in e.pages.withIndex()) for (item in page.items) {
+            if (item is EquationBox && item.paragraph == ref.paragraph && item.offset == ref.offset) {
+                return ImageFrame(k, item.x, item.y, maxOf(item.width, 8f), maxOf(item.height, 12f))
+            }
+        }
+        // Ecuación nueva todavía vacía: donde está el cursor.
+        val placed = caretMap?.find(DocPos(ref.paragraph, ref.offset)) ?: return null
+        val l = placed.line
+        return ImageFrame(placed.page, l.xOf(ref.offset), l.baseline - l.ascent, 10f, l.ascent + l.descent)
     }
 
     /** Doble clic sobre una ecuación: la selecciona y abre el editor. */
@@ -467,7 +711,6 @@ class AppState(
         // El cursor queda detrás de la ecuación, para seguir escribiendo.
         if (!d.isNew || row.isNotEmpty()) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset + 1)))
         equationEdit = null
-        equationInsert = null
         keepView = true
         changed()
         focusRequests++
@@ -481,7 +724,6 @@ class AppState(
             equationSteps--
         }
         equationEdit = null
-        equationInsert = null
         keepView = true
         changed()
         focusRequests++
@@ -489,24 +731,14 @@ class AppState(
 
     /** Botón del panel de ecuaciones: va a la barra de ecuación (y la abre si hace falta). */
     fun insertEquationSymbol(text: String) {
-        if (equationEdit != null) {
-            equationInsert = text
-            equationFocusRequests++
-        } else {
-            openEquation(text)
-        }
+        if (equationEdit != null) insertInEquation(text) else openEquation(text)
     }
 
-    /** Documento de referencia con los atajos de simbolos.json (RF-022), como documento nuevo. */
+    /** Cuadro con todos los atajos de simbolos.json (RF-022): no cierra el documento. */
+    var equationShortcutsOpen by mutableStateOf(false)
+
     fun openEquationReference() {
-        scope.launch {
-            val fonts = DocumentFonts.catalog()
-            val bytes = withContext(Dispatchers.Default) { com.procesadortexto.shared.editing.EquationReference.create(config.symbols, config.styles) }
-            val editor = DocxEditor(DocxDocument.open(bytes), fonts).also { it.stylesConfig = config.styles }
-            guardUnsaved {
-                scope.launch { setDocument(OpenDocument("Atajos de ecuaciones.docx", null, editor, null, emptyList())) }
-            }
-        }
+        equationShortcutsOpen = true
     }
 
     // ---------------------------------------------------------- Buscar y reemplazar (RF-013)
@@ -906,6 +1138,12 @@ class AppState(
         m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let(::open) } }
         m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
         m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
+        m["historialVersiones"] = CommandHandler(enabled = hasDoc) { openHistory() }
+        // Documentos recientes (RF-040): menú con los últimos abiertos o guardados.
+        m["recientes"] = CommandHandler(menu = {
+            recentDocuments().map { r -> MenuOption(r.name + (if (r.place.isNotEmpty()) "  ·  " + r.place else "")) { openRecent(r) } }
+                .ifEmpty { listOf(MenuOption("(ninguno todavía)") {}) }
+        })
         m["opciones"] = CommandHandler { optionsOpen = true }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
         m["deshacer"] = CommandHandler(enabled = { version.let { editor?.canUndo == true } }) { editing { undo() } }
@@ -1625,6 +1863,7 @@ class AppState(
     fun onDocumentKey(event: KeyEvent): Boolean {
         if (event.type != KeyEventType.KeyDown) return false
         val e = editor ?: return false
+        if (equationEdit != null) return onEquationKey(event)
         if (onShortcut(event)) return true
         val shift = event.isShiftPressed
         val ctrl = event.isCtrlPressed
@@ -1762,6 +2001,75 @@ class AppState(
         return true
     }
 
+    /**
+     * Teclas mientras se escribe una ecuación en el documento (RF-019), como en Word: el texto
+     * entra en la ecuación, Intro y un clic fuera la aceptan, Esc la cancela, Tab salta al
+     * siguiente hueco y las flechas al salir por un extremo la aceptan y dejan el cursor fuera.
+     */
+    private fun onEquationKey(event: KeyEvent): Boolean {
+        val v = equationValue
+        val text = v.text
+        val sel = v.selection
+        val shift = event.isShiftPressed
+        val ctrl = event.isCtrlPressed || event.isMetaPressed
+        fun moveTo(k: Int) {
+            val c = k.coerceIn(0, text.length)
+            equationValue = v.copy(selection = if (shift) TextRange(sel.start, c) else TextRange(c))
+        }
+        fun leave(after: Boolean) {
+            val ref = equationEdit?.ref ?: return
+            acceptEquation(text)
+            editor?.let { e ->
+                val at = DocPos(ref.paragraph, ref.offset + if (after) 1 else 0)
+                if (at.offset <= e.paragraphLength(at.paragraph)) e.select(Selection(at))
+            }
+            changed()
+        }
+        when (event.key) {
+            Key.Enter, Key.NumPadEnter -> { composer.reset(); acceptEquation(text); return true }
+            Key.Escape -> { composer.reset(); cancelEquation(); return true }
+            Key.Tab -> {
+                val from = if (shift) 0 else sel.max
+                com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, from)?.let { k ->
+                    equationValue = v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+                }
+                return true
+            }
+            Key.DirectionLeft -> {
+                if (!shift && !sel.collapsed) moveTo(sel.min) else if (sel.end == 0 && !shift) leave(after = false) else moveTo(sel.end - 1)
+                return true
+            }
+            Key.DirectionRight -> {
+                if (!shift && !sel.collapsed) moveTo(sel.max) else if (sel.end == text.length && !shift) leave(after = true) else moveTo(sel.end + 1)
+                return true
+            }
+            Key.MoveHome, Key.DirectionUp -> { moveTo(0); return true }
+            Key.MoveEnd, Key.DirectionDown -> { moveTo(text.length); return true }
+            Key.Backspace -> {
+                composer.reset()
+                if (!sel.collapsed) typeInEquation("")
+                else if (sel.start > 0) equationValue = TextFieldValue(text.removeRange(sel.start - 1, sel.start), TextRange(sel.start - 1))
+                return true
+            }
+            Key.Delete -> {
+                composer.reset()
+                if (!sel.collapsed) typeInEquation("")
+                else if (sel.start < text.length) equationValue = TextFieldValue(text.removeRange(sel.start, sel.start + 1), TextRange(sel.start))
+                return true
+            }
+        }
+        if (ctrl && !event.isAltGr()) {
+            if (event.key == Key.A) equationValue = v.copy(selection = TextRange(0, text.length))
+            // El resto de atajos con Ctrl no se aplican dentro de la ecuación.
+            return true
+        }
+        if (event.isAltPressed && !event.isAltGr()) return onShortcut(event)
+        val typed = typedText(event) ?: return onShortcut(event)
+        val out = composer.feed(typed, config.keyboard.current ?: run { typeInEquation(typed); return true })
+        if (out.isNotEmpty()) typeInEquation(out)
+        return true
+    }
+
     private fun typeNow(text: String): Boolean {
         editing { type(text) }
         return true
@@ -1788,19 +2096,33 @@ class AppState(
 
     val softKeyboard = object : SoftKeyboardSink {
         override fun commitText(text: String) {
-            editing { type(text) }
+            if (equationEdit != null) typeInEquation(text) else editing { type(text) }
         }
 
         override fun deleteBefore(count: Int) {
+            if (equationEdit != null) {
+                val v = equationValue
+                if (!v.selection.collapsed) typeInEquation("") else {
+                    val k = (v.selection.start - count).coerceAtLeast(0)
+                    equationValue = TextFieldValue(v.text.removeRange(k, v.selection.start), TextRange(k))
+                }
+                return
+            }
             repeat(count) { editing { backspace() } }
         }
 
         override fun deleteAfter(count: Int) {
+            if (equationEdit != null) {
+                val v = equationValue
+                val k = (v.selection.max + count).coerceAtMost(v.text.length)
+                equationValue = TextFieldValue(v.text.removeRange(v.selection.min, k), TextRange(v.selection.min))
+                return
+            }
             repeat(count) { editing { delete() } }
         }
 
         override fun enter() {
-            editing { newParagraph() }
+            if (equationEdit != null) acceptEquation(equationText) else editing { newParagraph() }
         }
     }
 
@@ -1999,7 +2321,7 @@ class AppState(
         val editing = equationEdit
         if (editing != null) {
             if (box != null && box.paragraph == editing.ref.paragraph && box.offset == editing.ref.offset) {
-                equationFocusRequests++
+                focusRequests++
                 return true
             }
             acceptEquation(equationText)

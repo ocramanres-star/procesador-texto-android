@@ -129,6 +129,8 @@ class Overlay(
     val dropCaret: com.procesadortexto.shared.editing.DocPos? = null,
     /** Modo recortar (RF-027): la imagen original entera; los tiradores pasan a ser de recorte. */
     val cropFull: ImageFrame? = null,
+    /** Ecuación que se está escribiendo (RF-019): su recuadro, como el de Word. */
+    val equationFrame: ImageFrame? = null,
 )
 
 /** Rectángulo de una imagen en su página, en puntos. */
@@ -327,6 +329,11 @@ private val FIND_COLOR = Color(0x66FFE600)
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
 private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
     overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
+    overlay.equationFrame?.takeIf { it.page == page }?.let { f ->
+        val pad = 2f
+        drawRect(Color(0x142B579A), Offset((f.x - pad) * s, (f.y - pad) * s), Size((f.width + 2 * pad) * s, (f.height + 2 * pad) * s))
+        drawRect(Color(0xFF8A9BB5), Offset((f.x - pad) * s, (f.y - pad) * s), Size((f.width + 2 * pad) * s, (f.height + 2 * pad) * s), style = Stroke(maxOf(1f, 0.6f * s)))
+    }
     overlay.imageFrame?.takeIf { it.page == page }?.let { f ->
         val preview = overlay.imagePreview?.takeIf { p -> p.page == page }
         val full = overlay.cropFull?.takeIf { it.page == page }

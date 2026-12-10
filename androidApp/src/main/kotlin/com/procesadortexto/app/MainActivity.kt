@@ -65,7 +65,8 @@ class MainActivity : ComponentActivity(), FileAccess {
         val lastCrash = crashFile.takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull().also { f.delete() } }
         if (savedInstanceState == null) handleViewIntent(intent)
         val storage = configStorage()
-        setContent { App(files = this, incomingFile = incomingFile, configStorage = storage, lastCrash = lastCrash) }
+        val data = com.procesadortexto.shared.storage.FileDataStore(File(filesDir, "datos"))
+        setContent { App(files = this, incomingFile = incomingFile, configStorage = storage, lastCrash = lastCrash, dataStore = data) }
     }
 
     /** Guarda el error que cierra la app (versión, hora y pila) antes de que Android la cierre. */
@@ -153,16 +154,45 @@ class MainActivity : ComponentActivity(), FileAccess {
     }
 
     // Guardar (Ctrl+S) escribe encima del mismo archivo si el proveedor lo permite (RF-003).
-    private fun pickedFile(uri: Uri) = PickedFile(
-        displayName(uri),
-        write = { bytes ->
-            contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el archivo")
-        },
-    ) {
-        contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("No se puede leer el archivo")
+    // El permiso se conserva para poder abrirlo luego desde Recientes (RF-040).
+    private fun pickedFile(uri: Uri): PickedFile {
+        keepPermission(uri)
+        return PickedFile(
+            displayName(uri),
+            write = { bytes ->
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el archivo")
+            },
+            location = uri.toString(),
+            place = placeOf(uri),
+        ) {
+            contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("No se puede leer el archivo")
+        }
     }
 
-    private fun saveTarget(uri: Uri) = SaveTarget(displayName(uri)) { bytes ->
+    private fun keepPermission(uri: Uri) {
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            .recoverCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+
+    /** Documento reciente (RF-040): solo si se conserva el permiso para leerlo. */
+    override fun reopen(location: String): PickedFile? {
+        val uri = Uri.parse(location)
+        if (contentResolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) return null
+        val readable = runCatching { contentResolver.openInputStream(uri)?.close() != null }.getOrDefault(false)
+        return if (readable) pickedFile(uri) else null
+    }
+
+    /** Dónde está el archivo, para mostrarlo en Recientes. */
+    private fun placeOf(uri: Uri): String = when (uri.authority) {
+        "com.android.externalstorage.documents" -> "Almacenamiento interno"
+        "com.android.providers.downloads.documents" -> "Descargas"
+        "com.google.android.apps.docs.storage", "com.google.android.apps.docs.storage.legacy" -> "Google Drive"
+        "com.microsoft.skydrive.content.StorageAccessProvider", "com.microsoft.skydrive.content.external" -> "OneDrive"
+        "com.android.providers.media.documents" -> "Archivos"
+        else -> uri.authority ?: ""
+    }
+
+    private fun saveTarget(uri: Uri) = SaveTarget(displayName(uri), uri.toString().also { keepPermission(uri) }, placeOf(uri)) { bytes ->
         // "wt": sustituye el contenido completo si el archivo ya existía.
         contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el archivo")
     }

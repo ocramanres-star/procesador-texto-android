@@ -22,15 +22,19 @@ private object DesktopFileAccess : FileAccess {
         dialog.setFilenameFilter { _, name -> name.lowercase().let { it.endsWith(".docx") || it.endsWith(".docm") } }
         dialog.isVisible = true
         val file = dialog.file?.let { File(dialog.directory, it) }
-        onPicked(file?.let { f -> PickedFile(f.name, write = { bytes -> writeSafely(f, bytes) }) { f.readBytes() } })
+        onPicked(file?.let(::documentFile))
     }
+
+    private fun documentFile(f: File) = PickedFile(f.name, write = { bytes -> writeSafely(f, bytes) }, location = f.absolutePath, place = f.parent ?: "") { f.readBytes() }
+
+    override fun reopen(location: String): PickedFile? = File(location).takeIf { it.isFile && it.canRead() }?.let(::documentFile)
 
     override fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
         val dialog = FileDialog(null as Frame?, "Guardar como", FileDialog.SAVE)
         dialog.file = suggestedName
         dialog.isVisible = true
         val file = dialog.file?.let { File(dialog.directory, it) }
-        onPicked(file?.let { f -> SaveTarget(f.name) { bytes -> writeSafely(f, bytes) } })
+        onPicked(file?.let { f -> SaveTarget(f.name, f.absolutePath, f.parent ?: "") { bytes -> writeSafely(f, bytes) } })
     }
 
     private val IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".gif")
@@ -95,6 +99,11 @@ private class DesktopConfigStorage : ConfigStorage {
 /** Punto de entrada en escritorio (Windows, plataforma secundaria, RNF-004). */
 fun main() = application {
     Window(onCloseRequest = ::exitApplication, title = AppInfo.NAME) {
-        App(files = DesktopFileAccess, configStorage = DesktopConfigStorage())
+        App(files = DesktopFileAccess, configStorage = DesktopConfigStorage(), dataStore = desktopDataStore())
     }
 }
+
+/** Datos privados de la app (autoguardado, recientes, historial): %APPDATA%\ProcesadorTexto\datos (o ~/.procesadortexto/datos). */
+private fun desktopDataStore() = com.procesadortexto.shared.storage.FileDataStore(
+    System.getenv("APPDATA")?.let { File(it, "ProcesadorTexto/datos") } ?: File(System.getProperty("user.home"), ".procesadortexto/datos"),
+)

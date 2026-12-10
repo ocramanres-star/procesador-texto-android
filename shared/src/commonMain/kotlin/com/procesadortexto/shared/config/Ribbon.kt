@@ -72,7 +72,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 6
+        const val CURRENT_VERSION = 7
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
@@ -89,6 +89,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(5, "Insertar", "Símbolos", "referenciaEcuaciones", null),
             NewButton(6, "Formato de imagen", "Estilos de imagen", "bordeImagen", null, newGroup = true),
             NewButton(6, "Formato de imagen", "Tamaño", "recortarMedidas", "tamanoImagen"),
+            NewButton(7, "Archivo", "Documento", "recientes", "guardar"),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
