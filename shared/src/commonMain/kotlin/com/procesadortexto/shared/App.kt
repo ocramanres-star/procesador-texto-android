@@ -474,7 +474,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         // Papelera: borra toda la lista (con confirmación).
                         HintBox("Borrar la lista de recientes") {
                             TextButton(onClick = { state.confirmClearRecents = true }) {
-                                com.procesadortexto.shared.ui.FlatIcon("papelera", 20.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+                                com.procesadortexto.shared.ui.FlatIcon("papelera", 20.dp)
                             }
                         }
                     }

@@ -49,8 +49,11 @@ class EditorEcuacionesTest {
         val state = estado()
         val depth = state.editor!!.undoDepth
         state.openEquation()
-        state.write("x^2+\\alpha ")
-        assertEquals("x^2+α", state.equationText)
+        state.write("x^2")
+        // Dentro del índice hasta pulsar → (o Tab).
+        state.pressRight()
+        state.write("+\\alpha ")
+        assertEquals("x^〖2〗+α", state.equationText)
         // Se construye al momento en el documento, sin esperar.
         assertTrue("<m:sSup>" in state.body() && "α" in state.body(), state.body())
         state.softKeyboard.enter()
@@ -90,15 +93,16 @@ class EditorEcuacionesTest {
         assertTrue(atEnd.x > frame.x && atEnd.x <= frame.x + frame.width + 0.5f, "$atEnd en $frame")
         assertTrue(atEnd.y >= frame.y - 1f && atEnd.y + atEnd.height <= frame.y + frame.height + 3f, "$atEnd en $frame")
         // Flecha izquierda: antes de la b (en el denominador); otra vez: detrás de la a (numerador).
+        assertEquals("a/〖b〗", state.equationText)
         state.pressLeft()
-        assertEquals(2, state.equationValue.selection.end)
+        assertEquals(3, state.equationValue.selection.end)
         state.pressLeft()
         assertEquals(1, state.equationValue.selection.end)
         val (inNumerator, _) = state.equationCaret()!!
         assertTrue(inNumerator!!.y < atEnd.y, "el numerador está más arriba que el denominador")
         // Escribir ahí va al numerador.
         state.write("c")
-        assertEquals("ac/b", state.equationText)
+        assertEquals("ac/〖b〗", state.equationText)
     }
 
     @Test
@@ -107,14 +111,14 @@ class EditorEcuacionesTest {
         state.openEquation("⬚/⬚")
         // El primer hueco queda seleccionado y lo escrito va dentro.
         val sel = state.equationValue.selection
-        assertEquals(0, sel.min)
-        assertEquals(1, sel.max)
+        assertEquals(1, sel.min)
+        assertEquals(2, sel.max)
         state.write("x")
-        assertEquals("x/⬚", state.equationText)
+        assertEquals("〖x〗/〖⬚〗", state.equationText)
         // Derecha: pasa al hueco del denominador y lo selecciona.
         state.pressRight()
-        assertEquals(2, state.equationValue.selection.min)
-        assertEquals(3, state.equationValue.selection.max)
+        assertEquals(5, state.equationValue.selection.min)
+        assertEquals(6, state.equationValue.selection.max)
     }
 
     @Test
@@ -138,6 +142,28 @@ class EditorEcuacionesTest {
         state.pressRight()
         assertNotNull(state.equationEdit, "→ justo antes de la ecuación entra por el principio")
         assertEquals(0, state.equationValue.selection.end)
+    }
+
+    @Test
+    fun dentroDeUnaRaizSeSigueHastaTabOFlechaDerecha() {
+        val state = estado()
+        state.openEquation()
+        state.write("√x+1 ")
+        // El espacio y el + se quedan dentro de la raíz.
+        assertEquals("√〖x+1 〗", state.equationText)
+        state.pressTab()
+        state.write("+2")
+        assertEquals("√〖x+1 〗+2", state.equationText)
+        val row = LinearMath.parse(state.equationText)
+        val rad = row.first() as com.procesadortexto.shared.math.MRad
+        assertEquals(4, rad.base.size, rad.base.toString())
+        // Con → también se sale (en el exponente).
+        state.cancelEquation()
+        state.openEquation()
+        state.write("x^n+1")
+        state.pressRight()
+        state.write("=y")
+        assertEquals("x^〖n+1〗=y", state.equationText)
     }
 
     @Test
@@ -214,6 +240,11 @@ class EditorEcuacionesTest {
 
     private fun AppState.pressLeft() = arrow(false)
     private fun AppState.pressRight() = arrow(true)
+
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    private fun AppState.pressTab() {
+        onDocumentKey(androidx.compose.ui.input.key.KeyEvent(androidx.compose.ui.input.key.Key.Tab, androidx.compose.ui.input.key.KeyEventType.KeyDown))
+    }
 
     @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
     private fun AppState.arrow(right: Boolean) {

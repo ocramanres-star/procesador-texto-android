@@ -121,7 +121,7 @@ class OmmlWriter(private val m: String = "m", private val w: String = "w") {
     private fun container(name: String, r: MathRow?) = mEl(name).apply { row(this, r ?: emptyList()) }
 
     private fun row(parent: XmlElement, r: MathRow) {
-        for (n in r) parent.addChild(node(n))
+        for (n in r) if (n !is MMark) parent.addChild(node(n))
     }
 
     private fun node(n: MathNode): XmlElement = when (n) {
@@ -248,6 +248,7 @@ class OmmlWriter(private val m: String = "m", private val w: String = "w") {
             })
             addChild(container("e", n.base))
         }
+        is MMark -> mEl("r")
         is MBox -> mEl(if (n.border) "borderBox" else "box").apply {
             addChild(mEl(if (n.border) "borderBoxPr" else "boxPr").apply { addChild(ctrlPr()) })
             addChild(container("e", n.base))

@@ -628,7 +628,7 @@ class AppState(
     fun editEquationValue(v: androidx.compose.ui.text.input.TextFieldValue) {
         val old = equationValue
         val grew = v.text.length == old.text.length + 1 && v.selection.collapsed
-        val fixed = if (grew) com.procesadortexto.shared.math.LinearMath.autocorrect(v.text, v.selection.start, equationShortcuts) else null
+        val fixed = if (grew) com.procesadortexto.shared.math.LinearMath.autocorrect(v.text, v.selection.start, equationShortcuts, grouped = true) else null
         equationValue = if (fixed != null) androidx.compose.ui.text.input.TextFieldValue(fixed.text, androidx.compose.ui.text.TextRange(fixed.start, fixed.end)) else v
     }
 
@@ -637,13 +637,20 @@ class AppState(
         val v = equationValue
         val a = v.selection.min
         val b = v.selection.max
+        // Índice, subíndice, fracción o raíz escritos a mano: su hueco va en un grupo, y lo que se
+        // escriba después se queda dentro hasta pulsar Tab o → (como Word, RF-019).
+        if (text in STRUCTURE_KEYS) {
+            val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, a, b, text + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER, grouped = true)
+            equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
+            return
+        }
         editEquationValue(androidx.compose.ui.text.input.TextFieldValue(v.text.substring(0, a) + text + v.text.substring(b), androidx.compose.ui.text.TextRange(a + text.length)))
     }
 
     /** Inserta lo que manda el panel de ecuaciones (puede llevar huecos ⬚, que quedan seleccionados). */
     private fun insertInEquation(text: String) {
         val v = equationValue
-        val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, v.selection.min, v.selection.max, text)
+        val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, v.selection.min, v.selection.max, text, grouped = true)
         equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
     }
 
@@ -2173,9 +2180,16 @@ class AppState(
             Key.Enter, Key.NumPadEnter -> { composer.reset(); acceptEquation(text); return true }
             Key.Escape -> { composer.reset(); cancelEquation(); return true }
             Key.Tab -> {
+                // Tab: sale de la estructura en la que está el cursor (raíz, índice…) o va al hueco siguiente.
                 val from = if (shift) 0 else sel.max
-                com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, from)?.let { k ->
-                    equationValue = v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+                val close = if (shift) -1 else text.indexOf('〗', from)
+                val hole = com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, from)?.takeIf { shift || it >= from }
+                when {
+                    close >= 0 && (hole == null || close < hole) -> setEquationCaret(close + 1)
+                    hole != null -> equationValue = v.copy(selection = TextRange(hole, hole + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+                    else -> com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, 0)?.let { k ->
+                        equationValue = v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+                    }
                 }
                 return true
             }
@@ -2572,6 +2586,9 @@ class AppState(
             com.procesadortexto.shared.model.ImageWrap.IN_FRONT to "Delante del texto",
         )
         val ARROWS = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
+
+        /** Teclas que abren una estructura con hueco al escribir una ecuación. */
+        val STRUCTURE_KEYS = setOf("^", "_", "/", "√")
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
             Key.H to "H", Key.I to "I", Key.J to "J", Key.K to "K", Key.L to "L", Key.M to "M", Key.N to "N",

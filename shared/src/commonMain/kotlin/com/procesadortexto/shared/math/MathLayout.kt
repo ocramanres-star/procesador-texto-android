@@ -190,10 +190,14 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
     }
 
     private fun row(r: MathRow, st: St): MathBox {
-        if (r.isEmpty()) return placeholder(st)
+        if (r.isEmpty() || r.all { it is MMark }) return placeholder(st)
         val atoms = ArrayList<Pair<MathBox, Cls>>()
         for (n in r) {
-            if (n is MText) {
+            if (n is MMark) {
+                // Sitio del cursor detrás de lo anterior (no es un átomo: no cambia los espacios).
+                val last = atoms.lastOrNull() ?: continue
+                atoms[atoms.size - 1] = last.first.plusStops(listOf(MathStop(n.offset, last.first.width, caretTop(st), caretBottom(st)))) to last.second
+            } else if (n is MText) {
                 atoms += textAtoms(n, st)
             } else {
                 val cls = when (n) {
@@ -307,6 +311,7 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
         is MLim -> limit(n, st)
         is MGroupChr -> groupChr(n, st)
         is MBox -> if (n.border) border(row(n.base, st), st) else row(n.base, st)
+        is MMark -> MathBox(0f, 0f, 0f, emptyList())
     }
 
     // ------------------------------------------------------------ Estructuras
