@@ -68,6 +68,11 @@ class EncabezadosPantallaTest {
         assertTrue(s.handlers["cerrarEncabezado"]!!.enabled())
         s.run("cerrarEncabezado")
         assertNull(s.editor!!.story)
+        // Esc (o Atrás en Android) dentro del encabezado vuelve al texto y no pide salir de la app.
+        s.run("encabezado")
+        s.onBack()
+        assertNull(s.editor!!.story)
+        assertTrue(!s.confirmExit)
         assertTrue(!s.handlers["primeraPaginaDiferente"]!!.enabled())
     }
 }

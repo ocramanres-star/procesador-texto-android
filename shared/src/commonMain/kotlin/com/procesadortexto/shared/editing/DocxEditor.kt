@@ -4283,7 +4283,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             else OoxmlEdit.removeChild(sect, "titlePg")
             s
         }
-        if (ok) reenterStory()
+        if (ok) {
+            reenterStory()
+            keepPageNumbers()
+        }
         return ok
     }
 
@@ -4303,6 +4306,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (ok) {
             extraParts += settingsPart.name.removePrefix("/")
             reenterStory()
+            keepPageNumbers()
         }
         return ok
     }
@@ -4350,17 +4354,133 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
+    /** Partes de todos los encabezados y pies del documento. */
+    private fun storyParts(): List<String> = sectionSetups(model)
+        .flatMap { listOf(it.headers.default, it.headers.first, it.headers.even, it.footers.default, it.footers.first, it.footers.even) }
+        .filterNotNull().map { it.partName }.distinct()
+
+    /** Campos PAGE de [root]: los elementos que forman cada uno (runs de begin a end, o w:fldSimple). */
+    private fun pageFields(root: XmlElement): List<List<XmlElement>> {
+        val out = ArrayList<List<XmlElement>>()
+        for (p in root.descendantsAndSelf().filter { it.localName == "p" }.toList()) {
+            val kids = p.childElements
+            var k = 0
+            while (k < kids.size) {
+                val e = kids[k]
+                if (e.localName == "fldSimple" && attr(e, "instr")?.trim()?.substringBefore(' ')?.uppercase() == "PAGE") {
+                    out += listOf(e)
+                    k++
+                    continue
+                }
+                val begin = e.takeIf { it.localName == "r" }?.childElements?.any { it.localName == "fldChar" && attr(it, "fldCharType") == "begin" } == true
+                if (!begin) {
+                    k++
+                    continue
+                }
+                // Del begin al end del mismo campo, contando los campos anidados.
+                val group = ArrayList<XmlElement>()
+                val instr = StringBuilder()
+                var depth = 0
+                var j = k
+                while (j < kids.size) {
+                    val r = kids[j]
+                    group += r
+                    for (c in r.childElements) {
+                        when {
+                            c.localName == "fldChar" && attr(c, "fldCharType") == "begin" -> depth++
+                            c.localName == "fldChar" && attr(c, "fldCharType") == "end" -> depth--
+                            c.localName == "instrText" && depth == 1 -> instr.append(OoxmlEdit.textOf(c))
+                        }
+                    }
+                    if (depth <= 0) break
+                    j++
+                }
+                if (instr.toString().trim().substringBefore(' ').uppercase() == "PAGE") out += group
+                k = j + 1
+            }
+        }
+        return out
+    }
+
+    /** Dónde está el número de página: true = encabezado, false = pie, null = no hay (RF-033). */
+    fun pageNumberPosition(): Boolean? {
+        for (part in storyParts()) {
+            val root = storyRootOf(part) ?: continue
+            if (pageFields(root).isNotEmpty()) return root.localName == "hdr"
+        }
+        return null
+    }
+
+    /** Quita los números de página de todos los encabezados y pies (y los párrafos que se quedan vacíos). */
+    fun removePageNumbers(): Boolean {
+        if (readOnly) return false
+        var changed = false
+        for (part in storyParts()) {
+            val root = storyRootOf(part) ?: continue
+            val fields = pageFields(root)
+            if (fields.isEmpty()) continue
+            val s = selection
+            changed = editIn(root, 0, root.children.size - 1) {
+                for (f in fields) {
+                    val p = f.first().parent ?: continue
+                    f.forEach { p.removeChild(it) }
+                    val empty = p.childElements.none { it.localName != "pPr" }
+                    val paras = root.childElements.filter { it.localName == "p" || it.localName == "tbl" }
+                    if (empty && p.parent === root && paras.size > 1) root.removeChild(p)
+                }
+                s
+            } || changed
+        }
+        return changed
+    }
+
     /**
-     * Número de página > Principio o Final de página: abre el encabezado o pie de la página y le
-     * pone el número centrado (en un párrafo nuevo si ya tiene texto), como "Número sin formato 2".
+     * Número de página > Principio o Final de página: el número centrado en el encabezado o el pie
+     * de todas las páginas (los crea si faltan), como "Número sin formato 2" de Word. Solo hay uno:
+     * el que hubiera en otro sitio se quita. Deja abierto el encabezado o pie de la página [page].
      */
     fun addPageNumber(page: Int, top: Boolean): Boolean {
-        if (!enterStory(page, top)) return false
-        val last = paragraphs.size - 1
-        select(Selection(DocPos(last, paragraphLength(last))))
-        if (paragraphLength(last) > 0) type("\n")
-        align(ParagraphAlign.CENTER)
+        if (readOnly) return false
+        removePageNumbers()
+        val done = HashSet<String>()
+        var k = 0
+        while (k < pages.size) {
+            val shown = pages[k].stories.firstOrNull { it.header == top }?.partName
+            if (shown == null || shown !in done) {
+                if (!enterStory(k, top)) return false
+                val part = story!!
+                if (done.add(part)) {
+                    val last = paragraphs.size - 1
+                    select(Selection(DocPos(last, paragraphLength(last))))
+                    if (paragraphLength(last) > 0) type("\n")
+                    align(ParagraphAlign.CENTER)
+                    insertPageNumber()
+                }
+            }
+            k++
+        }
+        return enterStory(page.coerceIn(0, pages.size - 1), top)
+    }
+
+    /** Número de página en la posición del cursor (dentro de un encabezado o pie), quitando el que hubiera. */
+    fun pageNumberAtCursor(): Boolean {
+        if (readOnly || story == null) return false
+        val at = selection
+        val p = source(at.focus.paragraph).element
+        val before = pageFields(root ?: return false).any { f -> f.first().parent === p }
+        removePageNumbers()
+        // Si el campo quitado estaba antes del cursor en su párrafo, el cursor se habrá corrido; se deja al final como mínimo.
+        if (before) select(Selection(clamp(at.focus)))
         return insertPageNumber()
+    }
+
+    /** Tras cambiar qué encabezado o pie toca a cada página, el número de página sigue en todas. */
+    private fun keepPageNumbers() {
+        val pos = pageNumberPosition() ?: return
+        val header = storyIsHeader
+        val page = storyPage
+        addPageNumber(page, pos)
+        if (header != null && header != pos) enterStory(page, header)
     }
 
     companion object {

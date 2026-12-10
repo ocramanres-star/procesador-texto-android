@@ -167,6 +167,56 @@ class EditorEcuacionesTest {
     }
 
     @Test
+    fun tabSaleDeLaEstructuraActualYNoVaALaSiguiente() {
+        val state = estado()
+        state.openEquation()
+        // Fracción desde el panel: en el numerador, Tab sale de la fracción entera.
+        state.openEquation("⬚/⬚")
+        state.write("a")
+        state.pressTab()
+        state.write("+b")
+        assertEquals("〖a〗/〖⬚〗+b", state.equationText)
+        state.cancelEquation()
+        // Función (seno): Tab sale del argumento.
+        state.openEquation()
+        state.openEquation("sin⁡⬚")
+        state.write("x")
+        state.pressTab()
+        state.write("+1")
+        assertEquals("sin⁡〖x〗+1", state.equationText)
+        state.cancelEquation()
+        // Índice dentro de una raíz: Tab sale primero del índice y luego de la raíz.
+        state.openEquation()
+        state.write("√x^2")
+        state.pressTab()
+        state.write("+1")
+        state.pressTab()
+        state.write("=y")
+        assertEquals("√〖x^〖2〗+1〗=y", state.equationText)
+        // Fuera de toda estructura, Tab no hace nada.
+        val before = state.equationValue
+        state.pressTab()
+        assertEquals(before, state.equationValue)
+    }
+
+    @Test
+    fun deshacerDentroDeLaEcuacionVaPasoAPaso() {
+        val state = estado()
+        state.openEquation()
+        state.write("ab")
+        state.run("deshacer")
+        assertEquals("a", state.equationText)
+        assertNotNull(state.equationEdit, "deshacer no quita la ecuación")
+        state.run("rehacer")
+        assertEquals("ab", state.equationText)
+        state.run("deshacer")
+        state.run("deshacer")
+        assertEquals("", state.equationText)
+        state.run("deshacer")
+        assertNotNull(state.equationEdit, "sin más pasos, deshacer no hace nada")
+    }
+
+    @Test
     fun retrocesoEnUnaEcuacionVaciaLaQuitaYUnaVaciaAlSalirTambien() {
         val state = estado()
         state.editor!!.type("ab")

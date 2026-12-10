@@ -84,6 +84,29 @@ class EncabezadosTest {
     }
 
     @Test
+    fun soloUnNumeroDePaginaYEnTodasLasPaginas() {
+        val e = editor()
+        e.paginas(3)
+        e.enterStory(0, header = true)
+        e.type("Titulo")
+        assertTrue(e.setDifferentFirstPage(true))
+        e.exitStory()
+        e.addPageNumber(0, top = false)
+        assertEquals(false, e.pageNumberPosition())
+        // También en la primera página, aunque sea diferente.
+        assertEquals(listOf("1", "2", "3"), e.pages.map { it.storyText(false) })
+        // Otra posición: el del pie se quita.
+        e.addPageNumber(0, top = true)
+        assertEquals(true, e.pageNumberPosition())
+        assertEquals(listOf("", "", ""), e.pages.map { it.storyText(false) ?: "" })
+        assertEquals(listOf("1", "Titulo2", "Titulo3"), e.pages.map { it.storyText(true) })
+        // Quitarlo lo borra de todas.
+        assertTrue(e.removePageNumbers())
+        assertNull(e.pageNumberPosition())
+        assertEquals(listOf("", "Titulo", "Titulo"), e.pages.map { it.storyText(true) ?: "" })
+    }
+
+    @Test
     fun primeraPaginaDiferente() {
         val e = editor()
         e.paginas(2)

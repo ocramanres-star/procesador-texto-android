@@ -145,6 +145,11 @@ class AppState(
             cropMode -> endCrop()
             equationEdit != null -> cancelEquation()
             findOpen -> closeFind()
+            // Esc o Atrás dentro del encabezado o pie vuelve al texto, no sale de la app (RF-033).
+            editor?.story != null -> {
+                editor?.exitStory()
+                changed()
+            }
             else -> confirmExit = true
         }
     }
@@ -724,9 +729,71 @@ class AppState(
         get() = equationState
         private set(v) {
             val old = equationState
+            // Deshacer dentro de la ecuación (RF-019): cada cambio del texto se puede deshacer con Ctrl+Z.
+            if (v.text != old.text && equationEdit != null && !replayingEquation) {
+                equationUndo.addLast(old)
+                if (equationUndo.size > 500) equationUndo.removeFirst()
+                equationRedo.clear()
+            }
             equationState = snapToPlaceholder(v)
             if (v.text != old.text && equationEdit != null) previewEquation(v.text) else if (v != old) changed()
         }
+
+    private val equationUndo = ArrayDeque<androidx.compose.ui.text.input.TextFieldValue>()
+    private val equationRedo = ArrayDeque<androidx.compose.ui.text.input.TextFieldValue>()
+    private var replayingEquation = false
+
+    /** Ctrl+Z / Ctrl+Y dentro de la ecuación: el paso anterior o siguiente de lo escrito en ella. */
+    fun undoInEquation(redo: Boolean = false): Boolean {
+        val from = if (redo) equationRedo else equationUndo
+        val to = if (redo) equationUndo else equationRedo
+        val v = from.removeLastOrNull() ?: return false
+        to.addLast(equationState)
+        replayingEquation = true
+        try {
+            equationValue = v
+        } finally {
+            replayingEquation = false
+        }
+        return true
+    }
+
+    private fun clearEquationHistory() {
+        equationUndo.clear()
+        equationRedo.clear()
+    }
+
+    /**
+     * Tab dentro de una ecuación (RF-019): sale de la estructura en la que está el cursor (raíz,
+     * índice, fracción, función…) y lo deja detrás de ella, nunca en la estructura siguiente.
+     * Devuelve la posición, o null si el cursor no está dentro de ninguna.
+     */
+    internal fun exitStructure(text: String, caret: Int): Int? {
+        // Grupo 〖…〗 sin cerrar a la izquierda del cursor: el hueco de la estructura donde está.
+        var depth = 0
+        var start = -1
+        for (k in caret - 1 downTo 0) {
+            when (text[k]) {
+                '〗' -> depth++
+                '〖' -> if (depth == 0) { start = k; break } else depth--
+            }
+        }
+        if (start < 0) return null
+        fun closeOf(at: Int): Int {
+            var d = 0
+            for (k in at until text.length) {
+                when (text[k]) {
+                    '〖' -> d++
+                    '〗' -> { d--; if (d == 0) return k }
+                }
+            }
+            return text.length - 1
+        }
+        var end = closeOf(start)
+        // La estructura sigue si detrás va otra de sus partes: denominador, índice, superíndice, cuerpo…
+        while (end + 2 < text.length && text[end + 1] in STRUCTURE_JOINERS && text[end + 2] == '〖') end = closeOf(end + 2)
+        return (end + 1).coerceAtMost(text.length)
+    }
 
     /** Un cursor que cae justo en un hueco ⬚ lo selecciona, para escribir encima (como Word). */
     private fun snapToPlaceholder(v: androidx.compose.ui.text.input.TextFieldValue): androidx.compose.ui.text.input.TextFieldValue {
@@ -791,6 +858,7 @@ class AppState(
         }
         val ref = e.selectedEquation()
         if (ref != null) {
+            clearEquationHistory()
             equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row), ref, isNew = false)
             val t = equationEdit!!.initial
             equationState = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(if (caretAtStart) 0 else t.length))
@@ -800,6 +868,7 @@ class AppState(
             editing { insertEquation(emptyList()) }
             val created = e.selectedEquation() ?: return
             equationSteps = if (e.undoDepth > before) 1 else 0
+            clearEquationHistory()
             equationEdit = EquationEdit("", created, isNew = true)
             // Los símbolos de ecuación empiezan cerrados al crear una (se abren con su botón).
             if (ui.equationPane) saveUi(ui.copy(equationPane = false))
@@ -1416,8 +1485,13 @@ class AppState(
         })
         m["opciones"] = CommandHandler { optionsOpen = true }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
-        m["deshacer"] = CommandHandler(enabled = { version.let { editor?.canUndo == true } }) { editing { undo() } }
-        m["rehacer"] = CommandHandler(enabled = { version.let { editor?.canRedo == true } }) { editing { redo() } }
+        // Dentro de una ecuación, deshacer y rehacer van paso a paso por lo escrito en ella (RF-019).
+        m["deshacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canUndo == true } }) {
+            if (equationEdit != null) undoInEquation() else editing { undo() }
+        }
+        m["rehacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canRedo == true } }) {
+            if (equationEdit != null) undoInEquation(redo = true) else editing { redo() }
+        }
         m["copiar"] = CommandHandler(enabled = hasDoc) { copy() }
         m["cortar"] = CommandHandler(enabled = ::canEdit) { cut() }
         m["pegar"] = CommandHandler(enabled = ::canEdit) { paste() }
@@ -1528,11 +1602,18 @@ class AppState(
         m["numeroPagina"] = CommandHandler(
             enabled = ::canEdit,
             menu = {
+                // Solo hay un número de página: elegir otra posición lo mueve y volver a pulsar la marcada lo quita.
+                val pos = editor?.pageNumberPosition()
                 listOfNotNull(
-                    MenuOption("Principio de página") { editing { addPageNumber(cursorPage(), top = true) } },
-                    MenuOption("Final de página") { editing { addPageNumber(cursorPage(), top = false) } },
+                    MenuOption("Principio de página", checked = pos == true) {
+                        editing { if (pos == true) removePageNumbers() else addPageNumber(cursorPage(), top = true) }
+                    },
+                    MenuOption("Final de página", checked = pos == false) {
+                        editing { if (pos == false) removePageNumbers() else addPageNumber(cursorPage(), top = false) }
+                    },
                     // Como Word: "Posición actual" solo dentro del encabezado o pie.
-                    MenuOption("Posición actual") { editing { insertPageNumber() } }.takeIf { editor?.story != null },
+                    MenuOption("Posición actual") { editing { pageNumberAtCursor() } }.takeIf { editor?.story != null },
+                    MenuOption("Quitar números de página") { editing { removePageNumbers() } }.takeIf { pos != null },
                 )
             },
         )
@@ -2332,17 +2413,10 @@ class AppState(
             Key.Enter, Key.NumPadEnter -> { composer.reset(); acceptEquation(text); return true }
             Key.Escape -> { composer.reset(); cancelEquation(); return true }
             Key.Tab -> {
-                // Tab: sale de la estructura en la que está el cursor (raíz, índice…) o va al hueco siguiente.
-                val from = if (shift) 0 else sel.max
-                val close = if (shift) -1 else text.indexOf('〗', from)
-                val hole = com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, from)?.takeIf { shift || it >= from }
-                when {
-                    close >= 0 && (hole == null || close < hole) -> setEquationCaret(close + 1)
-                    hole != null -> equationValue = v.copy(selection = TextRange(hole, hole + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
-                    else -> com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, 0)?.let { k ->
-                        equationValue = v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
-                    }
-                }
+                // Tab: sale de la estructura en la que está el cursor (raíz, fracción, índice, función…),
+                // igual en todas; fuera de cualquier estructura no hace nada (Ocram, 2026-12-10).
+                composer.reset()
+                exitStructure(text, sel.min)?.let { setEquationCaret(it) }
                 return true
             }
             // Las flechas recorren la ecuación ya construida (numerador, índices, huecos…), como Word;
@@ -2386,6 +2460,9 @@ class AppState(
         }
         if (ctrl && !event.isAltGr()) {
             if (event.key == Key.A) equationValue = v.copy(selection = TextRange(0, text.length))
+            // Ctrl+Z / Ctrl+Y: deshacen y rehacen lo escrito en la ecuación, paso a paso (RF-019).
+            if (event.key == Key.Z) undoInEquation(redo = shift)
+            if (event.key == Key.Y) undoInEquation(redo = true)
             // El resto de atajos con Ctrl no se aplican dentro de la ecuación.
             return true
         }
@@ -2741,6 +2818,9 @@ class AppState(
         val ARROWS = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
 
         /** Teclas que abren una estructura con hueco al escribir una ecuación. */
+        /** Lo que une las partes de una estructura en el formato lineal: fracción, índices, n-aria, límites. */
+        private val STRUCTURE_JOINERS = setOf('/', '^', '_', '▒', '┬', '┴', '¦')
+
         val STRUCTURE_KEYS = setOf("^", "_", "/", "√")
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
