@@ -58,6 +58,22 @@ class ConfiguracionTest {
     }
 
     @Test
+    fun mayusAcentoGraveEscribeCircunflejoAlMomento() {
+        val k = KeyboardConfig.parse(Json.parse(Defaults.TECLADO)).current!!
+        val d = DeadKeyComposer()
+        val caret = k.charFor("BracketLeft", shift = true, altGr = false, capsLock = false)!!
+        assertEquals("^", d.feed(caret, k), "no espera a la letra siguiente")
+        assertEquals("a", d.feed("a", k))
+        assertEquals("x^2", k.normalize("x\u02C62"), "el ˆ del sistema se escribe ^")
+        assertEquals("^", k.normalize("\u0302"))
+        // Con "circunflejoDirecto": false vuelve a ser tecla muerta (â).
+        val muerta = KeyboardConfig.parse(Json.parse(Defaults.TECLADO.replace("\"circunflejoDirecto\": true", "\"circunflejoDirecto\": false"))).current!!
+        assertEquals("", d.feed("^", muerta))
+        assertEquals("â", d.feed("a", muerta))
+        assertEquals("x\u02C62", muerta.normalize("x\u02C62"))
+    }
+
+    @Test
     fun interfazIdaYVuelta() {
         val ui = UiConfig(font = "Carlito", textSize = 18f, dark = true, touchMode = true)
         assertEquals(ui, UiConfig.parse(Json.parse(ui.toJson())))

@@ -203,10 +203,12 @@ internal object Defaults {
   // Distribuciones de teclado (RF-024, RF-025). Cada tecla, por su posición física:
   // [normal, Mayús, AltGr, Mayús+AltGr]. Las letras que no aparecen escriben su letra.
   // "acentos": teclas muertas; la letra siguiente se combina con ellas.
+  // "circunflejoDirecto": true = Mayús+` escribe ^ al momento (false = tecla muerta para â, ê…).
   "distribucionActiva": "es-ES",
   "distribuciones": {
     "es-ES": {
       "nombre": "Español (España)",
+      "circunflejoDirecto": true,
       "teclas": {
         "Backquote": ["º", "ª", "\\"],
         "Digit1": ["1", "!", "|"],

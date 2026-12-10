@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.24 · 2026-12-10 · Ocram
+Versión 0.25 · 2026-12-10 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -73,7 +73,7 @@ Hay 62 requisitos funcionales: 61 confirmados por Ocram y 1 descartado por ahora
 | RF-021 | Panel ocultable con los símbolos y estructuras de ecuación más típicos; al pasar el ratón se muestra el atajo de cada uno | Debe | Confirmado | Cada botón del panel muestra su atajo en un tooltip |
 | RF-022 | Documento de referencia con el atajo de cada símbolo, generado desde simbolos.json; en el panel de símbolos, "Todos los atajos" abre un cuadro con buscador (sin cerrar el documento) y un clic inserta el símbolo | Debe | Confirmado | Panel, tooltips y referencia muestran siempre los mismos atajos |
 | RF-023 | Atajos de teclado configurables en atajos.json; cualquier herramienta de la cinta se puede asignar a un atajo | Debe | Confirmado | Ver sección Atajos de teclado |
-| RF-024 | Idioma de la distribución del teclado físico elegible en un menú; por defecto español de España | Debe | Confirmado | Con un teclado español, ñ, tildes y símbolos salen como en Windows |
+| RF-024 | Idioma de la distribución del teclado físico elegible en un menú; por defecto español de España. En español, Mayús+` escribe ^ al momento (no como tecla muerta) y el ˆ que mande el sistema se escribe ^; se puede desactivar en teclado.json ("circunflejoDirecto") | Debe | Confirmado | Con un teclado español, ñ, tildes y símbolos salen como en Windows |
 | RF-025 | Cambiar el símbolo que produce una tecla desde el archivo teclado.json | Debe | Confirmado | Un cambio en el archivo surte efecto al recargar la configuración o reiniciar la app |
 | RF-026 | Exportar a PDF e imprimir | Debe | Confirmado | El PDF coincide con la vista en pantalla |
 | RF-027 | Recortar imágenes, redimensionarlas, alinearlas y elegir su ajuste al texto (en línea, cuadrado, estrecho, arriba y abajo, detrás y delante del texto), como en Word. El cuadro Tamaño de imagen tiene ▲▼ en ancho y alto, "Bloquear relación de aspecto" y "Restablecer" (tamaño original), con vista previa al momento que Cancelar revierte; Recortar y Tamaño de imagen están en el menú del clic derecho sobre la imagen; sobre los tiradores el puntero muestra la flecha de cambiar el tamaño; al copiar y pegar una imagen se conservan su tamaño, recorte y ajuste. Arrastrar una imagen en línea la lleva a otro punto del texto (un cursor de puntos marca dónde caerá). Una imagen flotante se mueve arrastrándola (ratón o dedo) o, seleccionada, con las flechas del teclado (un paso de 0,32 cm; Ctrl+flecha, un píxel); como en Word, su ancla pasa al párrafo donde se suelta y su posición se guarda de forma que Word la vea en el mismo sitio. Estrecho rodea el contorno real de la imagen (sus zonas no transparentes, wp:wrapPolygon); en una imagen sin transparencia es igual que Cuadrado, como en Word. Recortar muestra tiradores de recorte en bordes y esquinas que se arrastran con el ratón o el dedo, con lo recortado sombreado (Esc, Intro o un clic fuera terminan); el cuadro con medidas sigue como "Recortar con medidas". Borde de imagen: estilo (continuo, puntos, guiones, doble…), grosor y color, con vista previa al momento. En el clic derecho sobre la imagen: Ajustar texto (submenú), Borde de imagen, Recortar, Recortar con medidas y Tamaño de imagen | Debe | Confirmado | Una imagen recortada y con ajuste cuadrado en la app se ve igual en Word y Word puede deshacer el recorte; una imagen movida (también a otro párrafo), con borde y con ajuste Estrecho se ve en Word en el mismo sitio (±1 mm) y con el mismo aspecto |
@@ -374,6 +374,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-10 | 0.25 | RF-024: Mayús+` escribe ^ directamente con el teclado español |
 | 2026-12-10 | 0.24 | Tras probar la 0.17.1: submenús del clic derecho al pasar el ratón; RF-019 (ecuaciones escritas en el documento, la barra muestra el texto sin construir); RF-022 ("Todos los atajos" en un cuadro); detalle de RF-004 (autoguardado cada 30 s y recuperación), RF-040 (Archivo > Recientes) y RF-032 |
 | 2026-12-10 | 0.23 | Tras probar la 0.17.0: RF-027 (arrastrar imágenes en línea; mover flotantes con las flechas; el ancla sigue a la imagen y la posición se conserva en Word; Estrecho sigue el contorno; recorte con tiradores; Borde de imagen; Ajustar texto y Borde en el clic derecho) |
 | 2026-12-09 | 0.22 | Tras probar la 0.15.0: RF-027 (cuadro Tamaño de imagen con ▲▼, proporción bloqueable, Restablecer y vista previa; Recortar en el clic derecho; puntero sobre los tiradores; copiar y pegar conserva los cambios) |

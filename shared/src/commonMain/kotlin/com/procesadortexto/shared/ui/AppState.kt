@@ -2083,19 +2083,24 @@ class AppState(
             layout.charFor(code, event.isShiftPressed, event.isAltGr(), event.isCapsLock())?.let { return it.ifEmpty { null } }
         }
         val cp = event.utf16CodePoint
+        // Android marca las teclas muertas con el bit alto (KeyCharacterMap.COMBINING_ACCENT).
+        if (cp < 0 && layout?.directCircumflex == true && (cp and 0x7FFFFFFF) in setOf(0x302, 0x5E, 0x2C6)) return "^"
         if (cp <= 0 || cp < 0x20 || cp == 0x7F) return null
-        return if (cp > 0xFFFF) {
+        val raw = if (cp > 0xFFFF) {
             val v = cp - 0x10000
             charArrayOf((0xD800 + (v shr 10)).toChar(), (0xDC00 + (v and 0x3FF)).toChar()).concatToString()
         } else {
             cp.toChar().toString()
         }
+        return layout?.normalize(raw) ?: raw
     }
 
     // ------------------------------------------------------------ Teclado en pantalla (RF-048)
 
     val softKeyboard = object : SoftKeyboardSink {
-        override fun commitText(text: String) {
+        override fun commitText(raw: String) {
+            // El sistema puede mandar ˆ (tecla muerta de Android): se escribe ^ (teclado.json).
+            val text = config.keyboard.current?.normalize(raw) ?: raw
             if (equationEdit != null) typeInEquation(text) else editing { type(text) }
         }
 
