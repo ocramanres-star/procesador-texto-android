@@ -677,6 +677,8 @@ class AppState(
             val created = e.selectedEquation() ?: return
             equationSteps = if (e.undoDepth > before) 1 else 0
             equationEdit = EquationEdit("", created, isNew = true)
+            // Los símbolos de ecuación empiezan cerrados al crear una (se abren con su botón).
+            if (ui.equationPane) saveUi(ui.copy(equationPane = false))
             equationState = androidx.compose.ui.text.input.TextFieldValue("")
             previewEquation("")
         }
@@ -842,13 +844,18 @@ class AppState(
             equationSteps--
         }
         val row = com.procesadortexto.shared.math.LinearMath.parse(text, equationShortcuts)
+        // Una ecuación que se queda vacía al salir de ella desaparece (como en Word).
+        val empty = row.isEmpty() || text.isBlank()
         if (d.isNew) {
-            if (row.isNotEmpty()) e.insertEquation(row)
+            if (!empty) e.insertEquation(row)
+        } else if (empty) {
+            e.equationSelection(d.ref.paragraph, d.ref.offset)?.let { e.select(it); e.deleteSelection() }
         } else if (text != d.initial) {
             e.replaceEquation(d.ref, row)
         }
-        // El cursor queda detrás de la ecuación, para seguir escribiendo.
-        if (!d.isNew || row.isNotEmpty()) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset + 1)))
+        // El cursor queda detrás de la ecuación, para seguir escribiendo (o donde estaba, si se ha quitado).
+        if (!empty) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset + 1)))
+        else if (!d.isNew) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset)))
         equationEdit = null
         keepView = true
         changed()
@@ -1276,7 +1283,7 @@ class AppState(
         m["recientes"] = CommandHandler(menu = {
             val list = recentDocuments()
             list.map { r -> MenuOption(r.name + (if (r.place.isNotEmpty()) "  ·  " + r.place else ""), remove = { removeRecent(r) }) { openRecent(r) } } +
-                (if (list.isNotEmpty()) listOf(MenuOption("🗑  Borrar la lista de recientes…") { confirmClearRecents = true }) else emptyList())
+                (if (list.isNotEmpty()) listOf(MenuOption("Borrar la lista de recientes…") { confirmClearRecents = true }) else emptyList())
                 .ifEmpty { listOf(MenuOption("(ninguno todavía)") {}) }
         })
         m["opciones"] = CommandHandler { optionsOpen = true }
@@ -2154,6 +2161,8 @@ class AppState(
         fun leave(after: Boolean) {
             val ref = equationEdit?.ref ?: return
             acceptEquation(text)
+            // Si estaba vacía, ya no existe: el cursor se queda donde estaba.
+            if (text.isBlank()) return
             editor?.let { e ->
                 val at = DocPos(ref.paragraph, ref.offset + if (after) 1 else 0)
                 if (at.offset <= e.paragraphLength(at.paragraph)) e.select(Selection(at))
@@ -2193,6 +2202,11 @@ class AppState(
             Key.MoveEnd -> { moveTo(equationStops()?.stops?.maxOfOrNull { it.offset } ?: text.length); return true }
             Key.Backspace -> {
                 composer.reset()
+                // Sin nada dentro, retroceso quita la ecuación entera.
+                if (text.isEmpty() || text == com.procesadortexto.shared.math.LinearMath.PLACEHOLDER) {
+                    acceptEquation("")
+                    return true
+                }
                 if (!sel.collapsed) typeInEquation("")
                 else if (sel.start > 0) equationValue = TextFieldValue(text.removeRange(sel.start - 1, sel.start), TextRange(sel.start - 1))
                 return true
@@ -2277,6 +2291,10 @@ class AppState(
         override fun deleteBefore(count: Int) {
             if (equationEdit != null) {
                 val v = equationValue
+                if (v.text.isEmpty() || v.text == com.procesadortexto.shared.math.LinearMath.PLACEHOLDER) {
+                    acceptEquation("")
+                    return
+                }
                 if (!v.selection.collapsed) typeInEquation("") else {
                     val k = (v.selection.start - count).coerceAtLeast(0)
                     equationValue = TextFieldValue(v.text.removeRange(k, v.selection.start), TextRange(k))

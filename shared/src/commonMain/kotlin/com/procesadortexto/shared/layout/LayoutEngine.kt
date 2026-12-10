@@ -1045,6 +1045,9 @@ class LayoutEngine(private val fonts: FontCatalog) {
             descent = line.descent,
             offsets = offsets.toIntArray(),
             xs = xs.toFloatArray(),
+            endsWithObject = line.end != LineEnd.PARAGRAPH_END && line.items.lastOrNull { it.token.srcStart >= 0 }?.token?.kind.let {
+                it == TokenKind.EQUATION || it == TokenKind.IMAGE
+            } && offsets.lastOrNull() == line.srcTo,
         )
     }
 

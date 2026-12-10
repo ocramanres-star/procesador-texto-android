@@ -141,6 +141,64 @@ class EditorEcuacionesTest {
     }
 
     @Test
+    fun retrocesoEnUnaEcuacionVaciaLaQuitaYUnaVaciaAlSalirTambien() {
+        val state = estado()
+        state.editor!!.type("ab")
+        state.openEquation()
+        state.write("x")
+        state.softKeyboard.enter()
+        assertTrue("<m:oMath>" in state.body())
+        // Volver a entrar, borrar la x y pulsar retroceso otra vez: la ecuación desaparece.
+        state.pressLeft()
+        assertNotNull(state.equationEdit)
+        state.softKeyboard.deleteBefore(1)
+        assertEquals("", state.equationText)
+        state.softKeyboard.deleteBefore(1)
+        assertNull(state.equationEdit)
+        assertTrue("<m:oMath" !in state.body(), state.body())
+        assertEquals(DocPos(0, 2), state.editor!!.selection.start)
+        // Una ecuación que se deja vacía al salir con las flechas también desaparece.
+        state.openEquation()
+        state.write("y")
+        state.softKeyboard.enter()
+        state.pressLeft()
+        state.softKeyboard.deleteBefore(1)
+        state.pressRight()
+        assertNull(state.equationEdit)
+        assertTrue("<m:oMath" !in state.body(), state.body())
+    }
+
+    @Test
+    fun losEspaciosSeVenEnLaEcuacion() {
+        val face = PruebaFuentes.catalogo.mathFace!!
+        val with = MathLayout(face, 11f, 0).layout(MathEquation(LinearMath.parse("a b")))
+        val without = MathLayout(face, 11f, 0).layout(MathEquation(LinearMath.parse("ab")))
+        assertTrue(with.width > without.width + 1f, "el espacio ocupa sitio")
+        // Ida y vuelta: el espacio se conserva y los separadores que añade el formato lineal no se ven.
+        assertEquals("a b", LinearMath.write(LinearMath.parse("a b")))
+        val frac = LinearMath.parse("a/b c")
+        assertEquals(frac, LinearMath.parse(LinearMath.write(frac)))
+        val two = LinearMath.parse("a/b\u200Bc/d")
+        assertEquals(two, LinearMath.parse(LinearMath.write(two)))
+        assertTrue(" " !in LinearMath.write(two))
+    }
+
+    @Test
+    fun clicALaDerechaDeUnaEcuacionAlFinalDeLaLinea() {
+        val state = estado()
+        state.editor!!.type("ab")
+        state.openEquation()
+        state.write("x+1")
+        state.softKeyboard.enter()
+        val e = state.editor!!
+        val box = e.pages[0].items.filterIsInstance<com.procesadortexto.shared.layout.EquationBox>().single()
+        for (dx in listOf(3f, 40f)) assertEquals(DocPos(0, 3), state.caretMap!!.hit(0, box.x + box.width + dx, box.y + box.height / 2))
+        // Una línea que sigue en la siguiente y acaba en la ecuación: la posición de detrás se queda en ella.
+        val line = com.procesadortexto.shared.layout.CaretLine(0, 0, 3, false, 0f, 10f, 8f, 8f, 2f, intArrayOf(0, 2, 3), floatArrayOf(0f, 10f, 30f), endsWithObject = true)
+        assertTrue(line.contains(3))
+    }
+
+    @Test
     fun lasPosicionesDelCursorSonLasDeLaEcuacionDibujada() {
         val face = PruebaFuentes.catalogo.mathFace!!
         for (text in listOf("x^2+y_i", "a/b+√(x+1)", "∑_(i=1)^n▒i", "(a+b)^2", "sin⁡x")) {

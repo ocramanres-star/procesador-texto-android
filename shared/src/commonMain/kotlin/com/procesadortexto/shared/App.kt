@@ -194,7 +194,7 @@ fun App(
                     title = title,
                     onCommand = state::run,
                     contexts = state.version.let {
-                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null })
+                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null })
                     },
                 )
                 }
@@ -473,7 +473,9 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         Text("Recientes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         // Papelera: borra toda la lista (con confirmación).
                         HintBox("Borrar la lista de recientes") {
-                            TextButton(onClick = { state.confirmClearRecents = true }) { Text("🗑", style = MaterialTheme.typography.titleMedium) }
+                            TextButton(onClick = { state.confirmClearRecents = true }) {
+                                com.procesadortexto.shared.ui.FlatIcon("papelera", 20.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                     androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = 640.dp).heightIn(max = 360.dp)) {

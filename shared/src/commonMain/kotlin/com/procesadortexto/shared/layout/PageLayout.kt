@@ -131,9 +131,14 @@ class CaretLine(
     val descent: Float,
     val offsets: IntArray,
     val xs: FloatArray,
+    /**
+     * La línea sigue en la siguiente y acaba en una ecuación o imagen sin espacio detrás: la posición
+     * de después se queda en esta línea, a la derecha del objeto (como Word, RF-019).
+     */
+    val endsWithObject: Boolean = false,
 ) : PageItem {
-    /** La línea contiene la posición [offset]: [start, end), o también end si es la última del párrafo. */
-    fun contains(offset: Int): Boolean = offset >= start && (offset < end || (lastOfParagraph && offset == end) || (start == end && offset == start))
+    /** La línea contiene la posición [offset]: [start, end), o también end si es la última del párrafo o acaba en un objeto. */
+    fun contains(offset: Int): Boolean = offset >= start && (offset < end || ((lastOfParagraph || endsWithObject) && offset == end) || (start == end && offset == start))
 
     /** x del cursor en [offset] (la más cercana si no está en la tabla). */
     fun xOf(offset: Int): Float {

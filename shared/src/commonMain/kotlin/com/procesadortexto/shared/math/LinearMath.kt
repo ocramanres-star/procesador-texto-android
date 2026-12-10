@@ -226,7 +226,13 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
             val c = peek()
             if (isStop(c)) break
             when {
-                c == ' '.code || c == '\t'.code || c == FA -> {
+                c == ' '.code -> {
+                    // El espacio se ve en la ecuación (petición de Ocram, 2026-12-10) y separa, como en Word.
+                    items += textAt(i, " ")
+                    i++
+                    boundary = items.size
+                }
+                c == '\t'.code || c == FA || c == ZWSP -> {
                     i++
                     boundary = items.size
                 }
@@ -349,7 +355,7 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
 
     private fun factor(): MathNode? {
         val c = peek()
-        if (c == -1 || isStop(c)) return null
+        if (c == -1 || isStop(c) || c == ZWSP) return null
         when {
             c == '"'.code -> {
                 i++
@@ -573,6 +579,9 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
         const val GROUP_CLOSE = "〗"
         val FA = 0x2061
         val PH = 0x2B1A
+
+        /** Separador invisible (U+200B): lo usa el formato lineal escrito para que dos trozos no se junten. */
+        val ZWSP = 0x200B
         val OPEN_SET: Set<Int> = MathChars.OPEN.map { it.code }.toSet()
         val CLOSE_SET: Set<Int> = MathChars.CLOSE.map { it.code }.toSet()
         val LIMIT_FUNCTIONS = setOf("lim", "max", "min", "sup", "inf")
@@ -586,9 +595,14 @@ private object LinearWriter {
             val s = node(n)
             // Evita que dos trozos se unan en otra cosa al volver a leerlos ("sin" + "x").
             val prev = r.getOrNull(k - 1)
-            if (k > 0 && n is MPre) sb.append(' ')
-            if (prev is MFrac && (n is MText && !isOperatorText(n) || n is MFrac)) sb.append(' ')
-            if (prev != null && n is MFrac && !(prev is MText && isOperatorText(prev))) sb.append(' ')
+            // Separador invisible (no un espacio, que ahora se ve en la ecuación).
+            val sep = '\u200B'
+            val space = prev is MText && prev.text.endsWith(" ") || n is MText && n.text.startsWith(" ")
+            if (!space) {
+                if (k > 0 && n is MPre) sb.append(sep)
+                if (prev is MFrac && (n is MText && !isOperatorText(n) || n is MFrac)) sb.append(sep)
+                if (prev != null && n is MFrac && !(prev is MText && isOperatorText(prev))) sb.append(sep)
+            }
             sb.append(s)
         }
         return sb.toString()
