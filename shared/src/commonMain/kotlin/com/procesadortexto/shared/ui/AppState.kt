@@ -1723,6 +1723,17 @@ class AppState(
         m["copiar"] = CommandHandler(enabled = hasDoc) { copy() }
         m["cortar"] = CommandHandler(enabled = ::canEdit) { cut() }
         m["pegar"] = CommandHandler(enabled = ::canEdit) { paste() }
+        // Pegado especial (RF-039): las tres opciones de pegar de Word.
+        m["pegadoEspecial"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                listOf(
+                    MenuOption("Mantener formato de origen") { paste(PasteMode.KEEP_SOURCE) },
+                    MenuOption("Combinar formato") { paste(PasteMode.MERGE) },
+                    MenuOption("Mantener solo texto") { paste(PasteMode.TEXT_ONLY) },
+                )
+            },
+        )
         m["seleccionarTodo"] = CommandHandler(enabled = hasDoc) { editor?.let { it.select(it.selectAll()); changed() } }
         // Buscar y reemplazar (RF-013).
         m["buscar"] = CommandHandler(enabled = hasDoc, checked = { findOpen && !findReplace }) { openFind(replace = false) }
@@ -2046,9 +2057,21 @@ class AppState(
             return
         }
         val text = e.selectedText()
+        // Con su formato, para pegarlo igual dentro de la app (RF-005, RF-039).
+        copiedRich = if (text.isNotEmpty()) e.copyRich()?.let { it to text } else null
         if (text.isNotEmpty()) clipboard?.setText(text)
         else if (copiedImage != null) clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it })
     }
+
+    /** Lo último copiado con formato y su texto (si el portapapeles ya tiene otro texto, no se usa). */
+    private var copiedRich: Pair<DocxEditor.RichClip, String>? = null
+
+    /** Cómo pegar (Pegado especial, RF-039). */
+    enum class PasteMode { KEEP_SOURCE, MERGE, TEXT_ONLY }
+
+    /** Lo copiado con formato, si el portapapeles sigue teniendo ese mismo texto. */
+    private fun richClip(text: String?): DocxEditor.RichClip? =
+        copiedRich?.takeIf { text != null && it.second.replace("\r\n", "\n") == text.replace("\r\n", "\n") }?.first
 
     private var copiedImage: ByteArray? = null
     private var copiedDrawing: Pair<com.procesadortexto.shared.docx.xml.XmlElement, DocxEditor>? = null
@@ -2059,9 +2082,15 @@ class AppState(
         editing { deleteSelection() }
     }
 
-    fun paste() {
+    fun paste(mode: PasteMode = PasteMode.KEEP_SOURCE) {
         if (!canEdit()) return
         val text = clipboard?.getText()
+        // Texto copiado en la app: con su formato (Ctrl+V = mantener formato de origen, como Word).
+        val rich = richClip(text)
+        if (rich != null && mode != PasteMode.TEXT_ONLY) {
+            editing { pasteRich(rich, keepSource = mode == PasteMode.KEEP_SOURCE) }
+            return
+        }
         // Lo copiado aquí mismo manda; si no, una imagen copiada en otra app (RF-012).
         val own = copiedImage
         if (own != null && text == copiedImageMark) {

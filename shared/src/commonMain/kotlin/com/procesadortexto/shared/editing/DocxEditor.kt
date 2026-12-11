@@ -769,7 +769,109 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         for (n in nodes) run.addChild(n)
         for (c in format) applyChange(p, run, c)
+        lastInsertedRun = run
         return RawPos(p, offset + length, pos.index)
+    }
+
+    /** Run que acaba de crear [insertNodesRaw] (para pegar runs con formato en su sitio). */
+    private var lastInsertedRun: XmlElement? = null
+
+    // ------------------------------------------------------------ Copiar y pegar con formato (RF-005, RF-039)
+
+    /** Copia lo seleccionado con su formato: cada párrafo con su w:pPr y sus runs (solo el trozo elegido). */
+    fun copyRich(): RichClip? {
+        val s = selection
+        if (s.isCollapsed || paragraphs.isEmpty()) return null
+        val out = ArrayList<ClipParagraph>()
+        for ((i, a, b) in segments(s)) {
+            val p = element(i)
+            val runs = ArrayList<XmlElement>()
+            val lengths = ArrayList<Int>()
+            for (piece in view.scan(p).pieces) {
+                val from = maxOf(a, piece.start)
+                val to = minOf(b, piece.end)
+                if (to <= from) continue
+                val run = OoxmlEdit.runOf(piece.node) ?: continue
+                val w = ns(p)
+                val copy = OoxmlEdit.newRun(w, child(run, "rPr"))
+                when {
+                    piece.kind == PieceKind.TEXT -> {
+                        val text = OoxmlEdit.textOf(piece.node)
+                        copy.addChild(OoxmlEdit.newText(w, text.substring(from - piece.start, to - piece.start)))
+                    }
+                    piece.kind == PieceKind.ATOM && piece.node.localName in COPYABLE_ATOMS -> copy.addChild(piece.node.deepCopy())
+                    else -> continue
+                }
+                lengths += to - from
+                runs += copy
+            }
+            val pPr = child(p, "pPr")?.deepCopy()?.also { pr -> child(pr, "sectPr")?.let { pr.removeChild(it) } }
+            out += ClipParagraph(pPr, runs, lengths)
+        }
+        return RichClip(out, this)
+    }
+
+    /**
+     * Pega [clip] en el cursor (en lugar de lo seleccionado). [keepSource] = "Mantener formato de
+     * origen" (los runs con su formato y, en los párrafos copiados enteros, su formato de párrafo);
+     * si no, "Combinar formato": el texto toma el formato del destino pero conserva negrita,
+     * cursiva y subrayado, como Word.
+     */
+    fun pasteRich(clip: RichClip, keepSource: Boolean): Boolean {
+        if (paragraphs.isEmpty() || clip.paragraphs.isEmpty()) return false
+        val s = selection
+        val same = clip.source === this
+        return edit(selectionElements(s)) {
+            var pos = deleteSelectionRaw(s) ?: return@edit null
+            for ((k, cp) in clip.paragraphs.withIndex()) {
+                if (k > 0) {
+                    pos = splitRaw(pos)
+                    if (keepSource) {
+                        val parent = pos.p.parent
+                        val first = parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement
+                        if (first != null && first.localName == "p") setParagraphProps(first, clip.paragraphs[k - 1].pPr, same)
+                    }
+                }
+                val keep = cp.runs.indices.filter { same || child(cp.runs[it], "drawing") == null }
+                val runs = keep.map { cp.runs[it] }
+                if (runs.isEmpty()) continue
+                pos = insertNodesRaw(pos, emptyList(), 0, emptyList())
+                val holder = lastInsertedRun ?: continue
+                val w = ns(pos.p)
+                for (r in runs) {
+                    val copy = r.deepCopy()
+                    if (!keepSource) {
+                        val merged = OoxmlEdit.newRun(w, child(holder, "rPr"))
+                        val pr = child(r, "rPr")
+                        for (n in copy.children.toList()) if (n !is XmlElement || n.localName != "rPr") merged.addChild(n)
+                        if (pr != null) for (keep in listOf("b", "bCs", "i", "iCs", "u")) {
+                            child(pr, keep)?.let { e ->
+                                val mpr = child(merged, "rPr") ?: XmlElement("${w}rPr").also { merged.addChild(it, 0) }
+                                OoxmlEdit.setOrdered(mpr, e.deepCopy(), OoxmlEdit.RPR_ORDER)
+                            }
+                        }
+                        OoxmlEdit.insertBefore(holder, merged)
+                    } else {
+                        if (!same) child(copy, "rPr")?.let { pr -> child(pr, "rStyle")?.takeIf { styleElementById(attr(it, "val")) == null }?.let { pr.removeChild(it) } }
+                        OoxmlEdit.insertBefore(holder, copy)
+                    }
+                }
+                holder.parent?.removeChild(holder)
+                pos = RawPos(pos.p, pos.offset + keep.sumOf { cp.lengths[it] }, pos.index)
+            }
+            Selection(pos.docPos)
+        }
+    }
+
+    /** Pone en [p] el formato de párrafo copiado (sin su salto de sección, que es del destino). */
+    private fun setParagraphProps(p: XmlElement, pPr: XmlElement?, same: Boolean) {
+        val old = child(p, "pPr")
+        val sect = old?.let { child(it, "sectPr") }
+        val fresh = pPr?.deepCopy()
+        if (fresh != null && !same) child(fresh, "pStyle")?.takeIf { styleElementById(attr(it, "val")) == null }?.let { fresh.removeChild(it) }
+        if (fresh != null && sect != null) OoxmlEdit.setOrdered(fresh, sect, OoxmlEdit.PPR_ORDER)
+        if (old != null) p.removeChild(old)
+        if (fresh != null && (fresh.children.isNotEmpty() || fresh.attributes.isNotEmpty())) p.addChild(fresh, 0)
     }
 
     /**
@@ -5020,7 +5122,18 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (header != null && header != pos) enterStory(page, header)
     }
 
+    /** Lo copiado con formato (RF-039): párrafos con su w:pPr y sus runs. */
+    class RichClip(val paragraphs: List<ClipParagraph>, internal val source: DocxEditor) {
+        /** Texto sin formato de lo copiado (para comprobar que el portapapeles no ha cambiado). */
+        val text: String get() = paragraphs.joinToString("\n") { cp -> cp.runs.joinToString("") { r -> r.childElements.filter { it.localName == "t" }.joinToString("") { OoxmlEdit.textOf(it) } } }
+    }
+
+    class ClipParagraph(val pPr: XmlElement?, val runs: List<XmlElement>, val lengths: List<Int>)
+
     companion object {
+        /** Elementos sueltos de un run que se copian con formato (no las llamadas de nota ni las ecuaciones). */
+        private val COPYABLE_ATOMS = setOf("tab", "br", "cr", "sym", "noBreakHyphen", "softHyphen", "drawing")
+
         /** Pasos de deshacer que se guardan (RF-006 pide al menos 100). */
         const val MAX_UNDO = 300
 
