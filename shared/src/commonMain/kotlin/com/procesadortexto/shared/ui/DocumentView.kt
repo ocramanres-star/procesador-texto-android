@@ -3,11 +3,17 @@ package com.procesadortexto.shared.ui
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -168,12 +174,29 @@ fun DocumentView(
     dark: Boolean = false,
     /** Desplazamiento horizontal de las páginas (la regla, RF-054, lo sigue). */
     hScroll: ScrollState = rememberScrollState(),
+    /** Barras de desplazamiento (Opciones > Apariencia). */
+    verticalScrollbar: Boolean = false,
+    horizontalScrollbar: Boolean = false,
 ) {
     val families = rememberDocumentFontFamilies()
     val measurer = rememberTextMeasurer(cacheSize = 0)
     val currentZoom = rememberUpdatedState(zoom)
     val pointer = rememberUpdatedState(onPointer)
     val capture = rememberUpdatedState(capturesTouch)
+    // El dedo ha empezado sobre un tirador (imagen, tabla…): entonces no desplaza.
+    val touchCaptured = remember { booleanArrayOf(false) }
+    // Al cambiar el zoom, el documento queda centrado y en la misma zona vertical (Ocram, 2026-12-11).
+    val lastZoom = remember { floatArrayOf(zoom) }
+    LaunchedEffect(zoom) {
+        val before = lastZoom[0]
+        if (before == zoom) return@LaunchedEffect
+        lastZoom[0] = zoom
+        val first = listState.firstVisibleItemIndex
+        val offset = listState.firstVisibleItemScrollOffset
+        androidx.compose.runtime.withFrameNanos { }
+        listState.scrollToItem(first, (offset * zoom / before).roundToInt())
+        hScroll.scrollTo(hScroll.maxValue / 2)
+    }
     BoxWithConstraints(
         modifier = modifier
             .background(if (dark) DESK_COLOR_DARK else DESK_COLOR)
@@ -189,26 +212,127 @@ fun DocumentView(
                                 onZoomChange((currentZoom.value * factor).coerceIn(MIN_ZOOM, MAX_ZOOM))
                             }
                             event.changes.forEach { it.consume() }
+                        } else if (event.type == PointerEventType.Scroll) {
+                            // Desplazamiento horizontal con el ratón: Mayús + rueda, o la rueda/panel horizontal.
+                            val dy = event.changes.sumOf { it.scrollDelta.y.toDouble() }.toFloat()
+                            val dx = event.changes.sumOf { it.scrollDelta.x.toDouble() }.toFloat()
+                            val h = if (event.keyboardModifiers.isShiftPressed) dy + dx else dx
+                            if (h != 0f && hScroll.maxValue > 0) {
+                                hScroll.dispatchRawDelta(h * WHEEL_STEP_DP * density)
+                                event.changes.forEach { it.consume() }
+                            }
                         }
                     }
                 }
-            },
+            }
     ) {
         val viewport = maxWidth.value
+        // Dedo: arrastrar hacia los lados desplaza en horizontal (arriba y abajo lo hace la lista).
+        // Va en la lista, no en las barras de desplazamiento, que tienen su propio arrastre.
+        val touchPan = Modifier
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent(PointerEventPass.Initial)
+                        val first = down.changes.firstOrNull() ?: continue
+                        if (down.type != PointerEventType.Press || first.type != PointerType.Touch) continue
+                        touchCaptured[0] = false
+                        val start = first.position
+                        var horizontal: Boolean? = null
+                        var last = start
+                        while (true) {
+                            val e = awaitPointerEvent(PointerEventPass.Initial)
+                            val c = e.changes.firstOrNull { it.id == first.id } ?: break
+                            if (!c.pressed || e.changes.count { it.pressed } > 1) break
+                            if (horizontal == null && (c.position - start).getDistance() > viewConfiguration.touchSlop) {
+                                val d = c.position - start
+                                horizontal = !touchCaptured[0] && hScroll.maxValue > 0 && kotlin.math.abs(d.x) > kotlin.math.abs(d.y)
+                                last = c.position
+                            }
+                            if (horizontal == true) {
+                                hScroll.dispatchRawDelta(last.x - c.position.x)
+                                last = c.position
+                                c.consume()
+                            } else if (horizontal == false) break
+                        }
+                    }
+                }
+            }
+
         LaunchedEffect(viewport) { onViewportWidth(viewport) }
         val widest = (pages.maxOfOrNull { it.width } ?: 612f) * zoom * PT_TO_DP + 48f
         val contentWidth = maxOf(viewport, widest)
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxHeight().horizontalScroll(hScroll).width(contentWidth.dp),
+            modifier = Modifier.fillMaxHeight().then(touchPan).horizontalScroll(hScroll, enabled = false).width(contentWidth.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(PAGE_GAP_DP.dp),
             contentPadding = PaddingValues(vertical = 24.dp),
         ) {
             itemsIndexed(pages) { index, page ->
-                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it) }) { pointer.value(it) }
+                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it).also { c -> touchCaptured[0] = c } }) { pointer.value(it) }
             }
         }
+        if (verticalScrollbar) {
+            // Alto total de las páginas, en píxeles, para situar la barra (las páginas no tienen todas el mismo tamaño).
+            val pxPerPt = zoom * PT_TO_DP * androidx.compose.ui.platform.LocalDensity.current.density
+            val gap = with(androidx.compose.ui.platform.LocalDensity.current) { PAGE_GAP_DP.dp.toPx() }
+            val pad = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.toPx() }
+            val heights = pages.map { it.height * pxPerPt }
+            val total = heights.sum() + gap * (pages.size - 1).coerceAtLeast(0) + 2 * pad
+            val viewportH = constraints.maxHeight.toFloat()
+            val first = listState.firstVisibleItemIndex
+            val position = heights.take(first).sum() + gap * first + listState.firstVisibleItemScrollOffset
+            Scrollbar(vertical = true, position, total, viewportH, Modifier.align(Alignment.CenterEnd)) { listState.dispatchRawDelta(it) }
+        }
+        if (horizontalScrollbar && hScroll.maxValue > 0) {
+            val viewportW = constraints.maxWidth.toFloat()
+            Scrollbar(vertical = false, hScroll.value.toFloat(), viewportW + hScroll.maxValue, viewportW, Modifier.align(Alignment.BottomCenter)) { hScroll.dispatchRawDelta(it) }
+        }
+    }
+}
+
+/** Paso de la rueda del ratón en horizontal, en dp por muesca. */
+private const val WHEEL_STEP_DP = 48f
+
+/**
+ * Barra de desplazamiento propia (Compose no trae una común para Android): un carril fino con
+ * un tirador que se arrastra con el ratón o el dedo; un toque en el carril salta a ese punto.
+ */
+@Composable
+private fun Scrollbar(vertical: Boolean, position: Float, total: Float, viewport: Float, modifier: Modifier, scrollBy: (Float) -> Unit) {
+    if (total <= viewport + 1f) return
+    val thickness = 12.dp
+    val track = viewport
+    val thumb = (track * viewport / total).coerceAtLeast(track * 0.06f).coerceAtMost(track)
+    val range = (total - viewport).coerceAtLeast(1f)
+    val thumbStart = (position / range).coerceIn(0f, 1f) * (track - thumb)
+    val current = rememberUpdatedState(thumbStart)
+    val scale = range / (track - thumb).coerceAtLeast(1f)
+    androidx.compose.foundation.layout.Box(
+        (if (vertical) modifier.fillMaxHeight().width(thickness) else modifier.fillMaxWidth().height(thickness))
+            .background(Color(0x22000000))
+            .pointerInput(vertical, scale) {
+                detectTapGestures { at ->
+                    val p = if (vertical) at.y else at.x
+                    scrollBy((p - current.value - thumb / 2) * scale)
+                }
+            }
+            .pointerInput(vertical, scale) {
+                detectDragGestures { change, drag ->
+                    change.consume()
+                    scrollBy((if (vertical) drag.y else drag.x) * scale)
+                }
+            },
+    ) {
+        val d = androidx.compose.ui.platform.LocalDensity.current
+        androidx.compose.foundation.layout.Box(
+            Modifier
+                .offset { if (vertical) IntOffset(0, thumbStart.roundToInt()) else IntOffset(thumbStart.roundToInt(), 0) }
+                .then(with(d) { if (vertical) Modifier.width(thickness).height(thumb.toDp()) else Modifier.height(thickness).width(thumb.toDp()) })
+                .padding(2.dp)
+                .background(Color(0x99606060), androidx.compose.foundation.shape.RoundedCornerShape(6.dp)),
+        )
     }
 }
 

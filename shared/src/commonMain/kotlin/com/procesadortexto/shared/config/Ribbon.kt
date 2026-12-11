@@ -152,6 +152,9 @@ data class UiConfig(
     /** Barra inferior (página, palabras, zoom): tamaño de toda la barra en % y de su texto (sp). */
     val statusScale: Float = 100f,
     val statusTextSize: Float = 14f,
+    /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
+    val verticalScrollbar: Boolean = true,
+    val horizontalScrollbar: Boolean = true,
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -171,6 +174,8 @@ data class UiConfig(
             "tamanoCinta" to ribbonScale,
             "tamanoBarraInferior" to statusScale,
             "tamanoTextoBarraInferior" to statusTextSize,
+            "barraDesplazamientoVertical" to verticalScrollbar,
+            "barraDesplazamientoHorizontal" to horizontalScrollbar,
         ),
     )
 
@@ -178,7 +183,8 @@ data class UiConfig(
     fun withDefaultOptions(): UiConfig {
         val d = UiConfig()
         return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
-            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize)
+            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
+            verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar)
     }
 
     companion object {
@@ -217,6 +223,10 @@ data class UiConfig(
                 ribbonScale = num("tamanoCinta", d.ribbonScale, 50f..200f),
                 statusScale = num("tamanoBarraInferior", d.statusScale, 50f..200f),
                 statusTextSize = num("tamanoTextoBarraInferior", d.statusTextSize, 8f..28f),
+                verticalScrollbar = (o["barraDesplazamientoVertical"] ?: d.verticalScrollbar) as? Boolean
+                    ?: throw ConfigException("\"barraDesplazamientoVertical\" debe ser true o false"),
+                horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
+                    ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
             )
         }
     }

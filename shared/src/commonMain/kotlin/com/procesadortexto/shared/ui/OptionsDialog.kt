@@ -105,6 +105,14 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                     Checkbox(ui.fullScreen, { preview(ui.copy(fullScreen = it)) })
                     Text("Pantalla completa: oculta las barras del sistema (salen al deslizar desde el borde)")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.verticalScrollbar, { preview(ui.copy(verticalScrollbar = it)) })
+                    Text("Barra de desplazamiento vertical")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.horizontalScrollbar, { preview(ui.copy(horizontalScrollbar = it)) })
+                    Text("Barra de desplazamiento horizontal")
+                }
             }
             1 -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {

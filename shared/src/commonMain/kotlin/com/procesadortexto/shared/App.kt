@@ -396,23 +396,27 @@ private fun Banners(state: AppState) {
             TextButton(onClick = { state.show(null) }) { Text("✕", maxLines = 1) }
         }
     }
+    // Errores de configuración y avisos del documento: se pueden cerrar con ✕ (vuelven si cambian).
     val errors = state.config.errors
-    if (errors.isNotEmpty()) {
+    var errorsClosed by remember(state.config) { mutableStateOf(false) }
+    if (errors.isNotEmpty() && !errorsClosed) {
         Fold(
             summary = "⚠ ${errors.size} error(es) en la configuración: ${errors.first()}",
             lines = errors + "Carpeta: ${state.config.location}",
             open = state.configErrorsOpen,
             onToggle = { state.configErrorsOpen = !state.configErrorsOpen },
+            onClose = { errorsClosed = true },
         )
     }
     var warningsOpen by remember(state.doc) { mutableStateOf(false) }
-    state.doc?.warnings?.takeIf { it.isNotEmpty() }?.let { warnings ->
-        Fold("⚠ ${warnings.size} aviso(s): ${warnings.first()}", warnings, warningsOpen) { warningsOpen = !warningsOpen }
+    var warningsClosed by remember(state.doc) { mutableStateOf(false) }
+    state.doc?.warnings?.takeIf { it.isNotEmpty() && !warningsClosed }?.let { warnings ->
+        Fold("⚠ ${warnings.size} aviso(s): ${warnings.first()}", warnings, warningsOpen, { warningsOpen = !warningsOpen }) { warningsClosed = true }
     }
 }
 
 @Composable
-private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: () -> Unit) {
+private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: () -> Unit, onClose: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(Color(0xFFFFF8E1)).padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -425,6 +429,7 @@ private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: 
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = onToggle) { Text(if (open) "Ocultar" else "Ver", maxLines = 1, softWrap = false) }
+            TextButton(onClick = onClose) { Text("✕", maxLines = 1) }
         }
         if (open) for (l in lines) Text("• $l", style = MaterialTheme.typography.bodySmall, color = Color(0xFF5D4037))
     }
@@ -602,6 +607,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 capturesTouch = state::capturesTouch,
                 dark = state.ui.dark,
                 hScroll = hScroll,
+                verticalScrollbar = state.ui.verticalScrollbar,
+                horizontalScrollbar = state.ui.horizontalScrollbar,
             )
             }
             // Menú contextual (clic derecho), como en Word.
