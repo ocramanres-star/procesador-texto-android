@@ -2607,6 +2607,16 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * si lo hay, el de carácter del primer carácter seleccionado o del anterior al cursor), no
      * el formato directo.
      */
+    /** styleId del estilo de carácter (w:rStyle) del texto del cursor, o null. */
+    fun currentCharacterStyleId(): String? {
+        val s = selection
+        if (s.start.paragraph !in paragraphs.indices) return null
+        val p = element(s.start.paragraph)
+        val offset = if (s.isCollapsed) (s.start.offset - 1).coerceAtLeast(0) else s.start.offset
+        val piece = view.scan(p).pieces.firstOrNull { it.kind != PieceKind.PROTECTED && it.start <= offset && offset < it.end }
+        return piece?.let { OoxmlEdit.runOf(it.node) }?.let { run -> child(run, "rPr")?.let { attr(child(it, "rStyle"), "val") } }
+    }
+
     fun copyStyle(): Boolean {
         val s = selection
         val para = paragraphs.getOrNull(s.start.paragraph) ?: return false

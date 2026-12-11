@@ -330,13 +330,24 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
             // Función: el argumento es el siguiente factor (como "sin x" o "lim┬(n→∞) a_n").
             while (peek() == ' '.code || peek() == FA) i++
             val c = peek()
-            val arg = if (isStop(c) || isOperator(c) || c == '/'.code) emptyHere() else factorWithPostfix()?.let { baseRow(it) } ?: emptyHere()
+            val node = if (isStop(c) || isOperator(c) || c == '/'.code) null else factorWithPostfix()
+            val arg = when {
+                node == null -> emptyHere()
+                // Argumento escrito en el campo de la función con algún operador (sin⁡〖x+1〗): se ve
+                // entre paréntesis, sin(x+1), como pidió Ocram (2026-12-11); el campo se conserva.
+                node is MDelim && node.beg == GROUP_OPEN && node.items.firstOrNull()?.any { isOperatorNode(it) } == true ->
+                    listOf(MDelim("(", ")", "|", node.items, node.begSrc, node.endSrc))
+                else -> baseRow(node)
+            }
             return MFunc(listOf(base), orEmptyHere(arg))
         }
         return base
     }
 
     private fun isFunctionLike(t: MText) = t.upright && t.text in MathChars.FUNCTIONS
+
+    private fun isOperatorNode(n: MathNode) = n is MText && n.text.length == 1 &&
+        (n.text[0] in MathChars.BINARY || n.text[0] in MathChars.RELATIONS || n.text[0] in ",;:-*")
 
     /** Grupo invisible 〖…〗: se deshace al usarlo como argumento. */
     private fun groupOf(row: MathRow) = MDelim(GROUP_OPEN, GROUP_CLOSE, "|", listOf(row))
@@ -390,13 +401,14 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
                 return MText("", src = spanOf(i - 1, i))
             }
             c == '〖'.code -> {
+                val begSrc = startOf(i)
                 i++
                 closers += '〗'.code
                 val at = i
                 val r = row()
                 closers.removeAt(closers.size - 1)
-                if (peek() == '〗'.code) i++
-                return groupOf(orEmptyHere(clean(r), at))
+                val endSrc = if (peek() == '〗'.code) startOf(i++) else -1
+                return MDelim(GROUP_OPEN, GROUP_CLOSE, "|", listOf(orEmptyHere(clean(r), at)), begSrc, endSrc)
             }
             c in OPEN_SET || c == '├'.code || c == '|'.code || c == '‖'.code -> return delimited()
             c == '√'.code || c == '∛'.code || c == '∜'.code -> {

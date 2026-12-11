@@ -581,7 +581,10 @@ internal class LineBreaker(
                 }
             }
         }
-        return LineBox(placed, height, baseline, end, p.source?.index ?: -1, srcFrom, srcTo, ascent, descent, emptyX)
+        // Párrafo de lista sin texto: el cursor va donde empieza el texto, detrás del número o la viñeta (como Word).
+        val labelEnd = placed.filter { it.token.srcStart < 0 }.maxOfOrNull { it.x + it.width }
+        val caretX = if (labelEnd != null && placed.none { it.token.srcStart >= 0 }) labelEnd else emptyX
+        return LineBox(placed, height, baseline, end, p.source?.index ?: -1, srcFrom, srcTo, ascent, descent, caretX)
     }
 
     private companion object {

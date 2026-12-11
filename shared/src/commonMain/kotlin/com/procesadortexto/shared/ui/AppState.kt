@@ -858,6 +858,32 @@ class AppState(
             equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
             return
         }
+        val ph = com.procesadortexto.shared.math.LinearMath.PLACEHOLDER
+        val emptyArg = functionArgStart(v.text, a)?.takeIf { v.text.substring(a, b) == ph }
+        if (emptyArg != null) {
+            // Argumento de función aún vacío (sin⁡〖⬚〗): una letra que completa otro nombre lo cambia
+            // (sin → sinh); el espacio no hace nada (como "sin x" en Word); "(" abre paréntesis dentro.
+            val nameStart = emptyArg - 1
+            var n = nameStart
+            while (n > 0 && v.text[n - 1].isLetter()) n--
+            val longer = v.text.substring(n, nameStart) + text
+            if (text.length == 1 && text[0].isLetter() && longer in com.procesadortexto.shared.math.MathChars.FUNCTIONS) {
+                val t = v.text.substring(0, nameStart) + text + v.text.substring(nameStart)
+                equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(a + 1, b + 1))
+                return
+            }
+            if (text == " ") return
+            if (text == "(") {
+                val t = v.text.substring(0, a) + "(" + ph + ")" + v.text.substring(b)
+                equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(a + 1, a + 1 + ph.length))
+                return
+            }
+        }
+        // Espacio dentro del argumento de una función: sale de él, como Tab o → (Ocram, 2026-12-11).
+        // El grupo se queda, por si luego se escribe algo más dentro.
+        if (text == " " && a == b && functionArgStart(v.text, a) != null) {
+            exitStructure(v.text, a)?.let { setEquationCaret(it); return }
+        }
         // Nombre de función (sin, cos, log…) seguido de espacio o paréntesis: se convierte en la
         // estructura de función, con el argumento en un hueco del que se sale con Tab (RF-019).
         if ((text == " " || text == "(") && a == b) {
@@ -880,6 +906,64 @@ class AppState(
             return
         }
         editEquationValue(androidx.compose.ui.text.input.TextFieldValue(v.text.substring(0, a) + text + v.text.substring(b), androidx.compose.ui.text.TextRange(a + text.length)))
+        // Al acabar de escribir el nombre de una función (sin, log…), el cursor entra en su argumento
+        // (Ocram, 2026-12-11): sin⁡〖⬚〗 con el hueco seleccionado.
+        if (text.length == 1 && text[0].isLetter()) functionAfterName()
+    }
+
+    /** Retroceso con el argumento de una función vacío: quita el argumento y deja el nombre como texto. */
+    private fun removeEmptyFunctionArg(): Boolean {
+        val v = equationValue
+        val ph = com.procesadortexto.shared.math.LinearMath.PLACEHOLDER
+        val a = v.selection.min
+        val open = functionArgStart(v.text, a) ?: return false
+        val empty = v.text.substring(a, v.selection.max) == ph && open == a - 1 && v.text.startsWith("〗", v.selection.max) ||
+            v.selection.collapsed && open == a - 1 && v.text.startsWith("〗", a)
+        if (!empty) return false
+        val from = open - com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY.length
+        val to = v.text.indexOf('〗', a) + 1
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(v.text.removeRange(from, to), androidx.compose.ui.text.TextRange(from))
+        return true
+    }
+
+    /** Funciones que no se convierten solas al escribir su nombre (llevan límite debajo, o son operadores). */
+    private val manualFunctions = setOf("lim", "max", "min", "sup", "inf", "mod")
+
+    /** Si justo antes del cursor hay un nombre de función completo, abre su argumento. */
+    private fun functionAfterName() {
+        val v = equationValue
+        if (!v.selection.collapsed) return
+        val a = v.selection.start
+        if (a < v.text.length && v.text[a].isLetter()) return
+        var i = a
+        while (i > 0 && v.text[i - 1].isLetter()) i--
+        val name = v.text.substring(i, a)
+        if (i > 0 && v.text[i - 1] == '\\') return
+        if (name !in com.procesadortexto.shared.math.MathChars.FUNCTIONS || name in manualFunctions) return
+        // Dentro de un texto entre comillas no es una función.
+        if (v.text.substring(0, i).count { it == '"' } % 2 == 1) return
+        if (v.text.startsWith(com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY, a)) return
+        val slot = com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY + "〖" + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER + "〗"
+        val t = v.text.substring(0, a) + slot + v.text.substring(a)
+        val hole = a + slot.indexOf(com.procesadortexto.shared.math.LinearMath.PLACEHOLDER)
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(hole, hole + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+    }
+
+    /**
+     * Si el cursor está directamente dentro del argumento de una función (name⁡〖…〗), devuelve la
+     * posición del '〖' de ese argumento; si no, null.
+     */
+    internal fun functionArgStart(text: String, caret: Int): Int? {
+        var depth = 0
+        for (k in caret - 1 downTo 0) {
+            when (text[k]) {
+                '〗' -> depth++
+                '〖' -> if (depth == 0) {
+                    return k.takeIf { k > 0 && text.startsWith(com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY, k - com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY.length) }
+                } else depth--
+            }
+        }
+        return null
     }
 
     /** Inserta lo que manda el panel de ecuaciones (puede llevar huecos ⬚, que quedan seleccionados). */
@@ -1813,7 +1897,12 @@ class AppState(
                 val own = version.let { editor?.styleList() }.orEmpty().filter { !it.character && !it.builtIn && it.wordName.lowercase() !in known }.map { st ->
                     MenuOption(st.name, checked = current.equals(st.wordName, ignoreCase = true)) { editing { applyStyleById(st.id) } }
                 }
-                fromConfig + own
+                // Estilos de carácter al final, tras una línea (Ocram, 2026-12-11).
+                val charId = version.let { editor?.currentCharacterStyleId() }
+                val chars = version.let { editor?.styleList() }.orEmpty().filter { it.character }.mapIndexed { k, st ->
+                    MenuOption(st.name, checked = charId != null && charId == st.id, separatorBefore = k == 0) { applyStyleEntry(st.id) }
+                }
+                fromConfig + own + chars
             },
         )
         // Notas al pie (RF-038).
@@ -2600,6 +2689,7 @@ class AppState(
                     acceptEquation("")
                     return true
                 }
+                if (removeEmptyFunctionArg()) return true
                 if (!sel.collapsed) typeInEquation("")
                 else if (sel.start > 0) equationValue = TextFieldValue(text.removeRange(sel.start - 1, sel.start), TextRange(sel.start - 1))
                 return true
@@ -2694,6 +2784,7 @@ class AppState(
                     acceptEquation("")
                     return
                 }
+                if (removeEmptyFunctionArg()) return
                 if (!v.selection.collapsed) typeInEquation("") else {
                     val k = (v.selection.start - count).coerceAtLeast(0)
                     equationValue = TextFieldValue(v.text.removeRange(k, v.selection.start), TextRange(k))

@@ -28,6 +28,8 @@ class MenuOption(
     val remove: (() -> Unit)? = null,
     /** Pide confirmación antes de [action], con este texto. */
     val confirm: String? = null,
+    /** Línea de separación encima de la opción (p. ej. antes de los estilos de carácter). */
+    val separatorBefore: Boolean = false,
     val action: () -> Unit,
 )
 

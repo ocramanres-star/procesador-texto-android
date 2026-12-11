@@ -1,0 +1,47 @@
+package com.procesadortexto.shared.ui
+
+import com.procesadortexto.shared.FileAccess
+import com.procesadortexto.shared.PickedFile
+import com.procesadortexto.shared.SaveTarget
+import com.procesadortexto.shared.config.MemoryConfigStorage
+import com.procesadortexto.shared.docx.BlankDocument
+import com.procesadortexto.shared.docx.DocxDocument
+import com.procesadortexto.shared.editing.DocPos
+import com.procesadortexto.shared.editing.DocxEditor
+import com.procesadortexto.shared.editing.Selection
+import com.procesadortexto.shared.layout.PruebaFuentes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** Menú Estilos de la cinta (RF-009, RF-062): los estilos de carácter salen al final, tras una línea. */
+class MenuEstilosTest {
+    private object SinArchivos : FileAccess {
+        override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) = onPicked(null)
+        override fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = onPicked(null)
+    }
+
+    @Test
+    fun estilosDeCaracterAlFinalTrasUnaLinea() {
+        val state = AppState(SinArchivos, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))
+        state.loadConfig()
+        val e = DocxEditor(DocxDocument.open(BlankDocument.create()), PruebaFuentes.catalogo)
+        state.doc = OpenDocument("prueba.docx", null, e, null, emptyList())
+        e.type("Hola mundo")
+        val id = e.saveStyle(null, e.newStyleForm(character = true).copy(name = "Rojo", color = "FF0000"))!!
+        val menu = state.handlers["estilos"]!!.menu!!()
+        val k = menu.indexOfFirst { it.label == "Rojo" }
+        assertTrue(k > 0, menu.map { it.label }.toString())
+        assertTrue(menu[k].separatorBefore || menu.subList(0, k).any { it.separatorBefore })
+        assertEquals(1, menu.count { it.separatorBefore })
+        // Los de párrafo van antes de la línea.
+        assertTrue(menu.subList(0, menu.indexOfFirst { it.separatorBefore }).any { it.label == "Normal" })
+        // Elegirlo lo aplica a la palabra del cursor, y luego sale marcado.
+        e.select(Selection(DocPos(0, 2)))
+        menu[k].action()
+        assertTrue("<w:rStyle w:val=\"$id\"/>" in e.document.mainDocument!!.root.toXmlString())
+        assertTrue(state.handlers["estilos"]!!.menu!!().first { it.label == "Rojo" }.checked)
+    }
+}

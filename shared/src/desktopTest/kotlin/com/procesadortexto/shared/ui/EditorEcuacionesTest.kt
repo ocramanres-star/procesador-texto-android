@@ -207,6 +207,73 @@ class EditorEcuacionesTest {
     }
 
     @Test
+    fun alEscribirElNombreDeUnaFuncionSeEntraEnSuArgumento() {
+        // RF-019 (revisión de la 0.22.0): "sin" abre el campo y lo siguiente se escribe dentro.
+        val state = estado()
+        state.openEquation()
+        state.keys("sin")
+        assertEquals("sin⁡〖⬚〗", state.equationText)
+        state.keys("x")
+        assertEquals("sin⁡〖x〗", state.equationText)
+        // Espacio, Tab o → salen del campo, que se conserva.
+        state.keys(" +1")
+        assertEquals("sin⁡〖x〗+1", state.equationText)
+        for (salida in listOf("tab", "derecha")) {
+            val s = estado()
+            s.openEquation()
+            s.keys("log2")
+            if (salida == "tab") s.pressTab() else s.pressRight()
+            s.keys("=y")
+            assertEquals("log⁡〖2〗=y", s.equationText, salida)
+        }
+        // Una letra más que forma otra función la cambia (sin → sinh); "sen" y "ln" también valen.
+        val h = estado()
+        h.openEquation()
+        h.keys("sinh t")
+        assertEquals("sinh⁡〖t〗", h.equationText)
+        val ln = estado()
+        ln.openEquation()
+        ln.keys("ln x")
+        assertEquals("ln⁡〖x〗", ln.equationText)
+        // lim, max, min… no se convierten solos (llevan límite debajo).
+        val lim = estado()
+        lim.openEquation()
+        lim.keys("max")
+        assertEquals("max", lim.equationText)
+    }
+
+    @Test
+    fun argumentoDeFuncionConOperadorVaEntreParentesis() {
+        val state = estado()
+        state.openEquation()
+        state.keys("sinx+1")
+        assertEquals("sin⁡〖x+1〗", state.equationText)
+        state.acceptEquation(state.equationText)
+        val xml = state.body()
+        // m:func con el argumento en m:d (paréntesis), como escribe Word sin(x+1).
+        val func = xml.substringAfter("<m:func>").substringBefore("</m:func>")
+        assertTrue("<m:d>" in func || "<m:d " in func, xml)
+        // Sin operador, sin paréntesis.
+        val simple = com.procesadortexto.shared.math.LinearMath.parse("sin⁡〖x〗")
+        val f = simple.single() as com.procesadortexto.shared.math.MFunc
+        assertTrue(f.base.none { it is com.procesadortexto.shared.math.MDelim }, f.toString())
+        val with = com.procesadortexto.shared.math.LinearMath.parse("sin⁡〖x+1〗").single() as com.procesadortexto.shared.math.MFunc
+        assertEquals("(", (with.base.single() as com.procesadortexto.shared.math.MDelim).beg)
+    }
+
+    @Test
+    fun retrocesoConElArgumentoVacioQuitaElCampo() {
+        val state = estado()
+        state.openEquation()
+        state.keys("a+cos")
+        assertEquals("a+cos⁡〖⬚〗", state.equationText)
+        state.pressBackspace()
+        assertEquals("a+cos", state.equationText)
+        state.pressBackspace()
+        assertEquals("a+co", state.equationText)
+    }
+
+    @Test
     fun tabConElTecladoSaleDeCadaEstructura() {
         // RF-019 (revisión de la 0.21.1): escrito tecla a tecla, Tab sale de la estructura en todas.
         val casos = mapOf(
@@ -380,6 +447,11 @@ class EditorEcuacionesTest {
             // Las posiciones van de izquierda a derecha en la misma línea base.
             assertTrue(tracked.stops.all { it.offset in 0..text.length }, text)
         }
+    }
+
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    private fun AppState.pressBackspace() {
+        onDocumentKey(androidx.compose.ui.input.key.KeyEvent(androidx.compose.ui.input.key.Key.Backspace, androidx.compose.ui.input.key.KeyEventType.KeyDown))
     }
 
     private fun AppState.pressLeft() = arrow(false)
