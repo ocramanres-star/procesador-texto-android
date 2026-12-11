@@ -268,7 +268,15 @@ class EditorEcuacionesTest {
         state.keys("a+cos")
         assertEquals("a+cos⁡〖⬚〗", state.equationText)
         state.pressBackspace()
-        assertEquals("a+cos", state.equationText)
+        // El nombre queda como texto, con todas sus letras, y ya no se ve como función.
+        assertEquals("a+cos\u200B", state.equationText)
+        val row = com.procesadortexto.shared.math.LinearMath.parse(state.equationText)
+        assertTrue(row.none { it is com.procesadortexto.shared.math.MFunc }, row.toString())
+        assertTrue(row.any { it is com.procesadortexto.shared.math.MText && it.text == "cos" }, row.toString())
+        // Lo siguiente se escribe detrás, sin volver a crear la función.
+        state.keys("x")
+        assertEquals("a+cos\u200Bx", state.equationText)
+        state.pressBackspace()
         state.pressBackspace()
         assertEquals("a+co", state.equationText)
     }
@@ -403,6 +411,17 @@ class EditorEcuacionesTest {
         state.pressRight()
         assertNull(state.equationEdit)
         assertTrue("<m:oMath" !in state.body(), state.body())
+    }
+
+    @Test
+    fun raizConLetraMinusculaNoBajaElSigno() {
+        // Revisión de la 0.24.0: en √x el signo queda en su sitio natural (baja lo mismo que el
+        // carácter √ suelto), no desplazado hacia abajo hasta la barra; antes bajaba más de 0,5 em.
+        val face = PruebaFuentes.catalogo.mathFace!!
+        val x = MathLayout(face, 11f, 0).layout(MathEquation(LinearMath.parse("√x")))
+        val b = MathLayout(face, 11f, 0).layout(MathEquation(LinearMath.parse("√b")))
+        assertTrue(x.descent < 0.32f * 11f, "√x baja ${x.descent}")
+        assertTrue(b.descent <= x.descent, "√b baja ${b.descent}")
     }
 
     @Test

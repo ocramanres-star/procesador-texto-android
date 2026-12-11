@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
@@ -616,20 +617,26 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 Box(Modifier.offset(x.dp, (y + rulerShift).dp).size(1.dp)) {
                     DropdownMenu(expanded = true, onDismissRequest = { state.contextMenuAt = null }) {
                         val onLink = state.handlers["abrirVinculo"]?.enabled?.invoke() == true
-                        val items = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar") +
-                            if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo")
-                            else listOf("hipervinculo" to "Vínculo…")
+                        // Arriba las opciones de siempre; debajo de una línea, las del objeto (Ocram, 2026-12-11).
+                        val general = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar", "pegadoEspecial" to "Pegado especial") +
+                            if (onLink) emptyList() else listOf("hipervinculo" to "Vínculo…")
                         // Clic derecho en el índice: actualizarlo, como "Actualizar campo" de Word (RF-018).
                         val onToc = state.editor?.let { e -> e.isInTableOfContents(e.selection.focus.paragraph) } == true
                         val onImage = state.editor?.selectedImage() != null
                         val onEquation = state.editor?.selectedEquation() != null
-                        val allItems = items +
+                        val specific =
+                            (if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo") else emptyList()) +
                             (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
                             (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
                             (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
+                        val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.
                         var openSub by remember { mutableStateOf<String?>(null) }
                         for ((id, label) in allItems) {
+                            if (id == MENU_SEPARATOR) {
+                                HorizontalDivider()
+                                continue
+                            }
                             val shortcut = state.config.shortcuts.label(id)
                             val handler = state.handlers[id]
                             val sub = handler?.menu
@@ -680,6 +687,9 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
         }
     }
 }
+
+/** Marca de la línea que separa, en el menú del clic derecho, las opciones de siempre de las del objeto. */
+private const val MENU_SEPARATOR = "__separador__"
 
 /** Barra inferior: página y palabras (RF-035) y zoom (RF-036), en una sola línea que se desplaza si no cabe. */
 @Composable

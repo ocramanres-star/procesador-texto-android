@@ -19,8 +19,8 @@ android {
         applicationId = "com.procesadortexto.app"
         minSdk = libs.versions.android.minSdk.get().toInt() // RNF-004: Android 8.0
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 35
-        versionName = "0.24.0" // igual que AppInfo.VERSION
+        versionCode = 36
+        versionName = "0.25.0" // igual que AppInfo.VERSION
     }
 
     // Clave de depuración fija guardada en el repositorio: así cada APK nuevo de

@@ -441,10 +441,18 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
         val th = u(m?.radicalRuleThickness, st, 0.068f)
         val extra = u(m?.radicalExtraAscender, st, 0.068f)
         val sz = size(st)
-        val top = base.ascent + gap + th
+        var top = base.ascent + gap + th
         val bottom = base.descent
         val signW = font.advancePt('√'.code, sz)
         val bounds = font.glyphBounds('√'.code)
+        val inkTop = (bounds?.get(3) ?: 900) * sz / upm
+        val inkBottom = (bounds?.get(1) ?: -250) * sz / upm
+        val needed = top + bottom
+        val s = needed / (inkTop - inkBottom)
+        // Contenido bajo (x, a, n…): el √ de la fuente es más alto de lo que hace falta. Como TeX y
+        // Word, lo que sobra se reparte arriba y abajo; antes se subía la barra hasta el contenido y
+        // el signo bajaba, de modo que la letra quedaba alta respecto al signo (Ocram, 2026-12-11).
+        if (s < 1f) top += ((inkTop - inkBottom) - needed) / 2
         val b = Builder()
         var x0 = 0f
         if (!n.degree.isBlank()) {
@@ -455,10 +463,6 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
             b.place(deg, before, -raise - deg.descent)
             x0 = maxOf(0f, before + deg.width + after)
         }
-        val inkTop = (bounds?.get(3) ?: 900) * sz / upm
-        val inkBottom = (bounds?.get(1) ?: -250) * sz / upm
-        val needed = top + bottom
-        val s = needed / (inkTop - inkBottom)
         if (s <= 1.15f) {
             // Glifo √ de la fuente, con la parte de arriba a la altura de la barra.
             val scale = maxOf(1f, s)

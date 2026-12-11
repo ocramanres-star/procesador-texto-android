@@ -2925,7 +2925,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return saveStyle(null, form.copy(name = "${form.name} $k", next = form.next?.takeIf { it != real }))
     }
 
-    fun saveStyle(id: String?, form: StyleForm): String? {
+    fun saveStyle(id: String?, form: StyleForm, ignoreClash: Boolean = false): String? {
         if (readOnly) return null
         val root = stylesXml(create = true) ?: return null
         val name = form.name.trim()
@@ -2934,7 +2934,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (id != null && old == null) return null
         // No puede haber dos estilos con el mismo nombre.
         val clash = styleList().any { it.id != id && (it.name.equals(name, ignoreCase = true) || it.wordName.equals(name, ignoreCase = true)) }
-        if (clash) {
+        if (clash && !ignoreClash) {
             notice = "Ya hay un estilo que se llama $name."
             return null
         }
@@ -3037,10 +3037,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * Elimina un estilo propio, como Word: sus párrafos pasan a Normal, el texto con el estilo de
      * carácter lo pierde y los estilos basados en él pasan a basarse en su base. Un paso de deshacer.
      */
-    fun deleteStyle(id: String): Boolean {
+    /**
+     * Sobrescribir con un estilo de otro tipo (Ocram, 2026-12-11): se borra el que tenía ese nombre
+     * (su texto pasa a Normal) y se crea el nuevo; un solo Ctrl+Z lo devuelve todo.
+     */
+    fun replaceStyle(oldId: String, editId: String?, form: StyleForm): String? {
+        val deleted = !oldId.startsWith(CONFIG_STYLE) && deleteStyle(oldId, force = true)
+        val id = saveStyle(editId, form, ignoreClash = true) ?: return null
+        if (deleted) undoStack.last().linked = true
+        return id
+    }
+
+    fun deleteStyle(id: String, force: Boolean = false): Boolean {
         if (readOnly) return false
         val st = styleElementById(id) ?: return false
-        if (!StyleNames.deletable(styleWordName(st)) || id == view.defaultParagraphStyleId) return false
+        if ((!force && !StyleNames.deletable(styleWordName(st))) || id == view.defaultParagraphStyleId) return false
         val root = stylesXml() ?: return false
         val parent = attr(child(st, "basedOn"), "val")
         val s = selection

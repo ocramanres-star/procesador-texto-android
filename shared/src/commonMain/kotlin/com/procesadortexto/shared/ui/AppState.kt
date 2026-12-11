@@ -950,7 +950,19 @@ class AppState(
         if (!empty) return false
         val from = open - com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY.length
         val to = v.text.indexOf('〗', a) + 1
-        equationValue = androidx.compose.ui.text.input.TextFieldValue(v.text.removeRange(from, to), androidx.compose.ui.text.TextRange(from))
+        // El nombre se queda como texto con todas sus letras (Ocram, 2026-12-11): un separador
+        // invisible detrás evita que se vuelva a leer como función.
+        val t = v.text.substring(0, from) + NAME_END + v.text.substring(to)
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(from + 1))
+        return true
+    }
+
+    /** Retroceso justo detrás de un nombre dejado como texto: borra su última letra (y el separador invisible). */
+    private fun backspaceAfterName(): Boolean {
+        val v = equationValue
+        val a = v.selection.start
+        if (!v.selection.collapsed || a < 2 || v.text[a - 1] != NAME_END || !v.text[a - 2].isLetter()) return false
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(v.text.removeRange(a - 2, a), androidx.compose.ui.text.TextRange(a - 2))
         return true
     }
 
@@ -1397,12 +1409,14 @@ class AppState(
         val o = styleOverwrite ?: return
         styleOverwrite = null
         val e = editor ?: return
-        if (o.existing.character != o.form.character) {
-            show("No se puede sobrescribir: ${o.existing.name} es un estilo de ${if (o.existing.character) "carácter" else "párrafo"}.", true)
-            return
-        }
         var id: String? = null
-        editing { resolveStyleId(o.existing.id)?.let { real -> saveStyle(real, o.form.copy(name = o.existing.name)).also { id = it } } != null }
+        if (o.existing.character != o.form.character) {
+            // De otro tipo: se borra el anterior y se crea el nuevo con ese nombre (Ocram, 2026-12-11).
+            val editId = styleEdit?.id
+            editing { replaceStyle(o.existing.id, editId, o.form).also { id = it } != null }
+        } else {
+            editing { resolveStyleId(o.existing.id)?.let { real -> saveStyle(real, o.form.copy(name = o.existing.name)).also { id = it } } != null }
+        }
         val saved = id ?: return
         styleEdit = null
         if (o.forNewDocuments) saveStyleForNewDocuments(saved)
@@ -1777,11 +1791,12 @@ class AppState(
             m[id] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.currentAlignment() == al } }) { editing { align(a) } }
         }
         m["nuevo"] = CommandHandler { newDocument() }
-        m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let(::open) } }
+        m["abrir"] = CommandHandler { guardUnsaved { files.pickFileToOpen { it?.let { f -> open(f, ask = false) } } } }
         m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
         m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
         // Plantillas (RF-041).
-        m["nuevoDesdePlantilla"] = CommandHandler { files.pickFileToOpen { it?.let { f -> open(f, asTemplate = true) } } }
+        // Se pregunta por los cambios del documento actual antes de elegir la plantilla (Ocram, 2026-12-11).
+        m["nuevoDesdePlantilla"] = CommandHandler { guardUnsaved { files.pickFileToOpen { it?.let { f -> open(f, ask = false, asTemplate = true) } } } }
         m["guardarComoPlantilla"] = CommandHandler(enabled = hasDoc) { saveAsTemplate() }
         // PDF (RF-026, RF-049): las mismas páginas que se ven, sin marcas ni cursor.
         m["imprimirPdf"] = CommandHandler(enabled = hasDoc) { printToPdf() }
@@ -2505,6 +2520,8 @@ class AppState(
                 contextMenuAt = null
                 dragAnchor = null
                 e.select(sel)
+                // Seleccionar una imagen no mueve la vista (Ocram, 2026-12-11).
+                keepView = true
                 imagePressed = p.kind == PagePointer.Kind.PRESS && imageDrag == null
                 changed()
                 return true
@@ -2805,7 +2822,7 @@ class AppState(
                     acceptEquation("")
                     return true
                 }
-                if (removeEmptyFunctionArg()) return true
+                if (removeEmptyFunctionArg() || backspaceAfterName()) return true
                 if (!sel.collapsed) typeInEquation("")
                 else if (sel.start > 0) equationValue = TextFieldValue(text.removeRange(sel.start - 1, sel.start), TextRange(sel.start - 1))
                 return true
@@ -2900,7 +2917,7 @@ class AppState(
                     acceptEquation("")
                     return
                 }
-                if (removeEmptyFunctionArg()) return
+                if (removeEmptyFunctionArg() || backspaceAfterName()) return
                 if (!v.selection.collapsed) typeInEquation("") else {
                     val k = (v.selection.start - count).coerceAtLeast(0)
                     equationValue = TextFieldValue(v.text.removeRange(k, v.selection.start), TextRange(k))
@@ -3060,9 +3077,12 @@ class AppState(
         when (p.kind) {
             PagePointer.Kind.TAP -> {
                 e.select(Selection(pos))
+                // Un clic o un toque no mueve la vista, como en Word (también en tablas e imágenes).
+                keepView = true
                 applyBrush()
             }
             PagePointer.Kind.PRESS -> {
+                keepView = true
                 contextMenuAt = null
                 // Ctrl+clic en un vínculo lo sigue, como en Word (RF-037).
                 if (p.ctrl && !p.shift && p.clicks == 1) e.hyperlinkAt(pos)?.let { link ->
@@ -3098,6 +3118,7 @@ class AppState(
                 // Clic derecho fuera de la selección coloca el cursor (como Word) y abre el menú.
                 val s = e.selection
                 if (s.isCollapsed || pos < s.start || pos > s.end) e.select(Selection(pos))
+                keepView = true
                 contextMenuAt = p.viewX to p.viewY
             }
         }
@@ -3170,6 +3191,9 @@ class AppState(
         const val IMAGE_MARK = "\uFFFC"
         /** Nombre de un documento nuevo, sin guardar todavía (RF-001). */
         const val UNTITLED = "Documento1.docx"
+
+        /** Separador invisible del formato lineal: detrás de un nombre de función lo deja como texto. */
+        const val NAME_END = '\u200B'
 
         /** Opciones de "Ajustar texto", en el orden de Word. */
         val WRAP_OPTIONS = listOf(

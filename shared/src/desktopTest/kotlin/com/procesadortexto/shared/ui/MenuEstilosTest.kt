@@ -69,4 +69,28 @@ class MenuEstilosTest {
         assertEquals(22f, e.styleForm(id)!!.sizePt)
         assertEquals(1, e.styleList().count { it.name.equals("Mío", ignoreCase = true) })
     }
+
+    @Test
+    fun sobrescribirConOtroTipoBorraElAnteriorYCreaElNuevo() {
+        val state = AppState(SinArchivos, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))
+        state.loadConfig()
+        val e = DocxEditor(DocxDocument.open(BlankDocument.create()), PruebaFuentes.catalogo)
+        state.doc = OpenDocument("prueba.docx", null, e, null, emptyList())
+        e.type("Hola")
+        val old = e.saveStyle(null, e.newStyleForm().copy(name = "Mío", sizePt = 15f))!!
+        e.applyStyleById(old)
+        state.newStyle()
+        val form = state.styleEdit!!.form.copy(name = "Mío", character = true, color = "FF0000")
+        assertTrue(!state.acceptStyle(form, false))
+        state.overwriteStyle()
+        val mine = e.styleList().filter { it.name.equals("Mío", ignoreCase = true) }
+        assertEquals(1, mine.size)
+        assertTrue(mine.single().character)
+        // El párrafo que usaba el anterior pasa a Normal.
+        assertTrue("w:pStyle w:val=\"$old\"" !in e.document.mainDocument!!.root.toXmlString())
+        // Un solo Ctrl+Z lo devuelve todo.
+        e.undo()
+        assertEquals(false, e.styleList().single { it.name == "Mío" }.character)
+        assertTrue("w:pStyle w:val=\"$old\"" in e.document.mainDocument!!.root.toXmlString())
+    }
 }

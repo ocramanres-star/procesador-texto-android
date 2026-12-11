@@ -20,8 +20,9 @@ import kotlin.test.assertTrue
 class PlantillasTest {
     private class Archivos : FileAccess {
         var toOpen: PickedFile? = null
+        var picks = 0
         val saved = LinkedHashMap<String, ByteArray>()
-        override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) = onPicked(toOpen)
+        override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) { picks++; onPicked(toOpen) }
         override fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) =
             onPicked(SaveTarget(suggestedName, "/docs/$suggestedName", "docs") { saved[suggestedName] = it })
     }
@@ -81,5 +82,19 @@ class PlantillasTest {
         esperar { state.doc!!.name == "Documento1.docx" && !state.busy }
         assertEquals("Documento1.docx", state.doc!!.name)
         assertFalse(state.doc!!.editor.document.isTemplate)
+    }
+
+    @Test
+    fun nuevoDesdePlantillaPreguntaAntesPorLosCambios() {
+        val files = Archivos()
+        val state = estado(files)
+        state.doc!!.editor.modified = true
+        for (cmd in listOf("nuevoDesdePlantilla", "abrir")) {
+            state.run(cmd)
+            // Primero la pregunta de guardar o descartar; el selector aún no se ha abierto.
+            assertTrue(state.confirmDiscard != null, cmd)
+            assertEquals(0, files.picks, cmd)
+            state.confirmDiscard = null
+        }
     }
 }
