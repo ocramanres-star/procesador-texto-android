@@ -44,4 +44,29 @@ class MenuEstilosTest {
         assertTrue("<w:rStyle w:val=\"$id\"/>" in e.document.mainDocument!!.root.toXmlString())
         assertTrue(state.handlers["estilos"]!!.menu!!().first { it.label == "Rojo" }.checked)
     }
+
+    @Test
+    fun nombreRepetidoPreguntaSiSobrescribir() {
+        val state = AppState(SinArchivos, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))
+        state.loadConfig()
+        val e = DocxEditor(DocxDocument.open(BlankDocument.create()), PruebaFuentes.catalogo)
+        state.doc = OpenDocument("prueba.docx", null, e, null, emptyList())
+        e.type("Hola")
+        val id = e.saveStyle(null, e.newStyleForm().copy(name = "Mío", sizePt = 15f))!!
+        state.newStyle()
+        val form = state.styleEdit!!.form.copy(name = "mío", sizePt = 22f)
+        // Nombre repetido: no se guarda todavía; se pregunta.
+        assertTrue(!state.acceptStyle(form, false))
+        assertEquals("Mío", state.styleOverwrite!!.existing.name)
+        // Cancelar vuelve al cuadro del estilo, sin cambios.
+        state.cancelOverwrite()
+        assertTrue(state.styleEdit != null)
+        assertEquals(15f, e.styleForm(id)!!.sizePt)
+        // Sobrescribir guarda el formato en el estilo que ya existía (no crea otro).
+        state.acceptStyle(form, false)
+        state.overwriteStyle()
+        assertEquals(null, state.styleEdit)
+        assertEquals(22f, e.styleForm(id)!!.sizePt)
+        assertEquals(1, e.styleList().count { it.name.equals("Mío", ignoreCase = true) })
+    }
 }

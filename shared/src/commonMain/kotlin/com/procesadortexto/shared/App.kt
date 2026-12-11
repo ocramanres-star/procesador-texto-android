@@ -262,6 +262,7 @@ fun App(
             }
             if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
             state.styleEdit?.let { com.procesadortexto.shared.ui.StyleFormDialog(state, it) }
+            state.styleOverwrite?.let { com.procesadortexto.shared.ui.StyleOverwriteDialog(state, it) }
             state.paragraphDialog?.let {
                 ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
             }

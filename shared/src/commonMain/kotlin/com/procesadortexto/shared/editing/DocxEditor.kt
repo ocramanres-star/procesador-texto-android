@@ -2907,6 +2907,24 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * Modificar estilo de Word: en styles.xml, solo lo que difiere del estilo base, y en un paso
      * de deshacer. Todos los párrafos con el estilo cambian. Devuelve el styleId, o null.
      */
+    /** Estilo (distinto de [exceptId]) que ya se llama [name], por su nombre visible o el de Word. */
+    fun styleNamed(name: String, exceptId: String? = null): StyleEntry? {
+        val n = name.trim()
+        return styleList().firstOrNull { it.id != exceptId && (it.name.equals(n, ignoreCase = true) || it.wordName.equals(n, ignoreCase = true)) }
+    }
+
+    /**
+     * Duplicar estilo (RF-062): uno nuevo igual (mismo tipo, base, formato y estilo siguiente) con
+     * un número añadido al nombre ("Título 1 2", "Título 1 3"…). Devuelve su styleId.
+     */
+    fun duplicateStyle(id: String): String? {
+        val real = resolveStyleId(id) ?: return null
+        val form = styleForm(real) ?: return null
+        var k = 2
+        while (styleNamed("${form.name} $k") != null) k++
+        return saveStyle(null, form.copy(name = "${form.name} $k", next = form.next?.takeIf { it != real }))
+    }
+
     fun saveStyle(id: String?, form: StyleForm): String? {
         if (readOnly) return null
         val root = stylesXml(create = true) ?: return null

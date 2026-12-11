@@ -1354,8 +1354,19 @@ class AppState(
     }
 
     /** Aceptar en Modificar estilo: cambia el estilo (y, con [forNewDocuments], también estilos.json). */
+    /** Nombre repetido al crear o modificar un estilo: se pregunta si sobrescribir el que ya existe. */
+    data class StyleOverwrite(val form: com.procesadortexto.shared.editing.StyleForm, val forNewDocuments: Boolean, val existing: com.procesadortexto.shared.editing.StyleEntry)
+
+    var styleOverwrite by mutableStateOf<StyleOverwrite?>(null)
+
     fun acceptStyle(form: com.procesadortexto.shared.editing.StyleForm, forNewDocuments: Boolean): Boolean {
         val edit = styleEdit ?: return false
+        val e = editor ?: return false
+        // Ya hay un estilo con ese nombre: preguntar si sobrescribirlo o cancelar (Ocram, 2026-12-11).
+        e.styleNamed(form.name, edit.id)?.let { clash ->
+            styleOverwrite = StyleOverwrite(form, forNewDocuments, clash)
+            return false
+        }
         var id: String? = null
         editing { saveStyle(edit.id, form).also { id = it } != null }
         val saved = id ?: return false
@@ -1366,6 +1377,35 @@ class AppState(
 
     fun cancelStyle() {
         styleEdit = null
+    }
+
+    /** Sobrescribir: el formulario se guarda en el estilo que ya tenía ese nombre. */
+    fun overwriteStyle() {
+        val o = styleOverwrite ?: return
+        styleOverwrite = null
+        val e = editor ?: return
+        if (o.existing.character != o.form.character) {
+            show("No se puede sobrescribir: ${o.existing.name} es un estilo de ${if (o.existing.character) "carácter" else "párrafo"}.", true)
+            return
+        }
+        var id: String? = null
+        editing { resolveStyleId(o.existing.id)?.let { real -> saveStyle(real, o.form.copy(name = o.existing.name)).also { id = it } } != null }
+        val saved = id ?: return
+        styleEdit = null
+        if (o.forNewDocuments) saveStyleForNewDocuments(saved)
+        changed()
+    }
+
+    /** Cancelar la sobrescritura: se vuelve al cuadro del estilo para cambiar el nombre. */
+    fun cancelOverwrite() {
+        styleOverwrite = null
+    }
+
+    /** Duplicar estilo (RF-062). */
+    fun duplicateStyleEntry(id: String): String? {
+        var created: String? = null
+        editing { duplicateStyle(id).also { created = it } != null }
+        return created
     }
 
     /** Fuentes y colores que ofrece Modificar estilo (los mismos que la cinta). */

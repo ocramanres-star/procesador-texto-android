@@ -100,6 +100,21 @@ class CuadroEstilosTest {
     }
 
     @Test
+    fun duplicarEstiloCreaUnoIgualConNumero() {
+        val e = conTitulos()
+        val id = e.saveStyle(null, e.newStyleForm().copy(name = "Cita propia", sizePt = 15f, italic = true))!!
+        val copia = e.duplicateStyle(id)!!
+        assertEquals("Cita propia 2", e.styleList().first { it.id == copia }.name)
+        val f = e.styleForm(copia)!!
+        assertEquals(15f, f.sizePt)
+        assertTrue(f.italic == true)
+        // Otra copia: número siguiente.
+        val tercera = e.duplicateStyle(id)
+        assertEquals("Cita propia 3", e.styleList().first { it.id == tercera }.name)
+        assertEquals(e.styleList().first { it.id == id }.wordName, "Cita propia")
+    }
+
+    @Test
     fun estiloDeCaracterSeAplicaALaPalabra() {
         val e = conTitulos()
         val id = e.saveStyle(null, e.newStyleForm(character = true).copy(name = "Rojo", color = "FF0000", bold = true))!!

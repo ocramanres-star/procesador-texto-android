@@ -85,6 +85,7 @@ fun StylesDialog(state: AppState) {
             OutlinedButton(enabled = c != null, onClick = { c?.let { state.applyStyleEntry(it.id) } }) { Text("Aplicar") }
             OutlinedButton(enabled = c != null, onClick = { c?.let { state.modifyStyle(it.id) } }) { Text("Modificar…") }
             OutlinedButton(onClick = { state.newStyle() }) { Text("Nuevo estilo…") }
+            OutlinedButton(enabled = c != null, onClick = { c?.let { state.duplicateStyleEntry(it.id)?.let { id -> selected = id } } }) { Text("Duplicar") }
             OutlinedButton(
                 enabled = c != null && !c.id.startsWith("?") && StyleNames.deletable(c.wordName) && !c.builtIn,
                 onClick = { confirmDelete = c },
@@ -259,4 +260,17 @@ fun StyleFormDialog(state: AppState, edit: AppState.StyleEdit) {
             Text("Documentos nuevos basados en esta plantilla (guardar también en estilos.json)")
         }
     }
+}
+
+/** Ya existe un estilo con ese nombre: Sobrescribir o Cancelar (RF-062). */
+@Composable
+fun StyleOverwriteDialog(state: AppState, o: AppState.StyleOverwrite) {
+    MovableDialog(
+        title = "Estilo ya existente",
+        onDismiss = { state.cancelOverwrite() },
+        buttons = {
+            TextButton(onClick = { state.cancelOverwrite() }) { Text("Cancelar") }
+            TextButton(onClick = { state.overwriteStyle() }) { Text("Sobrescribir") }
+        },
+    ) { Text("Ya existe un estilo llamado ${o.existing.name}. ¿Desea sobrescribirlo con este formato?") }
 }
