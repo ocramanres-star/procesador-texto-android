@@ -327,22 +327,36 @@ class MainActivity : ComponentActivity(), FileAccess {
     }
 
     /**
-     * Escribe el archivo entero (RF-003). "wt" sustituye el contenido; algunos proveedores solo
-     * aceptan "w" o "rwt". Si el proveedor dice que el archivo no se puede escribir (OneDrive da
-     * a las demás apps solo lectura y el fallo llega como "EBADF"), se explica en lugar del error crudo.
+     * Escribe el archivo entero (RF-003). "wt" sustituye el contenido; algunos proveedores (OneDrive)
+     * no admiten ese modo y sí "rwt", "w" o "rw": entonces se recorta a mano el archivo antes de
+     * escribir, para no dejar restos del contenido anterior al final. OneDrive solo deja escribir
+     * los archivos que tiene descargados en el dispositivo ("Mantener siempre en este dispositivo"):
+     * si falla, se explica eso en lugar del error crudo ("EBADF").
      */
     private fun writeUri(uri: Uri, bytes: ByteArray) {
         var first: Throwable? = null
-        for (mode in listOf("wt", "w", "rwt")) {
+        for (mode in listOf("wt", "rwt", "w", "rw")) {
             val r = runCatching {
-                contentResolver.openOutputStream(uri, mode)?.use { it.write(bytes); it.flush() } ?: error("No se puede escribir el archivo")
+                val pfd = contentResolver.openFileDescriptor(uri, mode) ?: error("No se puede escribir el archivo")
+                pfd.use {
+                    java.io.FileOutputStream(it.fileDescriptor).use { out ->
+                        // Sin "t": se vacía el archivo si se puede (en una tubería no se puede y no hace falta).
+                        if ('t' !in mode) runCatching { out.channel.truncate(0); out.channel.position(0) }
+                        out.write(bytes)
+                        out.flush()
+                        runCatching { out.fd.sync() }
+                    }
+                }
             }
             if (r.isSuccess) return
             if (first == null) first = r.exceptionOrNull()
         }
+        val where = placeOf(uri)
+        if (where == "OneDrive") {
+            error("OneDrive solo deja guardar los archivos descargados en el dispositivo. En la app de OneDrive, marca este archivo (o su carpeta) como «Mantener siempre en este dispositivo» y vuelve a guardar")
+        }
         if (!supportsWrite(uri)) {
-            val where = placeOf(uri).takeIf { it.isNotEmpty() && '.' !in it } ?: "Este proveedor"
-            error("$where no deja que otras apps modifiquen sus archivos (solo lectura)")
+            error("${where.takeIf { it.isNotEmpty() && '.' !in it } ?: "Este proveedor"} no deja que otras apps modifiquen sus archivos (solo lectura)")
         }
         throw first ?: IllegalStateException("No se puede escribir el archivo")
     }
