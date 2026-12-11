@@ -77,6 +77,13 @@ private object DesktopFileAccess : FileAccess {
     }
 
     /** Imprimir: el PDF se manda a la impresora con la aplicación de PDF del sistema. */
+    /** Explorador de Windows (o el del sistema) en la carpeta de configuración (RF-025). */
+    override fun openConfigFolder(storage: ConfigStorage): Boolean {
+        val dir = File(storage.location).takeIf { it.isDirectory || it.mkdirs() } ?: return false
+        val desktop = runCatching { java.awt.Desktop.getDesktop() }.getOrNull() ?: return false
+        return runCatching { desktop.open(dir) }.isSuccess
+    }
+
     override fun print(name: String, pdf: ByteArray): Boolean {
         val desktop = runCatching { java.awt.Desktop.getDesktop() }.getOrNull() ?: return false
         val tmp = File.createTempFile(name.filter { it.isLetterOrDigit() || it == ' ' }.ifBlank { "documento" } + "-", ".pdf").apply { writeBytes(pdf); deleteOnExit() }
@@ -112,7 +119,7 @@ private fun writeSafely(target: File, bytes: ByteArray) {
 
 /** Configuración de escritorio: %APPDATA%\ProcesadorTexto\configuracion (o ~/.procesadortexto). */
 private class DesktopConfigStorage : ConfigStorage {
-    private val dir = System.getenv("APPDATA")?.let { File(it, "ProcesadorTexto/configuracion") }
+    val dir = System.getenv("APPDATA")?.let { File(it, "ProcesadorTexto/configuracion") }
         ?: File(System.getProperty("user.home"), ".procesadortexto/configuracion")
 
     override val location: String get() = dir.absolutePath

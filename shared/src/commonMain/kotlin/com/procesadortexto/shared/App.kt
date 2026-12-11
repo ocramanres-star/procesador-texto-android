@@ -262,6 +262,7 @@ fun App(
                 ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
             }
             if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
+            if (state.configFilesDialog) com.procesadortexto.shared.ui.ConfigFilesDialog(state)
             if (state.captionDialog) com.procesadortexto.shared.ui.CaptionDialog(state)
             if (state.crossRefDialog) com.procesadortexto.shared.ui.CrossReferenceDialog(state)
             state.styleEdit?.let { com.procesadortexto.shared.ui.StyleFormDialog(state, it) }
@@ -628,6 +629,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             (if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo") else emptyList()) +
                             (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
                             (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
+                            (if (!onToc && state.editor?.inUpdatableField() == true) listOf("actualizarCampos" to "Actualizar campo") else emptyList()) +
                             (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
                         val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.

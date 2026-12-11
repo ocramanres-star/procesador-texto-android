@@ -331,7 +331,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             last.index == i0 && last.afterCount == i1 - i0 + 1 && last.selectionAfter == selection
         val before = if (coalesce) emptyList() else container.children.subList(i0, i1 + 1).map { it.deepCopy() }
         // Llamadas de nota al pie que había: si se borran, sus notas se van con ellas (RF-038, como Word).
-        val notesBefore = if (part == null && notesPart != null) footnoteIdsIn(container.children.subList(i0, i1 + 1).filterIsInstance<XmlElement>()) else emptySet()
+        val touched = container.children.subList(i0, i1 + 1).filterIsInstance<XmlElement>()
+        val notesBefore = if (part == null && notesPart != null) noteIdsIn(touched, "footnote") else emptySet()
+        val endnotesBefore = if (part == null && endnotesPart != null) noteIdsIn(touched, "endnote") else emptySet()
         val countBefore = container.children.size
         val selBefore = selection
         val result = block() ?: return false
@@ -350,8 +352,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         refresh()
         selection = clamp(result.anchor).let { a -> Selection(a, clamp(result.focus)) }
         lastTyping = typing
-        if (notesBefore.isNotEmpty()) {
-            dropOrphanNotes(notesBefore)
+        if (notesBefore.isNotEmpty() || endnotesBefore.isNotEmpty()) {
+            dropOrphanNotes(notesBefore, "footnote")
+            dropOrphanNotes(endnotesBefore, "endnote")
             lastTyping = false
         }
         return true
@@ -385,7 +388,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     /** Deshacer o rehacer un cambio de otra parte (cuerpo, encabezado o pie) vuelve a ella, como Word. */
     private fun historyStory(part: String?) {
         if (part == story) return
-        if (part != null && storyRootOf(part)?.localName !in setOf("hdr", "ftr", "footnotes")) return
+        if (part != null && storyRootOf(part)?.localName !in setOf("hdr", "ftr", "footnotes", "endnotes")) return
         story = part
         if (part != null) storyPage = pages.indexOfFirst { pg -> pg.stories.any { it.partName == part } }.coerceAtLeast(0)
     }
@@ -3633,9 +3636,15 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     private class OpenField(val instr: StringBuilder = StringBuilder(), var separated: Boolean = false, val results: ArrayList<XmlElement> = ArrayList())
 
-    /** Campos SEQ de [container], en el orden del documento. */
-    private fun seqFields(container: XmlElement): List<SeqField> {
-        val out = ArrayList<SeqField>()
+    /** Campo complejo de [container]: instrucción, w:t de su resultado, run de su w:fldChar end y párrafo. */
+    private class FieldInfo(val instr: String, val results: List<XmlElement>, val endRun: XmlElement?, val p: XmlElement) {
+        val parts: List<String> get() = instr.trim().split(Regex("\\s+"))
+        val kind: String get() = parts.firstOrNull()?.uppercase() ?: ""
+    }
+
+    /** Campos complejos (solo los de primer nivel) de cada párrafo de [container], en orden. */
+    private fun fieldsIn(container: XmlElement): List<FieldInfo> {
+        val out = ArrayList<FieldInfo>()
         for (p in container.descendantsAndSelf().filter { it.localName == "p" }.toList()) {
             val stack = ArrayList<OpenField>()
             for (e in p.descendantsAndSelf()) {
@@ -3643,10 +3652,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                     "fldChar" -> when (attr(e, "fldCharType")) {
                         "begin" -> stack += OpenField()
                         "separate" -> stack.lastOrNull()?.separated = true
-                        "end" -> stack.removeLastOrNull()?.let { f ->
-                            val parts = f.instr.toString().trim().split(Regex("\\s+"))
-                            if (parts.size >= 2 && parts[0].equals("SEQ", ignoreCase = true)) out += SeqField(parts[1].trim('"'), p, f.results, OoxmlEdit.runOf(e))
-                        }
+                        "end" -> stack.removeLastOrNull()?.let { f -> if (stack.isEmpty()) out += FieldInfo(f.instr.toString(), f.results, OoxmlEdit.runOf(e), p) }
                     }
                     "instrText" -> stack.lastOrNull()?.takeIf { !it.separated }?.instr?.append(OoxmlEdit.textOf(e))
                     "t" -> if (stack.size == 1 && stack[0].separated) stack[0].results += e
@@ -3654,6 +3660,117 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             }
         }
         return out
+    }
+
+    /** Campos SEQ de [container], en el orden del documento. */
+    private fun seqFields(container: XmlElement): List<SeqField> =
+        fieldsIn(container).filter { it.kind == "SEQ" && it.parts.size >= 2 }.map { SeqField(it.parts[1].trim('"'), it.p, it.results, it.endRun) }
+
+    /** Marcador al que apunta el campo REF o PAGEREF que hay en [pos] (Ctrl+clic lo sigue, como Word), o null. */
+    fun fieldBookmarkAt(pos: DocPos): String? {
+        val p = paragraphs.getOrNull(pos.paragraph)?.source?.element ?: return null
+        val fields = fieldsIn(p).filter { (it.kind == "REF" || it.kind == "PAGEREF") && it.parts.size >= 2 }
+        if (fields.isEmpty()) return null
+        val pieces = view.scan(p).pieces
+        for (f in fields) {
+            val ranges = pieces.filter { pc -> f.results.any { it === pc.node } }
+            if (ranges.isEmpty()) continue
+            if (pos.offset >= ranges.minOf { it.start } && pos.offset <= ranges.maxOf { it.end }) return f.parts[1]
+        }
+        return null
+    }
+
+    /** El cursor está en un campo que se puede actualizar (SEQ, REF o PAGEREF). */
+    fun inUpdatableField(pos: DocPos = selection.focus): Boolean {
+        val p = paragraphs.getOrNull(pos.paragraph)?.source?.element ?: return false
+        val pieces = view.scan(p).pieces
+        return fieldsIn(p).filter { it.kind in UPDATABLE_FIELDS }.any { f ->
+            val r = pieces.filter { pc -> f.results.any { it === pc.node } }
+            r.isNotEmpty() && pos.offset >= r.minOf { it.start } && pos.offset <= r.maxOf { it.end }
+        }
+    }
+
+    /** Texto que hay dentro del marcador [name] (como el resultado de un campo REF de Word), o null si no existe. */
+    private fun bookmarkText(name: String): String? {
+        val r = root ?: return null
+        val start = r.descendantsAndSelf().firstOrNull { it.localName == "bookmarkStart" && attr(it, "name") == name } ?: return null
+        val id = attr(start, "id")
+        val sb = StringBuilder()
+        var inside = false
+        for (e in r.descendantsAndSelf()) {
+            if (e === start) { inside = true; continue }
+            if (!inside) continue
+            if (e.localName == "bookmarkEnd" && attr(e, "id") == id) break
+            if (e.localName == "t") sb.append(OoxmlEdit.textOf(e))
+            else if (e.localName == "tab") sb.append(' ')
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * Actualizar campos (F9, RF-043): vuelve a numerar los títulos y pone al día las referencias
+     * cruzadas (REF con el texto del marcador, PAGEREF con su página). Un marcador que ya no existe
+     * deja el aviso de Word "¡Error! No se encuentra el origen de la referencia.". Un paso de deshacer.
+     */
+    fun updateFields(): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val b = body ?: return false
+        val pageOfParagraph = HashMap<Int, Int>()
+        for ((k, pg) in pages.withIndex()) for (item in pg.items) if (item is CaretLine) pageOfParagraph.putIfAbsent(item.paragraph, k + 1)
+        val s = selection
+        var changed = false
+        val ok = editIn(b, 0, b.children.size - 1) {
+            changed = renumberCaptions()
+            for (f in fieldsIn(b).filter { (it.kind == "REF" || it.kind == "PAGEREF") && it.parts.size >= 2 }) {
+                val name = f.parts[1]
+                val value = if (f.kind == "PAGEREF") {
+                    bookmarkPosition(name)?.let { pos -> (pageOfParagraph[pos.paragraph] ?: 1).toString() }
+                } else {
+                    bookmarkText(name)
+                } ?: "¡Error! No se encuentra el origen de la referencia."
+                val first = f.results.firstOrNull() ?: continue
+                if (OoxmlEdit.textOf(first) != value) { OoxmlEdit.setText(first, value); changed = true }
+                for (t in f.results.drop(1)) if (OoxmlEdit.textOf(t).isNotEmpty()) { OoxmlEdit.setText(t, ""); changed = true }
+            }
+            s
+        }
+        // Ya estaba al día: sin paso de deshacer vacío.
+        if (ok && !changed) undoStack.removeLastOrNull()
+        return ok && changed
+    }
+
+    /**
+     * Cambia el nombre de un rótulo de título (Ilustración → Figura, RF-043): el texto delante del
+     * número y la instrucción { SEQ … } de todos sus títulos; las referencias se actualizan después.
+     */
+    fun renameCaptionLabel(old: String, new: String): Boolean {
+        val name = new.trim()
+        if (readOnly || name.isEmpty() || name.any { it.isWhitespace() } || name == old) return false
+        val b = body ?: return false
+        val fields = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 && it.parts[1].trim('"').equals(old, ignoreCase = true) }
+        if (fields.isEmpty()) return false
+        val s = selection
+        val ok = editIn(b, 0, b.children.size - 1) {
+            for (f in fields) {
+                // Instrucción: " SEQ Ilustración \* ARABIC " → " SEQ Figura \* ARABIC ".
+                val instrs = f.p.descendantsAndSelf().filter { it.localName == "instrText" }.toList()
+                instrs.firstOrNull { Regex("\\bSEQ\\s+\"?" + Regex.escape(old) + "\"?", RegexOption.IGNORE_CASE).containsMatchIn(OoxmlEdit.textOf(it)) }?.let { t ->
+                    OoxmlEdit.setText(t, OoxmlEdit.textOf(t).replace(Regex("(SEQ\\s+)\"?" + Regex.escape(old) + "\"?", RegexOption.IGNORE_CASE), "$1$name"))
+                }
+                // Texto del rótulo: el w:t anterior al campo que termina en "Ilustración ".
+                val texts = f.p.descendantsAndSelf().filter { it.localName == "t" }.toList()
+                val firstResult = f.results.firstOrNull()
+                val before = texts.takeWhile { it !== firstResult }
+                before.lastOrNull { OoxmlEdit.textOf(it).trimEnd().endsWith(old, ignoreCase = true) }?.let { t ->
+                    val v = OoxmlEdit.textOf(t)
+                    val trimmed = v.trimEnd()
+                    OoxmlEdit.setText(t, trimmed.dropLast(old.length) + name + v.substring(trimmed.length))
+                }
+            }
+            s
+        }
+        if (ok && updateFields()) undoStack.last().linked = true
+        return ok
     }
 
     /** Vuelve a numerar los títulos (campos SEQ) de cada rótulo en el orden del documento. */
@@ -3709,7 +3826,28 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 addChild(run(fld("end")))
                 if (extra.isNotEmpty()) addChild(run(OoxmlEdit.newText(w, extra)))
             }
-            b.addChild(p, idx + if (above) 0 else 1)
+            // Imagen seleccionada con más contenido en su párrafo (otra imagen detrás o delante, quizá
+            // tras un salto de línea): el párrafo se parte para que el título quede justo debajo (o
+            // encima) de ella, como pidió Ocram (2026-12-11).
+            val i = s.start.paragraph
+            val imageSelected = !s.isCollapsed && s.start.paragraph == s.end.paragraph && s.end.offset - s.start.offset == 1 &&
+                source(i).text.getOrNull(s.start.offset) == '\uFFFC' && element(i).parent === b
+            var at = idx + if (above) 0 else 1
+            if (imageSelected) {
+                val pe = element(i)
+                val len = paragraphLength(i)
+                if (!above && s.end.offset < len) {
+                    if (source(i).text.getOrNull(s.end.offset) == '\n') deleteInParagraph(pe, s.end.offset, s.end.offset + 1)
+                    splitRaw(RawPos(pe, s.end.offset, i))
+                    at = b.indexOf(pe)
+                } else if (above && s.start.offset > 0) {
+                    var cut = s.start.offset
+                    if (source(i).text.getOrNull(cut - 1) == '\n') { deleteInParagraph(pe, cut - 1, cut); cut-- }
+                    splitRaw(RawPos(pe, cut, i))
+                    at = b.indexOf(pe)
+                }
+            }
+            b.addChild(p, at)
             created = p
             renumberCaptions()
             s
@@ -4851,7 +4989,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return document.pkg.parts.firstOrNull { it.name.endsWith(".xml") && it.xml?.root === top }?.name
     }
 
-    private fun allRoots(): List<XmlElement> = listOfNotNull(mainRoot) + listOfNotNull(notesPart?.let { storyRootOf(it) }) + model.let { m ->
+    private fun allRoots(): List<XmlElement> = listOfNotNull(mainRoot) + listOfNotNull(notesPart?.let { storyRootOf(it) }, endnotesPart?.let { storyRootOf(it) }) + model.let { m ->
         sectionSetups(m).flatMap { listOf(it.headers.default, it.headers.first, it.headers.even, it.footers.default, it.footers.first, it.footers.even) }
             .filterNotNull().map { it.partName }.distinct().mapNotNull { storyRootOf(it) }
     }
@@ -4875,55 +5013,65 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     /** Contenido de una parte que se edita en su sitio: un encabezado o pie, o las notas al pie. */
     private fun storyBlocks(part: String): List<Block>? =
         headerFooter(part)?.blocks ?: model.footnotes?.takeIf { it.partName == part }?.blocks
+            ?: model.endnotes?.takeIf { it.partName == part }?.blocks
 
     // ------------------------------------------------------------ Notas al pie (RF-038, DOCX-011)
 
     /** Parte de las notas al pie (footnotes.xml), o null. */
     val notesPart: String? get() = model.footnotes?.partName
 
-    /** Se están escribiendo las notas al pie (en su sitio, al pie de cada página). */
-    val editingNotes: Boolean get() = story != null && story == notesPart
+    /** Parte de las notas al final (endnotes.xml), o null. */
+    val endnotesPart: String? get() = model.endnotes?.partName
+
+    /** Se están escribiendo las notas al pie o al final (en su sitio). */
+    val editingNotes: Boolean get() = story != null && (story == notesPart || story == endnotesPart)
+
+    /** Se están escribiendo las notas al final. */
+    val editingEndnotes: Boolean get() = story != null && story == endnotesPart
 
     /**
-     * Pasa a escribir en las notas al pie, como el doble clic de Word en una nota: con el cursor al
-     * final de la nota [id] (o en el punto [at] de las notas, si se da).
+     * Pasa a escribir en las notas al pie (o al final, con [endnote]), como el doble clic de Word
+     * en una nota: con el cursor al final de la nota [id] (o en el punto [at] de las notas, si se da).
      */
-    fun enterNotes(id: String? = null, at: DocPos? = null): Boolean {
-        val part = notesPart ?: return false
+    fun enterNotes(id: String? = null, at: DocPos? = null, endnote: Boolean = false): Boolean {
+        val part = (if (endnote) endnotesPart else notesPart) ?: return false
         if (story == null) bodySelection = selection
         story = part
         pending = emptyMap()
         lastTyping = false
         refresh()
-        val target = at ?: id?.let { noteEnd(it) } ?: DocPos(0, 0)
+        val target = at ?: id?.let { noteEnd(it, endnote) } ?: DocPos(0, 0)
         selection = Selection(clamp(target))
         return true
     }
 
-    /** Final del texto de la nota [id] en las notas al pie. */
-    private fun noteEnd(id: String): DocPos? {
-        val blocks = model.footnotes?.notes?.get(id) ?: return null
+    /** Final del texto de la nota [id] en las notas al pie (o al final). */
+    private fun noteEnd(id: String, endnote: Boolean): DocPos? {
+        val blocks = (if (endnote) model.endnotes else model.footnotes)?.notes?.get(id) ?: return null
         val last = flatten(blocks).lastOrNull()?.source ?: return null
         val i = paragraphs.indexOfFirst { it.source?.element === last.element }
         return if (i < 0) null else DocPos(i, last.length)
     }
 
-    /** footnotes.xml del documento; si no tiene, se crea como Word (separadores y footnotePr en settings.xml). */
-    private fun ensureFootnotesPart(): XmlElement? {
-        notesPart?.let { return storyRootOf(it) }
+    /**
+     * footnotes.xml o endnotes.xml del documento ([tag] = footnote o endnote); si no tiene, se crea
+     * como Word (notas de separación y footnotePr / endnotePr en settings.xml).
+     */
+    private fun ensureNotesPart(tag: String): XmlElement? {
+        (if (tag == "endnote") endnotesPart else notesPart)?.let { return storyRootOf(it) }
         val main = mainRoot ?: return null
         val pkg = document.pkg
-        val name = "/word/footnotes.xml"
+        val name = "/word/${tag}s.xml"
         if (pkg.part(name) != null) return null
         val w = ns(main)
         val decl = main.attributes.filter { it.name.startsWith("xmlns") || it.localName == "Ignorable" }
             .joinToString(" ") { "${it.name}=\"${it.value.replace("&", "&amp;").replace("\"", "&quot;")}\"" }
         val sep = "<${w}pPr><${w}spacing ${w}after=\"0\" ${w}line=\"240\" ${w}lineRule=\"auto\"/></${w}pPr>"
-        val xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<${w}footnotes $decl>" +
-            "<${w}footnote ${w}type=\"separator\" ${w}id=\"-1\"><${w}p>$sep<${w}r><${w}separator/></${w}r></${w}p></${w}footnote>" +
-            "<${w}footnote ${w}type=\"continuationSeparator\" ${w}id=\"0\"><${w}p>$sep<${w}r><${w}continuationSeparator/></${w}r></${w}p></${w}footnote>" +
-            "</${w}footnotes>"
-        pkg.addPart(name, "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml", xml.encodeToByteArray(), document.mainPart.name, "$REL_NS/footnotes")
+        val xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<${w}${tag}s $decl>" +
+            "<${w}$tag ${w}type=\"separator\" ${w}id=\"-1\"><${w}p>$sep<${w}r><${w}separator/></${w}r></${w}p></${w}$tag>" +
+            "<${w}$tag ${w}type=\"continuationSeparator\" ${w}id=\"0\"><${w}p>$sep<${w}r><${w}continuationSeparator/></${w}r></${w}p></${w}$tag>" +
+            "</${w}${tag}s>"
+        pkg.addPart(name, "application/vnd.openxmlformats-officedocument.wordprocessingml.${tag}s+xml", xml.encodeToByteArray(), document.mainPart.name, "$REL_NS/${tag}s")
         extraParts += name.removePrefix("/")
         extraParts += "[Content_Types].xml"
         extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(document.mainPart.name).removePrefix("/")
@@ -4931,11 +5079,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val settingsPart = pkg.relationships(document.mainPart.name).firstOrNull { it.type.endsWith("/settings") && !it.isExternal }
             ?.targetPartName?.let { pkg.part(it) }
         settingsPart?.xml?.root?.let { root ->
-            if (child(root, "footnotePr") == null) {
+            if (child(root, "${tag}Pr") == null) {
                 val sw = ns(root)
-                val pr = XmlElement("${sw}footnotePr")
-                pr.addChild(OoxmlEdit.element("${sw}footnote", "${sw}id" to "-1"))
-                pr.addChild(OoxmlEdit.element("${sw}footnote", "${sw}id" to "0"))
+                val pr = XmlElement("${sw}${tag}Pr")
+                pr.addChild(OoxmlEdit.element("${sw}$tag", "${sw}id" to "-1"))
+                pr.addChild(OoxmlEdit.element("${sw}$tag", "${sw}id" to "0"))
                 OoxmlEdit.setOrdered(root, pr, SETTINGS_ORDER)
                 extraParts += settingsPart.name.removePrefix("/")
             }
@@ -4949,18 +5097,27 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * footnotes.xml con su número (w:footnoteRef) y un espacio, y el cursor pasa a escribirla.
      * Los números se ponen solos por orden en el texto. Un paso de deshacer.
      */
-    fun insertFootnote(): Boolean {
+    fun insertFootnote(): Boolean = insertNote("footnote")
+
+    /**
+     * Insertar nota al final (Ctrl+Alt+D, RF-038): igual que la nota al pie, en endnotes.xml
+     * (w:endnoteReference / w:endnoteRef); se ve al final del documento, numerada i, ii, iii.
+     */
+    fun insertEndnote(): Boolean = insertNote("endnote")
+
+    private fun insertNote(tag: String): Boolean {
         if (readOnly || story != null || paragraphs.isEmpty()) return false
-        val root = ensureFootnotesPart() ?: return false
-        val (textStyle, refStyle) = withDefinitions { it.ensureFootnoteStyles() }
-        val id = ((root.childElements.filter { it.localName == "footnote" }.mapNotNull { attr(it, "id")?.toIntOrNull() }.maxOrNull() ?: 0) + 1)
+        val end = tag == "endnote"
+        val root = ensureNotesPart(tag) ?: return false
+        val (textStyle, refStyle) = withDefinitions { if (end) it.ensureEndnoteStyles() else it.ensureFootnoteStyles() }
+        val id = ((root.childElements.filter { it.localName == tag }.mapNotNull { attr(it, "id")?.toIntOrNull() }.maxOrNull() ?: 0) + 1)
             .coerceAtLeast(1).toString()
         val s = selection
         val at = if (s.isCollapsed) s else Selection(s.end)
         val inserted = edit(selectionElements(at)) {
             val pos = raw(at.focus)
             val w = ns(pos.p)
-            val ref = OoxmlEdit.element("${w}footnoteReference", "${w}id" to id)
+            val ref = OoxmlEdit.element("${w}${tag}Reference", "${w}id" to id)
             val after = insertNodesRaw(pos, listOf(ref), 1, emptyList())
             val run = ref.parent ?: return@edit null
             child(run, "rPr")?.let { run.removeChild(it) }
@@ -4971,12 +5128,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val bodyAfter = selection
         val w = ns(root)
         val ok = editIn(root, 0, root.children.size - 1) {
-            val note = OoxmlEdit.element("${w}footnote", "${w}id" to id)
+            val note = OoxmlEdit.element("${w}$tag", "${w}id" to id)
             val p = XmlElement("${w}p")
             textStyle?.let { p.addChild(XmlElement("${w}pPr").apply { addChild(OoxmlEdit.element("${w}pStyle", "${w}val" to it)) }) }
             val r1 = XmlElement("${w}r")
             refStyle?.let { r1.addChild(XmlElement("${w}rPr").apply { addChild(OoxmlEdit.element("${w}rStyle", "${w}val" to it)) }) }
-            r1.addChild(XmlElement("${w}footnoteRef"))
+            r1.addChild(XmlElement("${w}${tag}Ref"))
             p.addChild(r1)
             p.addChild(XmlElement("${w}r").apply { addChild(OoxmlEdit.newText(w, " ")) })
             note.addChild(p)
@@ -4985,24 +5142,24 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         if (!ok) return false
         undoStack.last().linked = true
-        extraParts += (notesPart ?: "/word/footnotes.xml").removePrefix("/")
-        enterNotes(id)
+        extraParts += ((if (end) endnotesPart else notesPart) ?: "/word/${tag}s.xml").removePrefix("/")
+        enterNotes(id, endnote = end)
         bodySelection = bodyAfter
         return true
     }
 
-    /** Ids de las notas al pie cuyas llamadas hay en [nodes] (para quitarlas con su llamada). */
-    private fun footnoteIdsIn(nodes: List<XmlElement>): Set<String> =
-        nodes.flatMap { n -> n.descendantsAndSelf().filter { it.localName == "footnoteReference" }.mapNotNull { attr(it, "id") }.toList() }.toSet()
+    /** Ids de las notas ([tag] = footnote o endnote) cuyas llamadas hay en [nodes] (para quitarlas con su llamada). */
+    private fun noteIdsIn(nodes: List<XmlElement>, tag: String): Set<String> =
+        nodes.flatMap { n -> n.descendantsAndSelf().filter { it.localName == "${tag}Reference" }.mapNotNull { attr(it, "id") }.toList() }.toSet()
 
-    /** Quita de footnotes.xml las notas [ids] que ya no tienen llamada (como Word al borrar la llamada). */
-    private fun dropOrphanNotes(ids: Set<String>) {
+    /** Quita de su parte las notas [ids] que ya no tienen llamada (como Word al borrar la llamada). */
+    private fun dropOrphanNotes(ids: Set<String>, tag: String) {
         if (ids.isEmpty()) return
-        val root = notesPart?.let { storyRootOf(it) } ?: return
+        val root = (if (tag == "endnote") endnotesPart else notesPart)?.let { storyRootOf(it) } ?: return
         val main = mainRoot ?: return
-        val still = main.descendantsAndSelf().filter { it.localName == "footnoteReference" }.mapNotNull { attr(it, "id") }.toSet()
+        val still = main.descendantsAndSelf().filter { it.localName == "${tag}Reference" }.mapNotNull { attr(it, "id") }.toSet()
         val gone = ids - still
-        val doomed = root.childElements.filter { it.localName == "footnote" && attr(it, "id") in gone }
+        val doomed = root.childElements.filter { it.localName == tag && attr(it, "id") in gone }
         if (doomed.isEmpty()) return
         val sel = selection
         if (editIn(root, 0, root.children.size - 1) { doomed.forEach { root.removeChild(it) }; sel }) undoStack.last().linked = true
@@ -5029,7 +5186,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             val k = storyPageIndex()
             val out = pages.mapIndexed { i, p ->
                 // Las notas al pie se escriben en todas las páginas donde están.
-                val area = if (editingNotes) p.notes else if (i == k) p.stories.firstOrNull { it.partName == st } else null
+                val area = if (editingEndnotes) p.endnotes else if (editingNotes) p.notes else if (i == k) p.stories.firstOrNull { it.partName == st } else null
                 PageLayout(p.width, p.height, area?.items ?: emptyList(), p.contentLeft, p.contentRight)
             }
             caretPagesCache = key to out
@@ -5358,6 +5515,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     companion object {
         /** Rótulos de título de Word en español (RF-043). */
         val CAPTION_LABELS = listOf("Ilustración", "Tabla", "Ecuación")
+
+        /** Campos que Actualizar campos pone al día. */
+        private val UPDATABLE_FIELDS = setOf("SEQ", "REF", "PAGEREF")
 
         /** Tipo de referencia cruzada a los títulos del documento (Título 1, 2…). */
         const val HEADING_KIND = "Título"

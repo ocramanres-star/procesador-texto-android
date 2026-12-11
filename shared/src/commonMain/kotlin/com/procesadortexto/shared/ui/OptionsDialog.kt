@@ -42,6 +42,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     var ui by remember { mutableStateOf(saved) }
     var layout by remember { mutableStateOf(savedLayout) }
     var tab by remember { mutableStateOf(0) }
+    var confirmRestore by remember { mutableStateOf(false) }
     fun preview(new: UiConfig) {
         ui = new
         state.uiPreview = new
@@ -51,6 +52,17 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         // El teclado se cambia al momento para poder probarlo; Cancelar vuelve al anterior.
         if (id != state.config.keyboard.active) state.setKeyboardLayout(id)
     }
+    if (confirmRestore) ConfirmDialog(
+        title = "Restaurar valores predeterminados",
+        message = "Todas las opciones volverán a sus valores de fábrica. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
+        confirmLabel = "Restaurar",
+        onConfirm = {
+            confirmRestore = false
+            preview(ui.withDefaultOptions())
+            chooseLayout(DEFAULT_LAYOUT)
+        },
+        onDismiss = { confirmRestore = false },
+    )
     val accept = {
         state.uiPreview = null
         if (ui != saved) state.saveUi(ui)
@@ -66,10 +78,8 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         onDismiss = cancel,
         onConfirm = accept,
         buttons = {
-            TextButton(onClick = {
-                preview(ui.withDefaultOptions())
-                chooseLayout(DEFAULT_LAYOUT)
-            }) { Text("Restaurar predeterminados", maxLines = 1) }
+            // Ocram (2026-12-11): se pregunta antes de restaurar.
+            TextButton(onClick = { confirmRestore = true }) { Text("Restaurar predeterminados", maxLines = 1) }
             TextButton(onClick = cancel) { Text("Cancelar") }
             TextButton(onClick = accept) { Text("Aceptar") }
         },

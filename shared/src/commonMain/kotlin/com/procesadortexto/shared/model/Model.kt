@@ -26,9 +26,11 @@ class DocumentModel(
     val evenAndOddHeaders: Boolean = false,
     /** Notas al pie (RF-038), o null si el documento no tiene. */
     val footnotes: NotesStory? = null,
+    /** Notas al final (RF-038), o null si el documento no tiene. */
+    val endnotes: NotesStory? = null,
 )
 
-/** Notas al pie (footnotes.xml, RF-038): el contenido de cada una por su w:id, en el orden de la parte. */
+/** Notas al pie (footnotes.xml) o al final (endnotes.xml), RF-038: el contenido de cada una por su w:id, en el orden de la parte. */
 class NotesStory(val partName: String, val notes: Map<String, List<Block>>) {
     /** Todos los bloques, en el orden de la parte (para editarlas como un solo texto). */
     val blocks: List<Block> by lazy { notes.values.flatten() }

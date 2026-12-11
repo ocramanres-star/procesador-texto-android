@@ -43,6 +43,22 @@ class AppConfig(
         const val TECLADO = "teclado.json"
         const val ESTILOS = "estilos.json"
 
+        /** Los archivos de configuración con lo que guarda cada uno y su contenido de fábrica (RF-025). */
+        val FILES: List<Triple<String, String, String>> by lazy {
+            listOf(
+                Triple(ATAJOS, "Atajos de teclado de cada comando", Defaults.ATAJOS),
+                Triple(CINTA, "Pestañas, grupos y botones de la cinta", Defaults.CINTA),
+                Triple(INTERFAZ, "Apariencia y opciones (lo mismo que Archivo > Opciones)", Defaults.INTERFAZ),
+                Triple(TECLADO, "Distribuciones del teclado físico", Defaults.TECLADO),
+                Triple(ESTILOS, "Estilos iniciales y niveles de las listas", Defaults.ESTILOS),
+                Triple(EquationSymbolsConfig.FILE, "Símbolos y estructuras de las ecuaciones", EquationSymbolsConfig.DEFAULT_JSON),
+            )
+        }
+
+        /** Vuelve a escribir todos los archivos con los valores de fábrica. Devuelve los que no se pudieron escribir. */
+        fun restoreDefaults(storage: ConfigStorage): List<String> =
+            FILES.mapNotNull { (name, _, text) -> name.takeIf { runCatching { storage.write(name, text) }.isFailure } }
+
         val DEFAULT = AppConfig(
             ShortcutConfig.parse(Json.parse(Defaults.ATAJOS)),
             RibbonConfig.parse(Json.parse(Defaults.CINTA)),

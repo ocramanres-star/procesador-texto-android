@@ -54,7 +54,7 @@ object StyleNames {
         "list bullet" to "Lista con viñetas", "list number" to "Lista numerada", "list paragraph" to "Párrafo de lista",
         "no spacing" to "Sin espaciado", "hyperlink" to "Hipervínculo", "header" to "Encabezado", "footer" to "Pie de página",
         "strong" to "Texto en negrita", "emphasis" to "Énfasis", "subtle emphasis" to "Énfasis sutil", "intense emphasis" to "Énfasis intenso",
-        "caption" to "Descripción", "footnote text" to "Texto nota pie", "footnote reference" to "Referencia de nota al pie",
+        "caption" to "Descripción", "footnote text" to "Texto nota pie", "footnote reference" to "Referencia de nota al pie", "endnote text" to "Texto nota final", "endnote reference" to "Referencia de nota al final",
         "default paragraph font" to "Fuente de párrafo predeter.", "toc heading" to "TDC Título",
     )
 

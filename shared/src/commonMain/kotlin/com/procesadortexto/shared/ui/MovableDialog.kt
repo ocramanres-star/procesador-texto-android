@@ -168,3 +168,23 @@ fun MovableDialog(
         }
     }
 }
+
+/**
+ * Pregunta de confirmación (Sí / No) antes de algo que no se puede deshacer con Cancelar, como
+ * restaurar los valores predeterminados (RF-059, RF-025). Intro confirma; Esc o un clic fuera, no.
+ */
+@Composable
+fun ConfirmDialog(title: String, message: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    MovableDialog(
+        title = title,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
+        maxWidth = 440,
+        buttons = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { androidx.compose.material3.Text("Cancelar") }
+            androidx.compose.material3.TextButton(onClick = onConfirm) { androidx.compose.material3.Text(confirmLabel) }
+        },
+    ) {
+        androidx.compose.material3.Text(message)
+    }
+}

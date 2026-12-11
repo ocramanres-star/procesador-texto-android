@@ -112,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 9,
+  "version": 10,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
@@ -121,7 +121,7 @@ internal object Defaults {
         { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "recientes", "guardar", "guardarComo", "guardarComoPlantilla"] },
         { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
         { "nombre": "Versiones", "botones": ["historialVersiones"] },
-        { "nombre": "Configuración", "botones": ["opciones", "recargarConfiguracion"] }
+        { "nombre": "Configuración", "botones": ["opciones", "archivosConfiguracion"] }
       ]
     },
     {
@@ -156,8 +156,8 @@ internal object Defaults {
       "nombre": "Referencias",
       "grupos": [
         { "nombre": "Índice", "botones": ["indice", "actualizarIndice"] },
-        { "nombre": "Notas al pie", "botones": ["notaPie"] },
-        { "nombre": "Títulos", "botones": ["insertarTitulo", "referenciaCruzada"] }
+        { "nombre": "Notas al pie", "botones": ["notaPie", "notaFinal"] },
+        { "nombre": "Títulos", "botones": ["insertarTitulo", "referenciaCruzada", "actualizarCampos"] }
       ]
     },
     {

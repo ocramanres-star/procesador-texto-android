@@ -446,6 +446,7 @@ private fun PageCanvas(
         if (page.stories.isNotEmpty()) faded(!editingHeader) { for (a in page.stories) a.drawItems.forEach(::draw) }
         faded(overlay.story != null) { page.items.forEach(::draw) }
         page.notes?.let { n -> faded(editingHeader) { n.drawItems.forEach(::draw) } }
+        page.endnotes?.let { n -> faded(editingHeader) { n.drawItems.forEach(::draw) } }
         if (editingHeader) for (a in page.stories) {
             // Raya discontinua que separa el encabezado o pie del cuerpo, con su nombre.
             val y = (if (a.header) maxOf(a.bottom, page.bodyTop) else minOf(a.top, page.bodyBottom)) * s

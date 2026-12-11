@@ -67,4 +67,10 @@ interface FileAccess {
 
     /** Imprimir (RF-026): manda el PDF al sistema de impresión. false si la plataforma no puede. */
     fun print(name: String, pdf: ByteArray): Boolean = false
+
+    /**
+     * Abre la carpeta de la configuración [storage] en el explorador del sistema (RF-025).
+     * false si la plataforma no puede (p. ej. la carpeta privada de la app en Android).
+     */
+    fun openConfigFolder(storage: com.procesadortexto.shared.config.ConfigStorage): Boolean = false
 }

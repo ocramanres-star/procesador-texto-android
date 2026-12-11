@@ -322,8 +322,54 @@ class LayoutEngine(private val fonts: FontCatalog) {
             out
         }
 
+        // Notas al final (RF-038): van detrás del último párrafo, con la raya de separación de Word,
+        // y siguen en páginas nuevas si no caben. Sus líneas forman una zona aparte en cada página.
+        private val endnotes = if (storyTop == null) model.endnotes?.takeIf { it.notes.isNotEmpty() } else null
+        private var inEndnotes = false
+        private var endnoteFrom = 0
+        private var endnoteTop = 0f
+
+        private fun placeEndnotes(all: com.procesadortexto.shared.model.NotesStory) {
+            colMaxY = maxOf(colMaxY, y)
+            if (colIndex > 0) y = colMaxY
+            var top = y + pendingAfter
+            if (top + NOTE_SEPARATOR > bodyBottom - notesReserve()) {
+                newPage(forced = false)
+                top = y
+            }
+            inEndnotes = true
+            endnoteFrom = items.size
+            endnoteTop = top
+            val x = setup.marginLeft + setup.gutter
+            val lineY = top + NOTE_SEPARATOR / 2
+            items += LineItem(x, lineY, x + minOf(NOTE_SEPARATOR_WIDTH, setup.columnWidth), lineY, 0.5f, 0xFF000000)
+            y = top + NOTE_SEPARATOR
+            colTop = y
+            colMaxY = y
+            colIndex = 0
+            fresh = false
+            forcedTop = true
+            pendingAfter = 0f
+            previous = null
+            val width = setup.columnWidth
+            placeAll(all.blocks.map { measure(it, width) })
+        }
+
+        /** Saca de la página las líneas de las notas al final, que forman su propia zona. */
+        private fun takeEndnotes(): StoryArea? {
+            val all = endnotes ?: return null
+            if (!inEndnotes) return null
+            val from = endnoteFrom.coerceIn(0, items.size)
+            val taken = items.subList(from, items.size).toList()
+            while (items.size > from) items.removeAt(items.size - 1)
+            val area = StoryArea(all.partName, false, endnoteTop, bodyBottom, taken)
+            endnoteFrom = 0
+            endnoteTop = bodyTop
+            return area
+        }
+
         private fun notesIn(paragraph: Int, from: Int, to: Int): List<String> =
-            noteRefs[paragraph]?.filter { it.first in from until to }?.map { it.second } ?: emptyList()
+            if (inEndnotes) emptyList() else noteRefs[paragraph]?.filter { it.first in from until to }?.map { it.second } ?: emptyList()
 
         private fun noteHeight(id: String): Float = noteHeights.getOrPut("$id|${setup.columnWidth}") {
             layoutNote(model, notes!!.notes[id]!!, setup, 0f).second
@@ -413,6 +459,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     next.pageWidth == section.pageWidth && next.pageHeight == section.pageHeight
                 ) placeBalanced(measured) else placeAll(measured)
             }
+            endnotes?.let(::placeEndnotes)
             closePage()
             addStories()
             return pages
@@ -557,13 +604,14 @@ class LayoutEngine(private val fonts: FontCatalog) {
         }
 
         private fun closePage() {
+            val endArea = takeEndnotes()
             items.addAll(front)
             info?.let { infos += it }
             // Notas de párrafos que no reservan sitio al colocarse (en tablas): también van a esta página.
             if (notes != null) for (line in items) if (line is CaretLine) addNotes(notesIn(line.paragraph, line.start, line.end + if (line.lastOfParagraph) 1 else 0))
             pages += PageLayout(
                 setup.pageWidth, setup.pageHeight, items, setup.marginLeft + setup.gutter, setup.pageWidth - setup.marginRight,
-                emptyList(), info?.section ?: 0, info?.kind(model.evenAndOddHeaders) ?: "default", bodyTop, bodyBottom, notesArea(),
+                emptyList(), info?.section ?: 0, info?.kind(model.evenAndOddHeaders) ?: "default", bodyTop, bodyBottom, notesArea(), endArea,
             )
             items = ArrayList()
             floats = ArrayList()
@@ -598,6 +646,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
         private fun startPage(forced: Boolean, firstOfSection: Boolean = false) {
             preparePage(firstOfSection)
             y = bodyTop
+            if (inEndnotes) { endnoteTop = bodyTop; endnoteFrom = 0 }
             colIndex = 0
             colTop = y
             colMaxY = y

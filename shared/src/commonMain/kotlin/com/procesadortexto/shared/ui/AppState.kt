@@ -201,6 +201,31 @@ class AppState(
         editor?.stylesConfig = config.styles
     }
 
+    /** Panel Archivos de configuración (RF-025). */
+    var configFilesDialog by mutableStateOf(false)
+
+    /** Si el archivo [name] existe en la carpeta de configuración. */
+    fun configFileExists(name: String): Boolean = runCatching { storage.read(name) != null }.getOrDefault(false)
+
+    /** Restaurar valores por defecto (RF-025): todos los .json de fábrica y se vuelven a cargar. */
+    fun restoreConfigDefaults() {
+        val failed = AppConfig.restoreDefaults(storage)
+        loadConfig()
+        if (failed.isEmpty()) show("Se han restaurado los valores por defecto de todos los archivos de configuración.")
+        else show("No se han podido escribir: ${failed.joinToString()}.", true)
+    }
+
+    /** Abre la carpeta de configuración con el explorador del sistema (RF-025). */
+    fun openConfigFolder() {
+        if (!files.openConfigFolder(storage)) {
+            show(
+                if (files.canPickConfigFolder) "La carpeta interna de la app no se puede abrir con el explorador. Elige una carpeta visible en Opciones > Archivos > Cambiar carpeta."
+                else "No se ha podido abrir la carpeta $configLocation.",
+                true,
+            )
+        }
+    }
+
     fun reloadConfig() {
         loadConfig()
         show(if (config.errors.isEmpty()) "Configuración recargada desde ${config.location}." else "Configuración recargada con ${config.errors.size} error(es).", config.errors.isNotEmpty())
@@ -714,11 +739,23 @@ class AppState(
         }
         // Notas al pie (RF-038), como Word: un clic en una nota la abre y coloca el cursor; un doble
         // clic en el texto vuelve a él.
-        val inNotes = pg.notes?.let { y >= it.top && y <= it.bottom } == true
+        val inFootnotes = pg.notes?.let { y >= it.top && y <= it.bottom } == true
+        // Notas al final (RF-038): su zona, detrás del último párrafo.
+        val inEndnotes = !inFootnotes && pg.endnotes?.let { y >= it.top && y <= it.bottom } == true
+        val inNotes = if (e.editingEndnotes) inEndnotes else if (e.editingNotes) inFootnotes else inFootnotes || inEndnotes
+        if (e.editingNotes && !inNotes && (inFootnotes || inEndnotes) && press) {
+            // De las notas al pie a las del final (o al revés).
+            composer.reset()
+            e.exitStory()
+            e.enterNotes(endnote = inEndnotes)
+            caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+            changed()
+            return true
+        }
         if (e.story == null && inNotes) {
             if (!press) return false
             composer.reset()
-            e.enterNotes()
+            e.enterNotes(endnote = inEndnotes)
             caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
             changed()
             return true
@@ -1348,6 +1385,51 @@ class AppState(
         editing { insertCaption(label, extra, above) }
     }
 
+    /**
+     * Rótulos de esta sesión (RF-043): los nuevos que se crean en el cuadro Título y los
+     * cambios de nombre, que se suman a los del documento (como la lista de rótulos de Word).
+     */
+    private val extraCaptionLabels = mutableListOf<String>()
+    private val renamedCaptionLabels = mutableMapOf<String, String>()
+
+    fun captionLabels(): List<String> {
+        val e = editor ?: return emptyList()
+        val all = (e.captionLabels() + extraCaptionLabels).map { l -> renamedCaptionLabels[l.lowercase()] ?: l }
+        return all.distinctBy { it.lowercase() }
+    }
+
+    /** Problema con el nombre de rótulo [name], o null si vale (el campo SEQ no admite espacios). */
+    fun captionLabelProblem(name: String, except: String? = null): String? {
+        val n = name.trim()
+        return when {
+            n.isEmpty() -> "Escribe un nombre."
+            n.any { it.isWhitespace() || it == '"' || it == '\\' } -> "El rótulo no puede tener espacios, comillas ni barras invertidas."
+            captionLabels().any { it.equals(n, ignoreCase = true) && !it.equals(except, ignoreCase = true) } -> "Ya existe un rótulo con ese nombre."
+            else -> null
+        }
+    }
+
+    /** Nuevo rótulo (botón "Nuevo rótulo…" de Word). */
+    fun addCaptionLabel(name: String): Boolean {
+        if (captionLabelProblem(name) != null) return false
+        extraCaptionLabels += name.trim()
+        return true
+    }
+
+    /**
+     * Cambiar el nombre de un rótulo (Ilustración → Figura, RF-043): en todo el documento
+     * (campos SEQ y texto delante del número) y en la lista del cuadro.
+     */
+    fun renameCaptionLabel(old: String, new: String): Boolean {
+        val name = new.trim()
+        if (captionLabelProblem(name, except = old) != null || name == old) return false
+        if (editor?.captionLabels()?.any { it.equals(old, ignoreCase = true) } == true) editing { renameCaptionLabel(old, name) }
+        for ((k, v) in renamedCaptionLabels.toMap()) if (v.equals(old, ignoreCase = true)) renamedCaptionLabels[k] = name
+        renamedCaptionLabels[old.lowercase()] = name
+        extraCaptionLabels.replaceAll { if (it.equals(old, ignoreCase = true)) name else it }
+        return true
+    }
+
     fun insertCrossReference(kind: String, target: DocxEditor.RefTarget, content: DocxEditor.RefContent) {
         editing { insertCrossReference(kind, target, content) }
     }
@@ -1616,6 +1698,8 @@ class AppState(
             }
             e.select(Selection(pos))
             desiredX = null
+            // Ir al destino sí mueve la vista (aunque haya sido con un clic).
+            keepView = false
             changed()
             return
         }
@@ -1812,6 +1896,7 @@ class AppState(
         })
         m["opciones"] = CommandHandler { optionsOpen = true }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
+        m["archivosConfiguracion"] = CommandHandler { configFilesDialog = true }
         // Dentro de una ecuación, deshacer y rehacer van paso a paso por lo escrito en ella (RF-019).
         m["deshacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canUndo == true } }) {
             if (equationEdit != null) undoInEquation() else editing { undo() }
@@ -2017,7 +2102,12 @@ class AppState(
         )
         // Notas al pie (RF-038).
         m["notaPie"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { editing { insertFootnote() } }
+        m["notaFinal"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { editing { insertEndnote() } }
         // Títulos (pies de figura y tabla) y referencias cruzadas (RF-043).
+        // Actualizar campos (F9): numeración de títulos y referencias cruzadas (RF-043).
+        m["actualizarCampos"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) {
+            if (!editing { updateFields() }) show("Los títulos y las referencias ya estaban al día.")
+        }
         m["insertarTitulo"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { captionDialog = true }
         m["referenciaCruzada"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { crossRefDialog = true }
         // Cuadro Estilos (RF-062): crear, modificar y eliminar estilos.
@@ -3088,6 +3178,12 @@ class AppState(
                 if (p.ctrl && !p.shift && p.clicks == 1) e.hyperlinkAt(pos)?.let { link ->
                     dragAnchor = null
                     followHyperlink(link)
+                    return
+                }
+                // Ctrl+clic en una referencia cruzada (REF/PAGEREF \h) va a su destino, como en Word (RF-043).
+                if (p.ctrl && !p.shift && p.clicks == 1) e.fieldBookmarkAt(pos)?.let { name ->
+                    dragAnchor = null
+                    followHyperlink(DocxEditor.HyperlinkInfo("", "#$name", Selection(pos)))
                     return
                 }
                 dragMode = p.clicks

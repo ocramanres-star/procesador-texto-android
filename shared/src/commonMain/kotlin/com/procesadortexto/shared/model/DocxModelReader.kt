@@ -102,13 +102,13 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             ?: return DocumentModel(emptyList(), SectionSetup(), listOf("No se ha podido leer el texto del documento."))
         val blocks = readBlocks(body, TableContext.NONE)
         val finalSection = body.child("sectPr")?.let { section(it) } ?: SectionSetup()
-        val footnotes = readFootnotes()
+        val footnotes = readNotes("footnote", footnotesPartName, footnoteNumbers)
+        val endnotes = readNotes("endnote", endnotesPartName, endnoteNumbers)
         val notices = buildList {
             if (anchoredDrawings > 0) add("Hay $anchoredDrawings imagen(es) o forma(s) flotante(s) que todavía no se dibujan (Fase 4).")
             if (vmlObjects > 0) add("Hay $vmlObjects objeto(s) antiguo(s) (VML) que todavía no se dibujan.")
-            if (endnoteCounter > 0) add("Las notas al final se numeran, pero su texto todavía no se dibuja.")
         }
-        return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode, evenAndOddHeaders, footnotes)
+        return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode, evenAndOddHeaders, footnotes, endnotes)
     }
 
     /** Parte de las notas al pie (footnotes.xml), o null. */
@@ -116,30 +116,44 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         mainRelationships.values.firstOrNull { it.type.endsWith("/footnotes") && !it.isExternal }?.targetPartName
     }
 
-    /** Número de cada nota al pie: el orden de su referencia en el documento (RF-038, como Word). */
-    private val footnoteNumbers: Map<String, Int> by lazy {
+    /** Parte de las notas al final (endnotes.xml), o null. */
+    private val endnotesPartName: String? by lazy {
+        mainRelationships.values.firstOrNull { it.type.endsWith("/endnotes") && !it.isExternal }?.targetPartName
+    }
+
+    /** Número de cada nota (al pie o al final): el orden de su referencia en el documento (RF-038, como Word). */
+    private fun noteNumbers(tag: String): Map<String, Int> {
         val out = LinkedHashMap<String, Int>()
         fun visit(e: XmlElement) {
-            if (e.localName == "footnoteReference" && e.attr("customMarkFollows") == null) e.attr("id")?.let { if (it !in out) out[it] = out.size + 1 }
+            if (e.localName == "${tag}Reference" && e.attr("customMarkFollows") == null) e.attr("id")?.let { if (it !in out) out[it] = out.size + 1 }
             e.childElements.forEach(::visit)
         }
         doc.mainDocument?.root?.let(::visit)
-        out
+        return out
     }
 
-    /** Número de la nota al pie que contiene [node] (para w:footnoteRef), o null. */
-    private fun noteNumberAt(node: XmlElement): Int? {
+    private val footnoteNumbers: Map<String, Int> by lazy { noteNumbers("footnote") }
+    private val endnoteNumbers: Map<String, Int> by lazy { noteNumbers("endnote") }
+
+    /** Formato de número de las notas al final: w:endnotePr/w:numFmt de la sección o settings.xml; Word usa i, ii, iii. */
+    private val endnoteFormat: String by lazy {
+        val fromSection = doc.mainDocument?.root?.child("body")?.child("sectPr")?.child("endnotePr")?.child("numFmt")?.attr("val")
+        fromSection ?: partByRelType("/settings")?.child("endnotePr")?.child("numFmt")?.attr("val") ?: "lowerRoman"
+    }
+
+    /** Número de la nota que contiene [node] (para w:footnoteRef o w:endnoteRef), o null. */
+    private fun noteNumberAt(node: XmlElement, tag: String): Int? {
         var e: XmlElement? = node
-        while (e != null && e.localName != "footnote") e = e.parent
-        return e?.attr("id")?.let { footnoteNumbers[it] }
+        while (e != null && e.localName != tag) e = e.parent
+        return e?.attr("id")?.let { (if (tag == "endnote") endnoteNumbers else footnoteNumbers)[it] }
     }
 
     /**
-     * Notas al pie con referencia en el texto (RF-038, DOCX-011): su contenido, en el orden de
-     * footnotes.xml. Las de separación (w:type) no se leen como texto.
+     * Notas al pie o al final con referencia en el texto (RF-038, DOCX-011): su contenido, en el
+     * orden de su parte. Las de separación (w:type) no se leen como texto.
      */
-    private fun readFootnotes(): NotesStory? {
-        val partName = footnotesPartName ?: return null
+    private fun readNotes(tag: String, partName: String?, numbers: Map<String, Int>): NotesStory? {
+        partName ?: return null
         val root = doc.pkg.part(partName)?.xml?.root ?: return null
         val savedRels = relationships
         relationships = doc.pkg.relationships(partName).associateBy { it.id }
@@ -147,14 +161,16 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         paragraphCounter = 0
         try {
             val notes = LinkedHashMap<String, List<Block>>()
-            for (f in root.children("footnote")) {
+            for (f in root.children(tag)) {
                 val type = f.attr("type")
                 if (type != null && type != "normal") continue
                 val id = f.attr("id") ?: continue
-                if (id !in footnoteNumbers) continue
+                if (id !in numbers) continue
                 notes[id] = readBlocks(f, TableContext.NONE)
             }
-            return NotesStory(partName, notes)
+            // Al final, en el orden de sus llamadas (como Word), no en el de la parte.
+            val ordered = if (tag == "endnote") LinkedHashMap(notes.entries.sortedBy { numbers[it.key] ?: 0 }.associate { it.key to it.value }) else notes
+            return NotesStory(partName, ordered)
         } finally {
             relationships = savedRels
             story = null
@@ -374,8 +390,13 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                     noteMark((c.attr("id")?.let { footnoteNumbers[it] } ?: footnoteCounter).toString(), c, PieceKind.ATOM)
                 }
                 // Número de la nota dentro de su texto (RF-038).
-                "footnoteRef" -> noteNumberAt(c)?.let { noteMark(it.toString(), c, PieceKind.PROTECTED) }
-                "endnoteReference" -> if (c.attr("customMarkFollows") == null) text(Numbering.format(++endnoteCounter, "lowerRoman"), c, PieceKind.PROTECTED)
+                "footnoteRef" -> noteNumberAt(c, "footnote")?.let { noteMark(it.toString(), c, PieceKind.PROTECTED) }
+                // Notas al final (RF-038): igual, con su numeración (i, ii, iii por omisión).
+                "endnoteReference" -> if (c.attr("customMarkFollows") == null) {
+                    endnoteCounter++
+                    noteMark(Numbering.format(c.attr("id")?.let { endnoteNumbers[it] } ?: endnoteCounter, endnoteFormat), c, PieceKind.ATOM)
+                }
+                "endnoteRef" -> noteNumberAt(c, "endnote")?.let { noteMark(Numbering.format(it, endnoteFormat), c, PieceKind.PROTECTED) }
                 "drawing" -> if (drawing(c, props, out)) src.add("\uFFFC", c, PieceKind.ATOM)
                 "pict", "object" -> vmlObjects++
                 "AlternateContent" -> {

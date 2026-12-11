@@ -51,16 +51,32 @@ private fun Pick(label: String, options: List<String>, value: String, onSelect: 
 @Composable
 fun CaptionDialog(state: AppState) {
     val e = state.editor ?: return
-    val labels = remember { e.captionLabels() }
+    @Suppress("UNUSED_VARIABLE") val v = state.version
+    var labelsVersion by remember { mutableStateOf(0) }
+    val labels = remember(labelsVersion, state.version) { state.captionLabels() }
     var label by remember { mutableStateOf(labels.first()) }
     var extra by remember { mutableStateOf("") }
     var above by remember { mutableStateOf(false) }
+    // Nuevo rótulo o cambio de nombre: campo en el propio cuadro (null = cerrado).
+    var labelEdit by remember { mutableStateOf<Boolean?>(null) }
+    var labelName by remember { mutableStateOf("") }
     val number = e.nextCaptionNumber(label, above)
     val accept = { state.insertCaption(label, extra, above) }
+    val renaming = labelEdit == true
+    val problem = state.captionLabelProblem(labelName, except = if (renaming) label else null)
+        ?.takeIf { !(renaming && labelName.trim() == label) }
+    val applyLabel: () -> Unit = {
+        if (problem == null) {
+            val name = labelName.trim()
+            val done = if (renaming) state.renameCaptionLabel(label, name) else state.addCaptionLabel(name)
+            if (done || name == label) { label = name; labelEdit = null; labelsVersion++ }
+        }
+    }
     MovableDialog(
         title = "Título",
         onDismiss = { state.captionDialog = false },
-        onConfirm = accept,
+        // Intro con el campo del rótulo abierto acepta ese campo, no el cuadro.
+        onConfirm = { if (labelEdit != null) applyLabel() else accept() },
         buttons = {
             TextButton(onClick = { state.captionDialog = false }) { Text("Cancelar") }
             TextButton(onClick = accept) { Text("Aceptar") }
@@ -74,7 +90,30 @@ fun CaptionDialog(state: AppState) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Pick("Rótulo", labels, label) { label = it }
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pick("Rótulo", labels, label) { label = it }
+            TextButton(onClick = { labelEdit = false; labelName = "" }) { Text("Nuevo rótulo…") }
+            TextButton(onClick = { labelEdit = true; labelName = label }) { Text("Cambiar nombre…") }
+        }
+        labelEdit?.let { renaming ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = labelName,
+                    onValueChange = { labelName = it },
+                    label = { Text(if (renaming) "Nuevo nombre de \"$label\"" else "Nuevo rótulo") },
+                    isError = problem != null && labelName.isNotEmpty(),
+                    supportingText = problem?.takeIf { labelName.isNotEmpty() }?.let { m -> { Text(m) } },
+                    singleLine = true,
+                    modifier = Modifier.width(260.dp),
+                )
+                TextButton(enabled = problem == null, onClick = applyLabel) { Text("Aceptar") }
+                TextButton(onClick = { labelEdit = null }) { Text("Cancelar") }
+            }
+            if (renaming) Text(
+                "Cambia el rótulo en todos los títulos y referencias del documento.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+            )
+        }
         Text("Posición", style = MaterialTheme.typography.labelMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !above, onClick = { above = false }, label = { Text("Debajo de la selección") })

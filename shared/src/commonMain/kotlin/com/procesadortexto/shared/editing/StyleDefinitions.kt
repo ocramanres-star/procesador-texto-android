@@ -226,11 +226,6 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         return id
     }
 
-    /**
-     * Estilos de las notas al pie como los de Word (RF-038): "footnote text" (Texto nota pie,
-     * 10 pt sin espacio después) y "footnote reference" (Ref. de nota al pie, superíndice).
-     * Devuelve sus styleId (párrafo, carácter).
-     */
     /** Estilo "Descripción" (caption) de los pies de figura y tabla, como el de Word (RF-043). */
     fun ensureCaptionStyle(): String? {
         find(stylesRoot(create = false), "paragraph", "caption")?.let { return it }
@@ -259,15 +254,26 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
         return id
     }
 
-    fun ensureFootnoteStyles(): Pair<String?, String?> {
-        val text = find(stylesRoot(create = false), "paragraph", "footnote text") ?: run {
+    /**
+     * Estilos de las notas al pie como los de Word (RF-038): "footnote text" (Texto nota pie,
+     * 10 pt sin espacio después) y "footnote reference" (Ref. de nota al pie, superíndice).
+     * Devuelve sus styleId (párrafo, carácter).
+     */
+    fun ensureFootnoteStyles(): Pair<String?, String?> = ensureNoteStyles("footnote")
+
+    /** Lo mismo para las notas al final: "endnote text" (Texto nota final) y "endnote reference". */
+    fun ensureEndnoteStyles(): Pair<String?, String?> = ensureNoteStyles("endnote")
+
+    private fun ensureNoteStyles(tag: String): Pair<String?, String?> {
+        val end = tag == "endnote"
+        val text = find(stylesRoot(create = false), "paragraph", "$tag text") ?: run {
             val r = stylesRoot(create = true) ?: return null to null
             val w = prefix(r)
-            val id = newStyleId(r, "Textonotapie")
+            val id = newStyleId(r, if (end) "Textonotafinal" else "Textonotapie")
             val st = XmlElement("${w}style")
             st.setAttribute("${w}type", "paragraph")
             st.setAttribute("${w}styleId", id)
-            st.addChild(el("${w}name", "${w}val" to "footnote text"))
+            st.addChild(el("${w}name", "${w}val" to "$tag text"))
             findStyleId("Normal")?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) }
             st.addChild(el("${w}uiPriority", "${w}val" to "99"))
             st.addChild(XmlElement("${w}semiHidden"))
@@ -280,14 +286,14 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
             r.addChild(st)
             id
         }
-        val ref = find(stylesRoot(create = false), "character", "footnote reference") ?: run {
+        val ref = find(stylesRoot(create = false), "character", "$tag reference") ?: run {
             val r = stylesRoot(create = true) ?: return text to null
             val w = prefix(r)
-            val id = newStyleId(r, "Refdenotaalpie")
+            val id = newStyleId(r, if (end) "Refdenotaalfinal" else "Refdenotaalpie")
             val st = XmlElement("${w}style")
             st.setAttribute("${w}type", "character")
             st.setAttribute("${w}styleId", id)
-            st.addChild(el("${w}name", "${w}val" to "footnote reference"))
+            st.addChild(el("${w}name", "${w}val" to "$tag reference"))
             r.childElements.firstOrNull { it.localName == "style" && attr(it, "type") == "character" && attr(it, "default") == "1" }
                 ?.let { d -> attr(d, "styleId")?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) } }
             st.addChild(el("${w}uiPriority", "${w}val" to "99"))

@@ -135,7 +135,8 @@ class MainActivity : ComponentActivity(), FileAccess {
 
     /** "Abrir con" desde un gestor de archivos, Drive u OneDrive (RF-002). */
     private fun handleViewIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) intent.data?.let { incomingFile = pickedFile(it) }
+        // EDIT: la app que tiene el archivo (p. ej. OneDrive con "Abrir con") da permiso para guardar encima.
+        if (intent?.action == Intent.ACTION_VIEW || intent?.action == Intent.ACTION_EDIT) intent.data?.let { incomingFile = pickedFile(it) }
     }
 
     override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) {
@@ -193,9 +194,7 @@ class MainActivity : ComponentActivity(), FileAccess {
         keepPermission(uri)
         return PickedFile(
             displayName(uri),
-            write = { bytes ->
-                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el archivo")
-            },
+            write = { bytes -> writeUri(uri, bytes) },
             location = uri.toString(),
             place = placeOf(uri),
         ) {
@@ -285,6 +284,21 @@ class MainActivity : ComponentActivity(), FileAccess {
         return true
     }
 
+    /**
+     * Gestor de archivos en la carpeta de configuración (RF-025). Solo para una carpeta elegida
+     * por el usuario: la carpeta privada de la app no se puede abrir desde otras apps.
+     */
+    override fun openConfigFolder(storage: ConfigStorage): Boolean {
+        val tree = storage as? TreeConfigStorage ?: return false
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(tree.folderUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        return runCatching { startActivity(intent) }.isSuccess ||
+            // Algunos gestores solo abren la carpeta raíz: al menos se abre el gestor de archivos.
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(tree.folderUri, "resource/folder") }) }.isSuccess
+    }
+
     private fun keepPermission(uri: Uri) {
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
             .recoverCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -309,9 +323,36 @@ class MainActivity : ComponentActivity(), FileAccess {
     }
 
     private fun saveTarget(uri: Uri) = SaveTarget(displayName(uri), uri.toString().also { keepPermission(uri) }, placeOf(uri)) { bytes ->
-        // "wt": sustituye el contenido completo si el archivo ya existía.
-        contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el archivo")
+        writeUri(uri, bytes)
     }
+
+    /**
+     * Escribe el archivo entero (RF-003). "wt" sustituye el contenido; algunos proveedores solo
+     * aceptan "w" o "rwt". Si el proveedor dice que el archivo no se puede escribir (OneDrive da
+     * a las demás apps solo lectura y el fallo llega como "EBADF"), se explica en lugar del error crudo.
+     */
+    private fun writeUri(uri: Uri, bytes: ByteArray) {
+        var first: Throwable? = null
+        for (mode in listOf("wt", "w", "rwt")) {
+            val r = runCatching {
+                contentResolver.openOutputStream(uri, mode)?.use { it.write(bytes); it.flush() } ?: error("No se puede escribir el archivo")
+            }
+            if (r.isSuccess) return
+            if (first == null) first = r.exceptionOrNull()
+        }
+        if (!supportsWrite(uri)) {
+            val where = placeOf(uri).takeIf { it.isNotEmpty() && '.' !in it } ?: "Este proveedor"
+            error("$where no deja que otras apps modifiquen sus archivos (solo lectura)")
+        }
+        throw first ?: IllegalStateException("No se puede escribir el archivo")
+    }
+
+    /** El proveedor anuncia que el documento se puede escribir (FLAG_SUPPORTS_WRITE). */
+    private fun supportsWrite(uri: Uri): Boolean = runCatching {
+        contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use { c ->
+            c.moveToFirst() && (c.getInt(0) and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+        } ?: true
+    }.getOrDefault(true)
 
     private fun displayName(uri: Uri): String =
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

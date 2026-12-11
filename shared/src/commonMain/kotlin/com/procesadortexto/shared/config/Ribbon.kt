@@ -79,7 +79,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 9
+        const val CURRENT_VERSION = 10
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
@@ -98,6 +98,9 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(7, "Archivo", "Documento", "recientes", "guardar"),
             NewButton(8, "Insertar", "Símbolos", "panelSimbolos", null),
             NewButton(9, "Inicio", "Estilos", "cuadroEstilos", null),
+            NewButton(10, "Referencias", "Notas al pie", "notaFinal", null),
+            NewButton(10, "Referencias", "Títulos", "actualizarCampos", null),
+            NewButton(10, "Archivo", "Configuración", "archivosConfiguracion", "recargarConfiguracion"),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
@@ -107,6 +110,8 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         private val REMOVED_BUTTONS = listOf(
             RemovedButton(8, "Insertar", "Símbolos", "referenciaEcuaciones"),
             RemovedButton(8, "Vista", "Mostrar", "panelSimbolos"),
+            // Ocram (2026-12-11): Recargar configuración pasa al panel Archivos de configuración (RF-025).
+            RemovedButton(10, "Archivo", "Configuración", "recargarConfiguracion"),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */

@@ -127,6 +127,9 @@ object CommandCatalog {
         // Referencias
         CommandInfo("notaPie", "Insertar nota al pie", null, "RF-038"),
         CommandInfo("insertarTitulo", "Insertar título", null, "RF-043"),
+        CommandInfo("actualizarCampos", "Actualizar campos", null, "RF-043"),
+        CommandInfo("notaFinal", "Insertar nota al final", null, "RF-038"),
+        CommandInfo("archivosConfiguracion", "Archivos de configuración…", null, "RF-025"),
         CommandInfo("referenciaCruzada", "Referencia cruzada", null, "RF-043"),
         // Vista
         CommandInfo("panelNavegacion", "Panel de navegación", null, "RF-017"),

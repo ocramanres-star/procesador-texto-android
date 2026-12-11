@@ -32,6 +32,9 @@ class TreeConfigStorage(private val context: Context, private val tree: Uri) : C
     private val resolver get() = context.contentResolver
     private val treeDoc = DocumentsContract.getTreeDocumentId(tree)
 
+    /** La carpeta como documento, para abrirla en el gestor de archivos (RF-025). */
+    val folderUri: Uri get() = DocumentsContract.buildDocumentUriUsingTree(tree, treeDoc)
+
     override val location: String get() = Uri.decode(tree.lastPathSegment ?: tree.toString())
 
     private fun find(name: String): Uri? {
