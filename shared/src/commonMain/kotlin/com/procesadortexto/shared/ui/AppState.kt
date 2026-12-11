@@ -1327,6 +1327,19 @@ class AppState(
     /** Cuadro Estilos abierto. */
     var stylesDialog by mutableStateOf(false)
 
+    /** Cuadros Título y Referencia cruzada (RF-043). */
+    var captionDialog by mutableStateOf(false)
+    var crossRefDialog by mutableStateOf(false)
+
+    fun insertCaption(label: String, extra: String, above: Boolean) {
+        captionDialog = false
+        editing { insertCaption(label, extra, above) }
+    }
+
+    fun insertCrossReference(kind: String, target: DocxEditor.RefTarget, content: DocxEditor.RefContent) {
+        editing { insertCrossReference(kind, target, content) }
+    }
+
     /** Modificar estilo (o Nuevo estilo si [id] es null) abierto con [form]. */
     data class StyleEdit(val id: String?, val form: com.procesadortexto.shared.editing.StyleForm)
 
@@ -1989,6 +2002,9 @@ class AppState(
         )
         // Notas al pie (RF-038).
         m["notaPie"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { editing { insertFootnote() } }
+        // Títulos (pies de figura y tabla) y referencias cruzadas (RF-043).
+        m["insertarTitulo"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { captionDialog = true }
+        m["referenciaCruzada"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { crossRefDialog = true }
         // Cuadro Estilos (RF-062): crear, modificar y eliminar estilos.
         m["cuadroEstilos"] = CommandHandler(enabled = ::canEdit) { stylesDialog = true }
         m["vinetas"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = true) } }) { editing { toggleList(bullet = true) } }

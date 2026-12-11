@@ -231,6 +231,34 @@ internal class StyleDefinitions(private val doc: DocxDocument, private val confi
      * 10 pt sin espacio después) y "footnote reference" (Ref. de nota al pie, superíndice).
      * Devuelve sus styleId (párrafo, carácter).
      */
+    /** Estilo "Descripción" (caption) de los pies de figura y tabla, como el de Word (RF-043). */
+    fun ensureCaptionStyle(): String? {
+        find(stylesRoot(create = false), "paragraph", "caption")?.let { return it }
+        val r = stylesRoot(create = true) ?: return null
+        val w = prefix(r)
+        val id = newStyleId(r, "Descripcin")
+        val st = XmlElement("${w}style")
+        st.setAttribute("${w}type", "paragraph")
+        st.setAttribute("${w}styleId", id)
+        st.addChild(el("${w}name", "${w}val" to "caption"))
+        val normal = findStyleId("Normal")
+        normal?.let { st.addChild(el("${w}basedOn", "${w}val" to it)) }
+        normal?.let { st.addChild(el("${w}next", "${w}val" to it)) }
+        st.addChild(el("${w}uiPriority", "${w}val" to "35"))
+        st.addChild(XmlElement("${w}unhideWhenUsed"))
+        st.addChild(XmlElement("${w}qFormat"))
+        st.addChild(XmlElement("${w}pPr").apply { addChild(el("${w}spacing", "${w}after" to "200", "${w}line" to "240", "${w}lineRule" to "auto")) })
+        st.addChild(XmlElement("${w}rPr").apply {
+            addChild(XmlElement("${w}i"))
+            addChild(XmlElement("${w}iCs"))
+            addChild(el("${w}color", "${w}val" to "44546A", "${w}themeColor" to "text2"))
+            addChild(el("${w}sz", "${w}val" to "18"))
+            addChild(el("${w}szCs", "${w}val" to "18"))
+        })
+        r.addChild(st)
+        return id
+    }
+
     fun ensureFootnoteStyles(): Pair<String?, String?> {
         val text = find(stylesRoot(create = false), "paragraph", "footnote text") ?: run {
             val r = stylesRoot(create = true) ?: return null to null

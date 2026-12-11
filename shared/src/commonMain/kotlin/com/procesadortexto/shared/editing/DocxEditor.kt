@@ -3609,6 +3609,194 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return null
     }
 
+    // ------------------------------------------------------------ Títulos y referencias cruzadas (RF-043)
+
+    /** Qué muestra una referencia cruzada, como en el cuadro de Word. */
+    enum class RefContent { TEXT, LABEL_NUMBER, PAGE }
+
+    /** Elemento al que se puede hacer referencia: párrafo y texto que se ve en la lista. */
+    data class RefTarget(val paragraph: Int, val text: String)
+
+    /** Campo SEQ de un título: rótulo, párrafo, w:t de su resultado y run de su w:fldChar end. */
+    private class SeqField(val label: String, val p: XmlElement, val results: List<XmlElement>, val endRun: XmlElement?)
+
+    private class OpenField(val instr: StringBuilder = StringBuilder(), var separated: Boolean = false, val results: ArrayList<XmlElement> = ArrayList())
+
+    /** Campos SEQ de [container], en el orden del documento. */
+    private fun seqFields(container: XmlElement): List<SeqField> {
+        val out = ArrayList<SeqField>()
+        for (p in container.descendantsAndSelf().filter { it.localName == "p" }.toList()) {
+            val stack = ArrayList<OpenField>()
+            for (e in p.descendantsAndSelf()) {
+                when (e.localName) {
+                    "fldChar" -> when (attr(e, "fldCharType")) {
+                        "begin" -> stack += OpenField()
+                        "separate" -> stack.lastOrNull()?.separated = true
+                        "end" -> stack.removeLastOrNull()?.let { f ->
+                            val parts = f.instr.toString().trim().split(Regex("\\s+"))
+                            if (parts.size >= 2 && parts[0].equals("SEQ", ignoreCase = true)) out += SeqField(parts[1].trim('"'), p, f.results, OoxmlEdit.runOf(e))
+                        }
+                    }
+                    "instrText" -> stack.lastOrNull()?.takeIf { !it.separated }?.instr?.append(OoxmlEdit.textOf(e))
+                    "t" -> if (stack.size == 1 && stack[0].separated) stack[0].results += e
+                }
+            }
+        }
+        return out
+    }
+
+    /** Vuelve a numerar los títulos (campos SEQ) de cada rótulo en el orden del documento. */
+    private fun renumberCaptions(): Boolean {
+        val b = body ?: return false
+        val counters = HashMap<String, Int>()
+        var changed = false
+        for (f in seqFields(b)) {
+            val n = (counters[f.label.lowercase()] ?: 0) + 1
+            counters[f.label.lowercase()] = n
+            val first = f.results.firstOrNull() ?: continue
+            if (OoxmlEdit.textOf(first) != n.toString()) { OoxmlEdit.setText(first, n.toString()); changed = true }
+            for (t in f.results.drop(1)) if (OoxmlEdit.textOf(t).isNotEmpty()) { OoxmlEdit.setText(t, ""); changed = true }
+        }
+        return changed
+    }
+
+    /** Número que llevaría un título nuevo de [label] detrás del cursor (para la vista previa del cuadro). */
+    fun nextCaptionNumber(label: String, above: Boolean = false): Int {
+        val b = body ?: return 1
+        val top = paragraphs.getOrNull(selection.focus.paragraph)?.let { topLevel(element(selection.focus.paragraph)) } ?: return 1
+        val limit = b.indexOf(top) + if (above) 0 else 1
+        return 1 + seqFields(b).count { f -> f.label.equals(label, ignoreCase = true) && topLevel(f.p)?.let { b.indexOf(it) < limit } == true }
+    }
+
+    /**
+     * Insertar título (RF-043): párrafo con estilo Descripción debajo (o encima) del párrafo, la
+     * tabla o la imagen del cursor, con "Rótulo " + campo { SEQ Rótulo \* ARABIC } + [extra], como
+     * Word. Los títulos siguientes del mismo rótulo se renumeran.
+     */
+    fun insertCaption(label: String, extra: String, above: Boolean): Boolean {
+        if (readOnly || story != null || paragraphs.isEmpty()) return false
+        val b = body ?: return false
+        val top = topLevel(element(selection.focus.paragraph)) ?: return false
+        val idx = b.indexOf(top)
+        val styleId = withDefinitions { it.ensureCaptionStyle() }
+        val w = ns(b)
+        var created: XmlElement? = null
+        val s = selection
+        val ok = editIn(b, idx, b.children.size - 1) {
+            fun run(vararg c: XmlElement) = XmlElement("${w}r").apply { c.forEach { addChild(it) } }
+            fun fld(type: String) = OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to type)
+            val p = XmlElement("${w}p").apply {
+                if (styleId != null) addChild(XmlElement("${w}pPr").apply { addChild(OoxmlEdit.element("${w}pStyle", "${w}val" to styleId)) })
+                addChild(run(OoxmlEdit.newText(w, "$label ")))
+                addChild(run(fld("begin")))
+                addChild(run(XmlElement("${w}instrText").also { OoxmlEdit.setText(it, " SEQ $label \\* ARABIC ") }))
+                addChild(run(fld("separate")))
+                addChild(XmlElement("${w}r").apply {
+                    addChild(XmlElement("${w}rPr").apply { addChild(XmlElement("${w}noProof")) })
+                    addChild(OoxmlEdit.newText(w, "1"))
+                })
+                addChild(run(fld("end")))
+                if (extra.isNotEmpty()) addChild(run(OoxmlEdit.newText(w, extra)))
+            }
+            b.addChild(p, idx + if (above) 0 else 1)
+            created = p
+            renumberCaptions()
+            s
+        }
+        if (!ok) return false
+        val i = paragraphs.indexOfFirst { it.source?.element === created }
+        if (i >= 0) select(Selection(DocPos(i, paragraphLength(i))))
+        return true
+    }
+
+    /** Elementos a los que se puede hacer referencia: títulos del documento ("Título") o títulos de un rótulo. */
+    fun crossRefTargets(kind: String): List<RefTarget> {
+        if (kind == HEADING_KIND) return headings().map { RefTarget(it.paragraph, it.text) }
+        val b = body ?: return emptyList()
+        return seqFields(b).filter { it.label.equals(kind, ignoreCase = true) }.mapNotNull { f ->
+            val i = paragraphs.indexOfFirst { it.source?.element === f.p }
+            if (i < 0) null else RefTarget(i, source(i).text.replace('\t', ' ').replace('\n', ' ').replace("\uFFFC", "").trim())
+        }
+    }
+
+    /** Rótulos de título que hay en el documento, además de los de Word. */
+    fun captionLabels(): List<String> {
+        val used = body?.let { b -> seqFields(b).map { it.label } }.orEmpty()
+        return (CAPTION_LABELS + used).distinctBy { it.lowercase() }
+    }
+
+    /**
+     * Referencia cruzada (RF-043): campo REF (o PAGEREF) en el cursor hacia un marcador _Ref
+     * oculto alrededor del título o del rótulo y número, con el resultado ya puesto, como Word.
+     */
+    fun insertCrossReference(kind: String, target: RefTarget, content: RefContent): Boolean {
+        if (readOnly || story != null || paragraphs.isEmpty()) return false
+        val b = body ?: return false
+        val tp = element(target.paragraph)
+        val s = selection
+        val at = s.start
+        val cur = element(at.paragraph)
+        val tops = listOfNotNull(topLevel(tp), topLevel(cur)).map { b.indexOf(it) }
+        if (tops.size < 2) return false
+        val labelOnly = kind != HEADING_KIND && content == RefContent.LABEL_NUMBER
+        val seq = if (kind != HEADING_KIND) seqFields(tp).firstOrNull() else null
+        val result = when (content) {
+            RefContent.TEXT -> target.text
+            RefContent.LABEL_NUMBER -> if (seq != null) "${seq.label} ${seq.results.joinToString("") { OoxmlEdit.textOf(it) }}" else target.text
+            RefContent.PAGE -> {
+                var page = 1
+                for ((k, pg) in pages.withIndex()) if (pg.items.any { it is CaretLine && it.paragraph == target.paragraph }) { page = k + 1; break }
+                page.toString()
+            }
+        }
+        val ok = editIn(b, tops.min(), tops.max()) {
+            val name = refBookmark(tp, if (labelOnly) seq?.endRun else null)
+            val instr = if (content == RefContent.PAGE) " PAGEREF $name \\h " else " REF $name \\h "
+            val pos = insertNodesRaw(raw(at), emptyList(), 0, emptyList())
+            val holder = lastInsertedRun ?: return@editIn null
+            val w = ns(cur)
+            val rPr = child(holder, "rPr")
+            fun run(vararg c: XmlElement) = OoxmlEdit.newRun(w, rPr).apply { c.forEach { addChild(it) } }
+            fun fld(type: String) = OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to type)
+            for (r in listOf(
+                run(fld("begin")),
+                run(XmlElement("${w}instrText").also { OoxmlEdit.setText(it, instr) }),
+                run(fld("separate")),
+                run(OoxmlEdit.newText(w, result)),
+                run(fld("end")),
+            )) OoxmlEdit.insertBefore(holder, r)
+            holder.parent?.removeChild(holder)
+            Selection(DocPos(pos.index, at.offset + result.length))
+        }
+        return ok
+    }
+
+    /**
+     * Marcador _Ref oculto en [p]: desde el principio del párrafo hasta el final, o hasta [endRun]
+     * (rótulo y número solamente). Si ya hay uno igual, se reutiliza.
+     */
+    private fun refBookmark(p: XmlElement, endRun: XmlElement?): String {
+        val w = ns(p)
+        val starts = p.childElements.filter { it.localName == "bookmarkStart" && attr(it, "name")?.startsWith("_Ref") == true }
+        for (st in starts) {
+            val end = p.childElements.firstOrNull { it.localName == "bookmarkEnd" && attr(it, "id") == attr(st, "id") } ?: continue
+            val prev = p.children.getOrNull(p.indexOf(end) - 1)
+            val matches = if (endRun != null) prev === endRun else p.childElements.lastOrNull { it.localName != "bookmarkEnd" } === prev
+            if (matches) return attr(st, "name")!!
+        }
+        val all = root!!.descendantsAndSelf().filter { it.localName == "bookmarkStart" }.toList()
+        val id = (all.mapNotNull { attr(it, "id")?.toIntOrNull() }.maxOrNull() ?: -1) + 1
+        val names = all.mapNotNull { attr(it, "name") }.toSet()
+        var name: String
+        do {
+            name = "_Ref" + (100000000 + (revision * 7919 + ++bookmarkCounter * 104729) % 900000000)
+        } while (name in names)
+        p.addChild(OoxmlEdit.element("${w}bookmarkStart", "${w}id" to id.toString(), "${w}name" to name), child(p, "pPr")?.let { p.indexOf(it) + 1 } ?: 0)
+        val end = OoxmlEdit.element("${w}bookmarkEnd", "${w}id" to id.toString())
+        if (endRun != null && endRun.parent === p) OoxmlEdit.insertAfter(endRun, end) else p.addChild(end)
+        return name
+    }
+
     // ------------------------------------------------------------ Índice (RF-018, DOCX-012)
 
     private val body: XmlElement? get() = root?.childElements?.firstOrNull { it.localName == "body" }
@@ -5157,6 +5345,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     class ClipParagraph(val pPr: XmlElement?, val runs: List<XmlElement>, val lengths: List<Int>)
 
     companion object {
+        /** Rótulos de título de Word en español (RF-043). */
+        val CAPTION_LABELS = listOf("Ilustración", "Tabla", "Ecuación")
+
+        /** Tipo de referencia cruzada a los títulos del documento (Título 1, 2…). */
+        const val HEADING_KIND = "Título"
+
         /** Elementos sueltos de un run que se copian con formato (no las llamadas de nota ni las ecuaciones). */
         private val COPYABLE_ATOMS = setOf("tab", "br", "cr", "sym", "noBreakHyphen", "softHyphen", "drawing")
 

@@ -261,6 +261,8 @@ fun App(
                 ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
             }
             if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
+            if (state.captionDialog) com.procesadortexto.shared.ui.CaptionDialog(state)
+            if (state.crossRefDialog) com.procesadortexto.shared.ui.CrossReferenceDialog(state)
             state.styleEdit?.let { com.procesadortexto.shared.ui.StyleFormDialog(state, it) }
             state.styleOverwrite?.let { com.procesadortexto.shared.ui.StyleOverwriteDialog(state, it) }
             state.paragraphDialog?.let {
