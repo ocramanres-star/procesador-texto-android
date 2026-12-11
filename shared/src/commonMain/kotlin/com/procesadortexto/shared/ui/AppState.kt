@@ -246,9 +246,14 @@ class AppState(
         if (doc?.editor?.modified == true) confirmDiscard = then else then()
     }
 
-    fun open(picked: PickedFile, ask: Boolean = true) {
+    /**
+     * Abre un documento. Una plantilla (.dotx), o cualquier archivo con [asTemplate] (Nuevo desde
+     * plantilla), se abre como documento nuevo sin título con su contenido y sus estilos, como en
+     * Word (RF-041): Guardar pide dónde y no toca la plantilla.
+     */
+    fun open(picked: PickedFile, ask: Boolean = true, asTemplate: Boolean = false) {
         if (ask) {
-            guardUnsaved { open(picked, ask = false) }
+            guardUnsaved { open(picked, ask = false, asTemplate = asTemplate) }
             return
         }
         busy = true
@@ -260,12 +265,17 @@ class AppState(
                     val bytes = picked.read()
                     val document = DocxDocument.open(bytes)
                     val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
-                    OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices, picked.location, picked.place)
+                    if (asTemplate || document.isTemplate) {
+                        editor.setTemplate(false)
+                        OpenDocument(UNTITLED, null, editor, null, document.inventory.warnings + editor.model.notices)
+                    } else {
+                        OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices, picked.location, picked.place)
+                    }
                 }
                 setDocument(result)
                 // Lo que quedara del autoguardado era del documento anterior, que ya se ha cerrado.
                 documents.clearAutosave()
-                picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
+                if (result.writer != null) picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
                 recentsVersion++
                 show(if (result.editor.readOnly) "Este documento no se puede editar todavía: solo se muestra." else null, result.editor.readOnly)
             } catch (e: DocxException) {
@@ -298,7 +308,7 @@ class AppState(
         scope.launch {
             val fonts = DocumentFonts.catalog()
             val editor = DocxEditor(DocxDocument.open(BlankDocument.create(config.styles)), fonts).also { it.stylesConfig = config.styles }
-            setDocument(OpenDocument("Documento1.docx", null, editor, null, emptyList()))
+            setDocument(OpenDocument(UNTITLED, null, editor, null, emptyList()))
             documents.clearAutosave()
             show(null)
         }
@@ -318,7 +328,25 @@ class AppState(
     fun saveAs(then: (() -> Unit)? = null) {
         val d = doc ?: return
         files.pickSaveTarget(d.name) { target: SaveTarget? ->
-            if (target != null) write(d, target.name, target.write, then, newWriter = target.write, newLocation = target.location, newPlace = target.place)
+            if (target != null) {
+                // Guardar como .docx una plantilla abierta la vuelve documento (y .dotx al revés), RF-041.
+                val ext = target.name.substringAfterLast('.', "").lowercase()
+                if (ext == "dotx" || ext == "dotm") d.editor.setTemplate(true)
+                if (ext == "docx" || ext == "docm") d.editor.setTemplate(false)
+                write(d, target.name, target.write, then, newWriter = target.write, newLocation = target.location, newPlace = target.place)
+            }
+        }
+    }
+
+    /** Guardar como plantilla (RF-041): el mismo contenido como .dotx, que luego sirve para Nuevo desde plantilla. */
+    fun saveAsTemplate() {
+        val d = doc ?: return
+        val base = d.name.substringBeforeLast('.')
+        files.pickTemplateTarget("$base.dotx") { target: SaveTarget? ->
+            if (target != null) {
+                d.editor.setTemplate(true)
+                write(d, target.name, target.write, null, newWriter = target.write, newLocation = target.location, newPlace = target.place)
+            }
         }
     }
 
@@ -1699,6 +1727,9 @@ class AppState(
         m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let(::open) } }
         m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
         m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
+        // Plantillas (RF-041).
+        m["nuevoDesdePlantilla"] = CommandHandler { files.pickFileToOpen { it?.let { f -> open(f, asTemplate = true) } } }
+        m["guardarComoPlantilla"] = CommandHandler(enabled = hasDoc) { saveAsTemplate() }
         // PDF (RF-026, RF-049): las mismas páginas que se ven, sin marcas ni cursor.
         m["imprimirPdf"] = CommandHandler(enabled = hasDoc) { printToPdf() }
         m["exportarPdf"] = CommandHandler(enabled = hasDoc) { exportPdf() }
@@ -3081,6 +3112,8 @@ class AppState(
     private companion object {
         /** Texto que se deja en el portapapeles al copiar solo una imagen (para reconocerla al pegar). */
         const val IMAGE_MARK = "\uFFFC"
+        /** Nombre de un documento nuevo, sin guardar todavía (RF-001). */
+        const val UNTITLED = "Documento1.docx"
 
         /** Opciones de "Ajustar texto", en el orden de Word. */
         val WRAP_OPTIONS = listOf(

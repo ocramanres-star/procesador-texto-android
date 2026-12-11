@@ -31,6 +31,9 @@ interface FileAccess {
     fun pickFileToOpen(onPicked: (PickedFile?) -> Unit)
     fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit)
 
+    /** Dónde guardar una plantilla (.dotx, RF-041); por omisión, como Guardar como. */
+    fun pickTemplateTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = pickSaveTarget(suggestedName, onPicked)
+
     /** La plataforma deja elegir la carpeta de configuración (Android: cualquier carpeta visible en el gestor de archivos). */
     val canPickConfigFolder: Boolean get() = false
 

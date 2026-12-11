@@ -20,7 +20,7 @@ import java.io.File
 private object DesktopFileAccess : FileAccess {
     override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) {
         val dialog = FileDialog(null as Frame?, "Abrir documento", FileDialog.LOAD)
-        dialog.setFilenameFilter { _, name -> name.lowercase().let { it.endsWith(".docx") || it.endsWith(".docm") } }
+        dialog.setFilenameFilter { _, name -> name.lowercase().let { it.endsWith(".docx") || it.endsWith(".docm") || it.endsWith(".dotx") || it.endsWith(".dotm") } }
         dialog.isVisible = true
         val file = dialog.file?.let { File(dialog.directory, it) }
         onPicked(file?.let(::documentFile))

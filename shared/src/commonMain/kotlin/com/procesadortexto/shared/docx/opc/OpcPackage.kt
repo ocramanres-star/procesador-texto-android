@@ -56,6 +56,21 @@ class OpcPackage private constructor(private val archive: ZipArchive) {
             }
         }
 
+    /** Cambia el tipo declarado de una parte en [Content_Types].xml (p. ej. documento ↔ plantilla, RF-041). */
+    fun setContentType(name: String, contentType: String) {
+        val types = part(CONTENT_TYPES_PART)?.xml?.root ?: error("Falta [Content_Types].xml")
+        val existing = types.childElements.firstOrNull { it.localName == "Override" && it.attribute("PartName").equals(name, ignoreCase = true) }
+        if (existing != null) {
+            existing.setAttribute("ContentType", contentType)
+        } else {
+            val override = com.procesadortexto.shared.docx.xml.XmlElement(if (types.prefix.isEmpty()) "Override" else "${types.prefix}:Override")
+            override.setAttribute("PartName", name)
+            override.setAttribute("ContentType", contentType)
+            types.addChild(override)
+        }
+        contentTypesCache = null
+    }
+
     /**
      * Añade una parte nueva (p. ej. /word/numbering.xml, la primera vez que se crea una lista):
      * la entrada del ZIP va al final, se declara su tipo en [Content_Types].xml y se relaciona

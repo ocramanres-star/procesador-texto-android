@@ -48,6 +48,12 @@ class MainActivity : ComponentActivity(), FileAccess {
         onSavePicked = null
     }
 
+    // Guardar como plantilla (.dotx, RF-041).
+    private val templateSaveLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument(DOTX_MIME)) { uri ->
+        onSavePicked?.invoke(uri?.let(::saveTarget))
+        onSavePicked = null
+    }
+
     // Carpeta de configuración elegida por el usuario (Archivo > Opciones), visible en el gestor de archivos.
     private val folderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val storage = uri?.let {
@@ -134,7 +140,7 @@ class MainActivity : ComponentActivity(), FileAccess {
 
     override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) {
         onOpenPicked = onPicked
-        openLauncher.launch(arrayOf(DOCX_MIME, DOCM_MIME, "application/octet-stream"))
+        openLauncher.launch(arrayOf(DOCX_MIME, DOCM_MIME, DOTX_MIME, DOTM_MIME, "application/octet-stream"))
     }
 
     override fun pickImage(onPicked: (PickedFile?) -> Unit) {
@@ -174,6 +180,11 @@ class MainActivity : ComponentActivity(), FileAccess {
     override fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
         onSavePicked = onPicked
         saveLauncher.launch(suggestedName)
+    }
+
+    override fun pickTemplateTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
+        onSavePicked = onPicked
+        templateSaveLauncher.launch(suggestedName)
     }
 
     // Guardar (Ctrl+S) escribe encima del mismo archivo si el proveedor lo permite (RF-003).
@@ -310,6 +321,8 @@ class MainActivity : ComponentActivity(), FileAccess {
     private companion object {
         const val DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         const val DOCM_MIME = "application/vnd.ms-word.document.macroEnabled.12"
+        const val DOTX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+        const val DOTM_MIME = "application/vnd.ms-word.template.macroEnabled.12"
         const val PDF_MIME = "application/pdf"
         const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
         const val PREFS = "procesador"

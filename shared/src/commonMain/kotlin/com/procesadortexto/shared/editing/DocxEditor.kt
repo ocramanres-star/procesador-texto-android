@@ -102,6 +102,14 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         get() = (if (everEdited) setOf(document.mainPart.name.removePrefix("/")) else emptySet()) + extraParts +
             editedStories.map { it.removePrefix("/") }
 
+    /** Convierte el documento en plantilla o al revés (solo cambia el tipo en [Content_Types].xml, RF-041). */
+    fun setTemplate(template: Boolean): Boolean {
+        if (document.isTemplate == template) return false
+        val changed = document.setTemplate(template)
+        if (changed) extraParts += "[Content_Types].xml"
+        return changed
+    }
+
     private fun definitions(): StyleDefinitions = StyleDefinitions(document, stylesConfig)
 
     private fun <T> withDefinitions(block: (StyleDefinitions) -> T): T {
