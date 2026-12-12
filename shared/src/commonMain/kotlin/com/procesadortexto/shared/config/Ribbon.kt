@@ -7,7 +7,17 @@ class RibbonGroup(val name: String, val commands: List<String>)
 class RibbonTab(val name: String, val groups: List<RibbonGroup>, val context: String? = null)
 
 /** cinta.json: pestañas, grupos y botones; los botones solo nombran comandos (RF-015, RNF-012). */
-class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val version: Int = CURRENT_VERSION) {
+class RibbonConfig(
+    val quickAccess: List<String>,
+    val tabs: List<RibbonTab>,
+    val version: Int = CURRENT_VERSION,
+    /**
+     * Sección "iconos" (RF-061): comando → icono elegido. "#comando" = el icono de serie de otro
+     * comando; un nombre acabado en .svg, .png o .jpg = archivo de la carpeta iconos/; otro texto
+     * = un símbolo o emoji.
+     */
+    val icons: Map<String, String> = emptyMap(),
+) {
     /**
      * Añade a un cinta.json de una versión anterior los botones que han aparecido después, en su
      * grupo (si el archivo lo tiene y no los usa ya en otro sitio). Para no recibirlos, basta con
@@ -43,13 +53,13 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             }
             used += command
         }
-        return RibbonConfig(quickAccess, newTabs, CURRENT_VERSION)
+        return RibbonConfig(quickAccess, newTabs, CURRENT_VERSION, icons)
     }
 
     /** Añade las pestañas de contexto de [defaults] que este archivo no define (un cinta.json antiguo). */
     fun withMissingContextTabs(defaults: RibbonConfig): RibbonConfig {
         val missing = defaults.tabs.filter { d -> d.context != null && tabs.none { it.context == d.context } }
-        return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing, version)
+        return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing, version, icons)
     }
 
     fun allCommands(): Set<String> = (quickAccess + tabs.flatMap { t -> t.groups.flatMap { it.commands } }).toSet()
@@ -75,7 +85,9 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             }
             if (tabs.none { it.context == null }) throw ConfigException("debe haber al menos una pestaña")
             val version = root["version"]?.let { (it as? Double)?.toInt() ?: throw ConfigException("\"version\" debe ser un número") } ?: 1
-            return RibbonConfig(quick, tabs, version)
+            val icons = (root["iconos"] ?: emptyMap<String, Any?>()).asObject("\"iconos\"")
+                .mapValues { (k, v) -> v.asText("El icono de \"$k\"") }.filterValues { it.isNotBlank() }
+            return RibbonConfig(quick, tabs, version, icons)
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
@@ -165,6 +177,8 @@ data class UiConfig(
     val horizontalScrollbar: Boolean = true,
     /** Id de la aplicación registrada en Microsoft (Azure) para entrar en OneDrive; vacío = sin OneDrive. */
     val oneDriveClientId: String = "",
+    /** Cómo se ven los botones de la cinta (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
+    val buttonMode: String = "icono",
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -187,6 +201,7 @@ data class UiConfig(
             "barraDesplazamientoVertical" to verticalScrollbar,
             "barraDesplazamientoHorizontal" to horizontalScrollbar,
             "oneDriveIdAplicacion" to oneDriveClientId,
+            "modoBotones" to buttonMode,
         ),
     )
 
@@ -195,12 +210,15 @@ data class UiConfig(
         val d = UiConfig()
         return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
             historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
-            verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar)
+            verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode)
     }
 
     companion object {
         /** Word recuerda los 20 últimos símbolos. */
         const val MAX_RECENT_SYMBOLS = 20
+
+        /** Modos de los botones de la cinta (RF-061). */
+        val BUTTON_MODES = listOf("icono", "iconoTexto", "texto")
 
         fun parse(json: Any?): UiConfig {
             val o = json.asObject("El archivo")
@@ -239,6 +257,9 @@ data class UiConfig(
                 horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
                     ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
                 oneDriveClientId = (o["oneDriveIdAplicacion"] ?: "").asText("\"oneDriveIdAplicacion\"").trim(),
+                buttonMode = (o["modoBotones"] ?: d.buttonMode).asText("\"modoBotones\"").also {
+                    if (it !in BUTTON_MODES) throw ConfigException("\"modoBotones\" debe ser uno de: ${BUTTON_MODES.joinToString(", ")}")
+                },
             )
         }
     }

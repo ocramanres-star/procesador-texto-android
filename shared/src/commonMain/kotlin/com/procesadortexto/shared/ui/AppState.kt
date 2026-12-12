@@ -33,6 +33,8 @@ import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.DeadKeyComposer
 import com.procesadortexto.shared.config.Json
 import com.procesadortexto.shared.config.KeyChord
+import com.procesadortexto.shared.config.JsonText
+import com.procesadortexto.shared.config.ShortcutConfig
 import com.procesadortexto.shared.config.UiConfig
 import com.procesadortexto.shared.docx.BlankDocument
 import com.procesadortexto.shared.docx.DocxDocument
@@ -109,7 +111,7 @@ class AppState(
     private val dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
     /** OneDrive para pruebas; null = el de verdad, con el id de aplicación de Opciones. */
     private val oneDriveOverride: com.procesadortexto.shared.cloud.OneDriveClient? = null,
-) {
+) : ButtonCustomizer {
     /** Autoguardado, recientes e historial de versiones (RF-004, RF-040, RF-032). */
     val documents = com.procesadortexto.shared.storage.DocumentStore(dataStore)
 
@@ -287,6 +289,134 @@ class AppState(
                 else "No se ha podido abrir la carpeta $configLocation.",
                 true,
             )
+        }
+    }
+
+    // ------------------------------------------------------------ Iconos y atajos de cada herramienta (RF-061)
+
+    /** Herramienta cuyo icono se está eligiendo (cuadro Cambiar icono) o null. */
+    var iconPickerFor by mutableStateOf<String?>(null)
+
+    /** Herramienta cuyo atajo se está cambiando (cuadro Cambiar atajo) o null. */
+    var shortcutDialogFor by mutableStateOf<String?>(null)
+
+    private val defaultShortcuts by lazy { ShortcutConfig.parse(Json.parse(com.procesadortexto.shared.config.Defaults.ATAJOS)) }
+
+    override fun iconIsCustom(command: String): Boolean = CommandIcons.isCustom(command, config.ribbon.icons, config.iconFiles.keys)
+
+    override fun shortcutIsDefault(command: String): Boolean =
+        config.shortcuts.bindings[command].orEmpty() == defaultShortcuts.bindings[command].orEmpty()
+
+    override fun customize(command: String, action: ButtonAction) {
+        when (action) {
+            ButtonAction.CHANGE_ICON -> iconPickerFor = command
+            ButtonAction.RESTORE_ICON -> restoreCommandIcon(command)
+            ButtonAction.CHANGE_SHORTCUT -> shortcutDialogFor = command
+            ButtonAction.REMOVE_SHORTCUT -> setShortcuts(command, emptyList())
+            ButtonAction.RESTORE_SHORTCUT -> restoreShortcut(command)
+        }
+    }
+
+    /** Cambia un archivo de configuración con [change] sobre su texto y lo aplica en todas las ventanas. */
+    private fun editConfigText(name: String, change: (String) -> String): Boolean {
+        val text = runCatching { storage.read(name) }.getOrNull() ?: AppConfig.FILES.first { it.first == name }.third
+        return try {
+            storage.write(name, change(text))
+            loadConfig()
+            InstanceRegistry.configChanged(this)
+            true
+        } catch (e: Exception) {
+            show("No se ha podido cambiar $name: ${e.message}", true)
+            false
+        }
+    }
+
+    /** Pone el icono [source] a [command] en la sección "iconos" de cinta.json (RF-061). */
+    fun setCommandIcon(command: String, source: IconSource) {
+        iconPickerFor = null
+        val value = CommandIcons.encode(source)
+        // Un archivo iconos/<comando>.* propio se quita, para que mande lo elegido.
+        if (source !is IconSource.File) deleteCommandIconFiles(command)
+        editConfigText(AppConfig.CINTA) { JsonText.setMember(it, listOf("iconos", command), value) }
+    }
+
+    /** Copia una imagen del dispositivo a iconos/<comando>.<ext> y la pone como icono (RF-061). */
+    fun importCommandIcon(command: String) {
+        files.pickImage { f ->
+            if (f == null) return@pickImage
+            val ext = f.name.substringAfterLast('.', "").lowercase().let { if (it == "jpeg") "jpg" else it }
+            if (ext !in com.procesadortexto.shared.config.IconFiles.EXTENSIONS) {
+                show("El icono debe ser una imagen SVG, PNG o JPG.", true)
+                return@pickImage
+            }
+            val bytes = runCatching { f.read() }.getOrElse { show("No se ha podido leer ${f.name}: ${it.message}", true); return@pickImage }
+            if (ext == "svg" && runCatching { SvgReader.read(bytes) }.isFailure) {
+                show("No se puede leer ${f.name} como SVG.", true)
+                return@pickImage
+            }
+            deleteCommandIconFiles(command)
+            val name = "$command.$ext"
+            runCatching { storage.writeBytes("${AppConfig.ICONOS}/$name", bytes) }.onFailure {
+                show("No se ha podido copiar el icono a la carpeta de configuración: ${it.message}", true)
+                return@pickImage
+            }
+            setCommandIcon(command, IconSource.File(name))
+        }
+    }
+
+    private fun deleteCommandIconFiles(command: String) {
+        for (f in config.iconFiles.keys) {
+            if (f.substringBeforeLast('.').equals(command, ignoreCase = true)) runCatching { storage.delete("${AppConfig.ICONOS}/$f") }
+        }
+    }
+
+    fun restoreCommandIcon(command: String) {
+        iconPickerFor = null
+        deleteCommandIconFiles(command)
+        editConfigText(AppConfig.CINTA) { JsonText.setMember(it, listOf("iconos", command), null) }
+    }
+
+    /** Combinación de teclas de [event] tal como se escribe en atajos.json, o null si no sirve de atajo. */
+    fun chordOf(event: KeyEvent): KeyChord? {
+        val key = chordKey(event.key) ?: return null
+        val altGr = event.isAltGr()
+        val alt = event.isAltPressed && !altGr
+        val ctrl = event.isCtrlPressed || event.isMetaPressed
+        // Como en onShortcut: hace falta Ctrl o Alt, salvo las teclas F.
+        if (!ctrl && !alt && !key.startsWith("F")) return null
+        return KeyChord(ctrl, event.isShiftPressed, alt, key)
+    }
+
+    /** Herramienta que ya usa [chord], si no es [command]. */
+    fun shortcutOwner(chord: KeyChord, command: String): String? = config.shortcuts.commandFor(chord)?.takeIf { it != command }
+
+    /** Asigna [chord] a [command] (sustituye su atajo) y se lo quita a la herramienta que lo tuviera. */
+    fun assignShortcut(command: String, chord: KeyChord) {
+        shortcutDialogFor = null
+        val other = shortcutOwner(chord, command)
+        editConfigText(AppConfig.ATAJOS) { t ->
+            var text = t
+            if (other != null) text = JsonText.setMember(text, listOf("atajos", other), config.shortcuts.bindings[other].orEmpty().filter { it != chord }.map { it.toString() })
+            JsonText.setMember(text, listOf("atajos", command), listOf(chord.toString()))
+        }
+        val name = CommandCatalog.info(command)?.label ?: command
+        show("$chord: $name" + (other?.let { "; se le ha quitado a ${CommandCatalog.info(it)?.label ?: it}" } ?: "") + ".")
+    }
+
+    private fun setShortcuts(command: String, chords: List<KeyChord>) {
+        editConfigText(AppConfig.ATAJOS) { JsonText.setMember(it, listOf("atajos", command), chords.map { c -> c.toString() }) }
+    }
+
+    /** Vuelve a poner el atajo de fábrica de [command], quitándoselo a quien lo use ahora. */
+    fun restoreShortcut(command: String) {
+        val chords = defaultShortcuts.bindings[command].orEmpty()
+        editConfigText(AppConfig.ATAJOS) { t ->
+            var text = t
+            for (c in chords) {
+                val other = shortcutOwner(c, command) ?: continue
+                text = JsonText.setMember(text, listOf("atajos", other), config.shortcuts.bindings[other].orEmpty().filter { it != c }.map { it.toString() })
+            }
+            JsonText.setMember(text, listOf("atajos", command), chords.map { it.toString() })
         }
     }
 

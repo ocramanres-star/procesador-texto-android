@@ -114,6 +114,10 @@ internal object Defaults {
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
   "version": 11,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
+  // "iconos" (RF-061): icono de cada comando. "#comando" = el de serie de otro comando; "disco.svg" =
+  // un archivo de la carpeta iconos/; otro texto = un símbolo o emoji. Un archivo iconos/<comando>.svg,
+  // .png o .jpg sustituye al de serie sin ponerlo aquí. También se cambia con clic derecho en el botón.
+  "iconos": {},
   "pestanas": [
     {
       "nombre": "Archivo",

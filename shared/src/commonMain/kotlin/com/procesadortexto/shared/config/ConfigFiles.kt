@@ -11,6 +11,16 @@ interface ConfigStorage {
     fun read(name: String): String?
 
     fun write(name: String, text: String)
+
+    /** Archivo binario de una subcarpeta ("iconos/guardar.png", RF-061), o null si no existe. */
+    fun readBytes(name: String): ByteArray? = null
+
+    fun writeBytes(name: String, bytes: ByteArray): Unit = throw UnsupportedOperationException("Esta carpeta no admite archivos de imagen")
+
+    fun delete(name: String) {}
+
+    /** Nombres de los archivos de la subcarpeta [dir] (sin la carpeta delante). */
+    fun list(dir: String): List<String> = emptyList()
 }
 
 /** Almacenamiento en memoria (pruebas y vista previa). */
@@ -20,6 +30,17 @@ class MemoryConfigStorage(override val location: String = "memoria") : ConfigSto
     override fun write(name: String, text: String) {
         files[name] = text
     }
+
+    val binary = LinkedHashMap<String, ByteArray>()
+    override fun readBytes(name: String): ByteArray? = binary[name]
+    override fun writeBytes(name: String, bytes: ByteArray) {
+        binary[name] = bytes.copyOf()
+    }
+    override fun delete(name: String) {
+        binary.remove(name)
+        files.remove(name)
+    }
+    override fun list(dir: String): List<String> = binary.keys.filter { it.startsWith("$dir/") }.map { it.removePrefix("$dir/") }
 }
 
 /** Toda la configuración cargada, con los errores encontrados (la app arranca igualmente). */
@@ -35,6 +56,8 @@ class AppConfig(
     /** "atajos.json, línea 4, columna 3: falta una coma…" */
     val errors: List<String>,
     val location: String,
+    /** Imágenes de la carpeta iconos/ (RF-061): nombre del archivo → contenido. */
+    val iconFiles: Map<String, ByteArray> = emptyMap(),
 ) {
     companion object {
         const val ATAJOS = "atajos.json"
@@ -42,6 +65,9 @@ class AppConfig(
         const val INTERFAZ = "interfaz.json"
         const val TECLADO = "teclado.json"
         const val ESTILOS = "estilos.json"
+
+        /** Carpeta de los iconos propios (RF-061), dentro de la de configuración. */
+        const val ICONOS = "iconos"
 
         /** Los archivos de configuración con lo que guarda cada uno y su contenido de fábrica (RF-025). */
         val FILES: List<Triple<String, String, String>> by lazy {
@@ -107,7 +133,11 @@ class AppConfig(
             for (id in shortcuts.bindings.keys) if (id !in knownCommands) errors += "$ATAJOS: el comando \"$id\" no existe."
             for (id in ribbon.allCommands()) if (id !in knownCommands) errors += "$CINTA: el comando \"$id\" no existe."
             errors += shortcuts.problems.map { "$ATAJOS: $it" }
-            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, symbols, errors, storage.location)
+            val iconFiles = LinkedHashMap<String, ByteArray>()
+            runCatching {
+                for (f in storage.list(ICONOS)) if (IconFiles.isImage(f)) storage.readBytes("$ICONOS/$f")?.let { iconFiles[f] = it }
+            }
+            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, symbols, errors, storage.location, iconFiles)
         }
     }
 }
@@ -121,3 +151,14 @@ internal fun Any?.asObject(what: String): Map<String, Any?> =
 internal fun Any?.asList(what: String): List<Any?> = this as? List<Any?> ?: throw ConfigException("$what debe ser una lista [ … ]")
 
 internal fun Any?.asText(what: String): String = this as? String ?: throw ConfigException("$what debe ser un texto entre comillas")
+
+/** Archivos de imagen admitidos como iconos de la cinta (RF-061). */
+object IconFiles {
+    val EXTENSIONS = listOf("svg", "png", "jpg", "jpeg")
+
+    fun isImage(name: String) = name.substringAfterLast('.', "").lowercase() in EXTENSIONS
+
+    /** Archivo de iconos/ que sustituye al icono de serie de [command] ("guardar.png"), si hay. */
+    fun forCommand(command: String, files: Set<String>): String? =
+        EXTENSIONS.firstNotNullOfOrNull { ext -> files.firstOrNull { it.equals("$command.$ext", ignoreCase = true) } }
+}

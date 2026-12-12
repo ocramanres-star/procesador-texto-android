@@ -128,6 +128,15 @@ private class DesktopConfigStorage : ConfigStorage {
         dir.mkdirs()
         writeSafely(File(dir, name), text.encodeToByteArray())
     }
+    override fun readBytes(name: String): ByteArray? = File(dir, name).takeIf { it.isFile }?.readBytes()
+    override fun writeBytes(name: String, bytes: ByteArray) {
+        File(dir, name).parentFile.mkdirs()
+        writeSafely(File(dir, name), bytes)
+    }
+    override fun delete(name: String) {
+        File(dir, name).delete()
+    }
+    override fun list(dir: String): List<String> = File(this.dir, dir).listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
 }
 
 /** Punto de entrada en escritorio (Windows, plataforma secundaria, RNF-004). */

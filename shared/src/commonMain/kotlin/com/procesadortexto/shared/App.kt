@@ -213,6 +213,8 @@ fun App(
                     version = state.version,
                     title = title,
                     onCommand = state::run,
+                    iconFiles = state.config.iconFiles,
+                    customizer = state,
                     contexts = state.version.let {
                         setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null }, "encabezado".takeIf { state.editor?.story != null && state.editor?.editingNotes == false })
                     },
@@ -236,6 +238,8 @@ fun App(
                 }
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
+            state.iconPickerFor?.let { com.procesadortexto.shared.ui.IconPickerDialog(state, it) }
+            state.shortcutDialogFor?.let { com.procesadortexto.shared.ui.ShortcutDialog(state, it) }
             if (state.confirmClearRecents) {
                 AlertDialog(
                     onDismissRequest = { state.confirmClearRecents = false },

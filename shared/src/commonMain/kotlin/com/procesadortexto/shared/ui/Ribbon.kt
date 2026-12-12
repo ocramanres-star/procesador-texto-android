@@ -1,6 +1,8 @@
 package com.procesadortexto.shared.ui
 
 import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,6 +79,10 @@ fun Ribbon(
     modifier: Modifier = Modifier,
     /** Contextos activos ("tabla"): sus pestañas se muestran, como la pestaña Tabla de Word (RF-011). */
     contexts: Set<String> = emptySet(),
+    /** Imágenes de la carpeta iconos/ (RF-061). */
+    iconFiles: Map<String, ByteArray> = emptyMap(),
+    /** Menú de cada herramienta (clic derecho o pulsación larga): icono y atajo (RF-061). */
+    customizer: ButtonCustomizer? = null,
 ) {
     val tabs = ribbon.tabs.filter { it.context == null || it.context in contexts }
     var selectedName by remember { mutableStateOf(tabs.getOrNull(1)?.name ?: tabs.first().name) }
@@ -99,7 +105,7 @@ fun Ribbon(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (id in ribbon.quickAccess) {
-                    RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, compact = true)
+                    RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer, compact = true)
                 }
                 Box(Modifier.width(8.dp))
                 tabs.forEachIndexed { i, tab ->
@@ -161,7 +167,7 @@ fun Ribbon(
                 if (gi > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(buttonHeight.dp + 14.dp).background(colors.outlineVariant))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                        for (id in group.commands) RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand)
+                        for (id in group.commands) RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer)
                     }
                     Text(
                         group.name,
@@ -258,6 +264,9 @@ private fun RibbonButton(
     height: Float,
     @Suppress("UNUSED_PARAMETER") version: Int,
     onCommand: (String) -> Unit,
+    icons: Map<String, String>,
+    iconFiles: Map<String, ByteArray>,
+    customizer: ButtonCustomizer?,
     compact: Boolean = false,
 ) {
     val info = CommandCatalog.info(id)
@@ -276,6 +285,10 @@ private fun RibbonButton(
     val menu = handler?.menu
     val dynamicText = handler?.text?.invoke()
     var menuOpen by remember { mutableStateOf(false) }
+    var customizeOpen by remember { mutableStateOf(false) }
+    val source = CommandIcons.resolve(id, icons, iconFiles.keys)
+    val showIcon = ui.buttonMode != "texto" && source != IconSource.None
+    val showLabel = ui.buttonMode == "texto" || ui.buttonMode == "iconoTexto" || source == IconSource.None
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
         tooltip = { PlainTooltip { Text(tooltip) } },
@@ -288,7 +301,27 @@ private fun RibbonButton(
                     .widthIn(min = height.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(if (checked || menuOpen) colors.secondaryContainer else colors.surface.copy(alpha = 0f))
-                    .clickable(enabled = enabled) { if (menu != null) menuOpen = true else onCommand(id) }
+                    .then(
+                        if (customizer == null) Modifier.clickable(enabled = enabled) { if (menu != null) menuOpen = true else onCommand(id) }
+                        else Modifier
+                            .pointerInput(id) {
+                                // Clic derecho: menú de la herramienta (RF-061).
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (e.type == PointerEventType.Press && e.buttons.isSecondaryPressed) {
+                                            e.changes.forEach { it.consume() }
+                                            customizeOpen = true
+                                        }
+                                    }
+                                }
+                            }
+                            .combinedClickable(
+                                enabled = true,
+                                onLongClick = { customizeOpen = true },
+                                onClick = { if (enabled) { if (menu != null) menuOpen = true else onCommand(id) } },
+                            ),
+                    )
                     .alpha(if (!available || !enabled) 0.38f else 1f)
                     .padding(horizontal = if (compact || (glyph != null && dynamicText == null)) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -303,18 +336,23 @@ private fun RibbonButton(
                         // La fuente y el tamaño ocupan siempre lo mismo para que la cinta no salte.
                         modifier = Modifier.widthIn(min = (textStyle.fontSize.value * if (id == "fuente") 5.5f else 2f).dp),
                     )
-                    FlatIcons.has(id) -> FlatIcon(id, (ui.iconSize * 1.15f).dp)
-                    glyph != null -> Text(
-                        glyph,
-                        style = glyphStyle(id, textStyle.copy(fontSize = ui.iconSize.sp)),
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    else -> Text(label, style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
+                    else -> {
+                        if (showIcon) CommandIconView(id, source, iconFiles, ui.iconSize.dp, textStyle.copy(fontSize = ui.iconSize.sp), colors.onSurface) { cmd ->
+                            Text(
+                                CommandCatalog.info(cmd)?.glyph ?: "",
+                                style = glyphStyle(cmd, textStyle.copy(fontSize = ui.iconSize.sp)),
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        if (showIcon && showLabel) Box(Modifier.width(4.dp))
+                        if (showLabel) Text(label, style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
+                    }
                 }
                 if (menu != null) Text(" ▾", style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
             }
+            if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, textStyle) { customizeOpen = false }
             if (menu != null) {
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     for (option in menu()) {
@@ -365,6 +403,45 @@ private fun RibbonButton(
                 }
             }
         }
+    }
+}
+
+/** Lo que hace el menú de cada herramienta (RF-061); lo implementa AppState. */
+interface ButtonCustomizer {
+    fun iconIsCustom(command: String): Boolean
+    fun shortcutIsDefault(command: String): Boolean
+    fun customize(command: String, action: ButtonAction)
+}
+
+enum class ButtonAction { CHANGE_ICON, RESTORE_ICON, CHANGE_SHORTCUT, REMOVE_SHORTCUT, RESTORE_SHORTCUT }
+
+/** Menú de clic derecho o pulsación larga de una herramienta: su icono y su atajo (RF-061). */
+@Composable
+private fun ButtonMenu(id: String, label: String, shortcut: String?, c: ButtonCustomizer, textStyle: TextStyle, onClose: () -> Unit) {
+    DropdownMenu(expanded = true, onDismissRequest = onClose) {
+        Text(label, style = textStyle.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+        HorizontalDivider()
+        @Composable
+        fun item(text: String, action: ButtonAction, enabled: Boolean = true) = DropdownMenuItem(
+            text = { Text(text, style = textStyle, maxLines = 1, softWrap = false) },
+            enabled = enabled,
+            onClick = {
+                onClose()
+                c.customize(id, action)
+            },
+        )
+        item("Cambiar icono…", ButtonAction.CHANGE_ICON)
+        item("Restaurar icono", ButtonAction.RESTORE_ICON, c.iconIsCustom(id))
+        HorizontalDivider()
+        Text(
+            if (shortcut != null) "Atajo de teclado: $shortcut" else "Sin atajo de teclado",
+            style = textStyle,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+        item("Cambiar atajo…", ButtonAction.CHANGE_SHORTCUT)
+        item("Quitar atajo", ButtonAction.REMOVE_SHORTCUT, shortcut != null)
+        item("Restaurar atajo", ButtonAction.RESTORE_SHORTCUT, !c.shortcutIsDefault(id))
     }
 }
 
