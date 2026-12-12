@@ -352,13 +352,14 @@ class MainActivity : ComponentActivity(), FileAccess {
             if (first == null) first = r.exceptionOrNull()
         }
         val where = placeOf(uri)
-        if (where == "OneDrive") {
-            error("OneDrive solo deja guardar los archivos descargados en el dispositivo. En la app de OneDrive, marca este archivo (o su carpeta) como «Mantener siempre en este dispositivo» y vuelve a guardar")
-        }
-        if (!supportsWrite(uri)) {
-            error("${where.takeIf { it.isNotEmpty() && '.' !in it } ?: "Este proveedor"} no deja que otras apps modifiquen sus archivos (solo lectura)")
-        }
-        throw first ?: IllegalStateException("No se puede escribir el archivo")
+        // Datos para saber por qué falla (proveedor, lo que anuncia y el permiso que nos dio).
+        val granted = contentResolver.persistedUriPermissions.firstOrNull { it.uri == uri }?.isWritePermission
+            ?: (checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        val details = "detalles: ${uri.authority}; escritura anunciada: ${if (supportsWrite(uri)) "sí" else "no"}; " +
+            "permiso de escritura: ${if (granted) "sí" else "no"}; error: ${first?.let { it::class.simpleName + " " + it.message } ?: "?"}"
+        val who = where.takeIf { it.isNotEmpty() && '.' !in it } ?: "Este proveedor"
+        if (!granted || !supportsWrite(uri)) error("$who no deja que otras apps modifiquen este archivo (solo lectura) [$details]")
+        throw IllegalStateException("No se puede escribir el archivo [$details]", first)
     }
 
     /** El proveedor anuncia que el documento se puede escribir (FLAG_SUPPORTS_WRITE). */
