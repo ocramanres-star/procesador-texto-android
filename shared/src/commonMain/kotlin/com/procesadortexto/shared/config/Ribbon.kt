@@ -79,7 +79,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 10
+        const val CURRENT_VERSION = 11
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
@@ -101,6 +101,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(10, "Referencias", "Notas al pie", "notaFinal", null),
             NewButton(10, "Referencias", "Títulos", "actualizarCampos", null),
             NewButton(10, "Archivo", "Configuración", "archivosConfiguracion", "recargarConfiguracion"),
+            NewButton(11, "Vista", "Ventana", "nuevaVentana", null),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */

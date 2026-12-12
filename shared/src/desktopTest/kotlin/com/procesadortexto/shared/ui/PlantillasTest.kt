@@ -85,16 +85,20 @@ class PlantillasTest {
     }
 
     @Test
-    fun nuevoDesdePlantillaPreguntaAntesPorLosCambios() {
+    fun nuevoDesdePlantillaNoPierdeLosCambiosDelActual() {
+        // Con pestañas (RF-044) ya no hace falta preguntar: el documento actual sigue abierto en la suya.
         val files = Archivos()
         val state = estado(files)
-        state.doc!!.editor.modified = true
-        for (cmd in listOf("nuevoDesdePlantilla", "abrir")) {
-            state.run(cmd)
-            // Primero la pregunta de guardar o descartar; el selector aún no se ha abierto.
-            assertTrue(state.confirmDiscard != null, cmd)
-            assertEquals(0, files.picks, cmd)
-            state.confirmDiscard = null
-        }
+        state.run("guardarComoPlantilla")
+        esperar { "Informe.dotx" in files.saved && !state.busy }
+        val original = state.doc!!
+        original.editor.type(" con cambios")
+        assertTrue(original.editor.modified)
+        files.toOpen = PickedFile("Informe.dotx", location = "/docs/Informe.dotx") { files.saved["Informe.dotx"]!! }
+        state.run("nuevoDesdePlantilla")
+        esperar { state.doc !== original && !state.busy }
+        assertNull(state.confirmDiscard)
+        assertEquals(2, state.docs.size)
+        assertTrue(original in state.docs && original.editor.modified)
     }
 }

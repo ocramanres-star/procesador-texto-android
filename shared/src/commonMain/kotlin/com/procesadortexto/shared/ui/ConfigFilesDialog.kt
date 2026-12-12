@@ -22,8 +22,7 @@ import com.procesadortexto.shared.config.AppConfig
 /**
  * Archivo > Archivos de configuración (RF-025): la lista de los .json, la carpeta donde están y
  * los botones Recargar configuración, Restaurar valores por defecto (con confirmación) y Abrir
- * carpeta. Abrir un archivo para editarlo en una ventana nueva llegará con las múltiples
- * instancias (RF-044); hasta entonces la lista solo informa.
+ * carpeta. Abrir edita un archivo en una ventana nueva (RF-051).
  */
 @Composable
 fun ConfigFilesDialog(state: AppState) {
@@ -52,14 +51,14 @@ fun ConfigFilesDialog(state: AppState) {
                         Text(name, style = MaterialTheme.typography.bodyMedium)
                         Text(what, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                     }
-                    // Editar en una ventana nueva: cuando haya múltiples instancias (RF-044).
-                    TextButton(enabled = false, onClick = {}) { Text("Abrir", maxLines = 1) }
+                    // Editar en una ventana nueva (RF-051).
+                    TextButton(enabled = InstanceRegistry.openWindow != null, onClick = { state.editConfigFile(name) }) { Text("Abrir", maxLines = 1) }
                 }
             }
         }
         Text(
-            "Abrir un archivo para editarlo en una ventana nueva estará disponible con las múltiples instancias. " +
-                "Mientras, se pueden editar con otra app y pulsar Recargar configuración.",
+            "Abrir edita el archivo en una ventana nueva; al guardarlo, todas las ventanas lo aplican. " +
+                "Si lo cambias con otra app, pulsa Recargar configuración.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {

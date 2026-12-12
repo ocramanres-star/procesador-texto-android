@@ -44,7 +44,7 @@ class ConfiguracionTest {
 
     @Test
     fun cintaAntiguaLlevaElBotonDeSimbolosDeEcuacionAInsertar() {
-        val old = Defaults.CINTA.replace("\"version\": 10", "\"version\": 7")
+        val old = Defaults.CINTA.replace("\"version\": 11", "\"version\": 7")
             .replace("[\"ecuacion\", \"simbolo\", \"panelSimbolos\"]", "[\"ecuacion\", \"simbolo\", \"referenciaEcuaciones\"]")
             .replace("[\"panelNavegacion\", \"mostrarTodo\", \"regla\"]", "[\"panelNavegacion\", \"panelSimbolos\", \"mostrarTodo\", \"regla\"]")
         val r = RibbonConfig.parse(Json.parse(old)).withNewButtons()

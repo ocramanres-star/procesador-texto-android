@@ -139,6 +139,8 @@ object CommandCatalog {
         CommandInfo("paginaCompleta", "Página completa", null, "RF-036"),
         CommandInfo("documentosAbiertos", "Documentos abiertos", null, "RF-044"),
         CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
+        CommandInfo("cerrarDocumento", "Cerrar documento", "✕", "RF-044"),
+        CommandInfo("nuevaVentana", "Nueva ventana", null, "RF-051"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
         // Pestaña Tabla (RF-011): aparece con el cursor en una tabla.

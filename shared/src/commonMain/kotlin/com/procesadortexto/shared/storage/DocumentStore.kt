@@ -9,7 +9,7 @@ data class RecentDocument(val name: String, val location: String, val place: Str
 data class SavedVersion(val file: String, val time: Long, val size: Int, val note: String = "")
 
 /** Lo que guardó el autoguardado (RF-004): el documento sin guardar, su nombre y de dónde venía. */
-class AutosaveData(val name: String, val location: String?, val time: Long, val bytes: ByteArray)
+class AutosaveData(val name: String, val location: String?, val time: Long, val bytes: ByteArray, val slot: String = DocumentStore.LEGACY_SLOT)
 
 /**
  * Autoguardado, recientes e historial sobre el almacenamiento privado de la app.
@@ -51,21 +51,39 @@ class DocumentStore(private val store: AppDataStore) {
 
     // ------------------------------------------------------------ Autoguardado (RF-004)
 
-    fun writeAutosave(name: String, location: String?, time: Long, bytes: ByteArray) {
-        store.write(AUTOSAVE_DOC, bytes)
-        store.write(AUTOSAVE_META, Json.write(linkedMapOf("nombre" to name, "ubicacion" to location, "fecha" to time.toDouble())).encodeToByteArray())
+    // Una copia por documento abierto (RF-044): carpeta autoguardado/, archivos <clave>.docx y <clave>.json.
+    // La clave "documento" es la de las versiones con un solo documento.
+
+    fun writeAutosave(name: String, location: String?, time: Long, bytes: ByteArray, slot: String = LEGACY_SLOT) {
+        store.write(docPath(slot), bytes)
+        store.write(metaPath(slot), Json.write(linkedMapOf("nombre" to name, "ubicacion" to location, "fecha" to time.toDouble())).encodeToByteArray())
     }
 
-    fun readAutosave(): AutosaveData? {
-        val bytes = store.read(AUTOSAVE_DOC) ?: return null
-        val meta = store.read(AUTOSAVE_META)?.decodeToString()?.let { runCatching { Json.parse(it) as? Map<*, *> }.getOrNull() } ?: return null
-        return AutosaveData(meta["nombre"] as? String ?: "Documento recuperado.docx", meta["ubicacion"] as? String, (meta["fecha"] as? Double)?.toLong() ?: 0L, bytes)
+    /** La copia de recuperación más reciente, o null. */
+    fun readAutosave(): AutosaveData? = readAutosaves().firstOrNull()
+
+    /** Todas las copias de recuperación, de la más reciente a la más antigua. */
+    fun readAutosaves(): List<AutosaveData> {
+        val slots = runCatching { store.list(AUTOSAVE_DIR) }.getOrDefault(emptyList())
+            .filter { it.endsWith(".docx") }.map { it.removeSuffix(".docx") }.distinct()
+        return slots.mapNotNull { slot ->
+            val bytes = store.read(docPath(slot)) ?: return@mapNotNull null
+            val meta = store.read(metaPath(slot))?.decodeToString()?.let { runCatching { Json.parse(it) as? Map<*, *> }.getOrNull() } ?: return@mapNotNull null
+            AutosaveData(meta["nombre"] as? String ?: "Documento recuperado.docx", meta["ubicacion"] as? String, (meta["fecha"] as? Double)?.toLong() ?: 0L, bytes, slot)
+        }.sortedByDescending { it.time }
     }
 
-    fun clearAutosave() {
-        store.delete(AUTOSAVE_META)
-        store.delete(AUTOSAVE_DOC)
+    /** Borra la copia de [slot] (o todas, con null). */
+    fun clearAutosave(slot: String? = LEGACY_SLOT) {
+        val slots = if (slot != null) listOf(slot) else runCatching { store.list(AUTOSAVE_DIR) }.getOrDefault(emptyList()).map { it.substringBeforeLast('.') }.distinct()
+        for (k in slots) {
+            store.delete(metaPath(k))
+            store.delete(docPath(k))
+        }
     }
+
+    private fun docPath(slot: String) = if (slot == LEGACY_SLOT) AUTOSAVE_DOC else "$AUTOSAVE_DIR/$slot.docx"
+    private fun metaPath(slot: String) = if (slot == LEGACY_SLOT) AUTOSAVE_META else "$AUTOSAVE_DIR/$slot.json"
 
     // ------------------------------------------------------------ Historial de versiones (RF-032)
 
@@ -102,6 +120,8 @@ class DocumentStore(private val store: AppDataStore) {
 
     companion object {
         const val RECENTS = "recientes.json"
+        const val AUTOSAVE_DIR = "autoguardado"
+        const val LEGACY_SLOT = "documento"
         const val AUTOSAVE_DOC = "autoguardado/documento.docx"
         const val AUTOSAVE_META = "autoguardado/datos.json"
         const val INDEX = "indice.json"

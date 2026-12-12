@@ -45,7 +45,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     var confirmRestore by remember { mutableStateOf(false) }
     fun preview(new: UiConfig) {
         ui = new
-        state.uiPreview = new
+        state.previewUi(new)
     }
     fun chooseLayout(id: String) {
         layout = id
@@ -64,12 +64,12 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         onDismiss = { confirmRestore = false },
     )
     val accept = {
-        state.uiPreview = null
+        state.previewUi(null)
         if (ui != saved) state.saveUi(ui)
         onClose()
     }
     val cancel = {
-        state.uiPreview = null
+        state.previewUi(null)
         if (state.config.keyboard.active != savedLayout) state.setKeyboardLayout(savedLayout)
         onClose()
     }

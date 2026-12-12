@@ -112,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 10,
+  "version": 11,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   "pestanas": [
     {
@@ -165,7 +165,7 @@ internal object Defaults {
       "grupos": [
         { "nombre": "Mostrar", "botones": ["panelNavegacion", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
-        { "nombre": "Ventana", "botones": ["documentosAbiertos"] },
+        { "nombre": "Ventana", "botones": ["documentosAbiertos", "nuevaVentana"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
       ]
     },

@@ -95,7 +95,31 @@ class MainActivity : ComponentActivity(), FileAccess {
         if (savedInstanceState == null) handleViewIntent(intent)
         val storage = configStorage()
         val data = com.procesadortexto.shared.storage.FileDataStore(File(filesDir, "datos"))
-        setContent { App(files = this, incomingFile = incomingFile, configStorage = storage, lastCrash = lastCrash, dataStore = data) }
+        // Vista > Nueva ventana (RF-051): otra tarea de la app, al lado si la pantalla está dividida.
+        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file -> openNewWindow(file) }
+        val configFile = intent?.getStringExtra(EXTRA_CONFIG_FILE)
+        setContent {
+            App(
+                files = this, incomingFile = incomingFile, configStorage = storage, lastCrash = lastCrash.takeIf { configFile == null }, dataStore = data,
+                bringToFront = ::bringToFront, editConfigFile = configFile, closeWindow = ::finishAndRemoveTask,
+            )
+        }
+    }
+
+    /** Ventana nueva de la app (RF-051), con sus propias pestañas, o para editar un archivo de configuración. */
+    private fun openNewWindow(configFile: String?) {
+        val intent = Intent(this, MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT,
+        )
+        configFile?.let { intent.putExtra(EXTRA_CONFIG_FILE, it) }
+        startActivity(intent)
+    }
+
+    /** Trae esta ventana al frente: otra ventana ha pedido un documento que está abierto aquí (RF-051). */
+    private fun bringToFront() {
+        val am = getSystemService(android.app.ActivityManager::class.java) ?: return
+        @Suppress("DEPRECATION")
+        am.appTasks.firstOrNull { runCatching { it.taskInfo?.id == taskId }.getOrDefault(false) }?.moveToFront()
     }
 
     /** Guarda el error que cierra la app (versión, hora y pila) antes de que Android la cierre. */
@@ -381,6 +405,7 @@ class MainActivity : ComponentActivity(), FileAccess {
         const val DOTX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
         const val DOTM_MIME = "application/vnd.ms-word.template.macroEnabled.12"
         const val PDF_MIME = "application/pdf"
+        const val EXTRA_CONFIG_FILE = "archivoConfiguracion"
         const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
         const val PREFS = "procesador"
         const val CRASH_FILE = "ultimo-error.txt"

@@ -1,5 +1,6 @@
 package com.procesadortexto.shared
 
+import com.procesadortexto.shared.ui.InstanceRegistry
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
@@ -136,10 +137,21 @@ fun App(
     lastCrash: String? = null,
     /** Almacenamiento privado: autoguardado, recientes e historial (RF-004, RF-040, RF-032). */
     dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
+    /** Trae esta ventana al frente (otra ventana quiere enseñar un documento abierto aquí, RF-051). */
+    bringToFront: () -> Unit = {},
+    /** Ventana para editar este archivo de configuración en lugar de documentos (RF-025, RF-051). */
+    editConfigFile: String? = null,
+    /** Cierra esta ventana (la de editar configuración); null si no se puede. */
+    closeWindow: (() -> Unit)? = null,
 ) {
     var crashReport by remember { mutableStateOf(lastCrash) }
     val scope = rememberCoroutineScope()
     val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); it.checkRecovery() } }
+    // Ventanas de la app (RF-051): cada una se apunta mientras existe.
+    androidx.compose.runtime.DisposableEffect(state) {
+        InstanceRegistry.register(state, bringToFront)
+        onDispose { InstanceRegistry.unregister(state) }
+    }
     // Autoguardado (RF-004): cada 30 s, una copia de recuperación si hay cambios sin guardar.
     LaunchedEffect(state) {
         while (true) {
@@ -170,6 +182,12 @@ fun App(
 
     val ui = state.ui
     val uiFont = rememberUiFont(ui.font)
+    if (editConfigFile != null) {
+        MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
+            com.procesadortexto.shared.ui.ConfigFileEditor(state, editConfigFile, closeWindow)
+        }
+        return
+    }
     MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
         Surface(
             modifier = Modifier.fillMaxSize().onKeyEvent { state.onShortcut(it) },
@@ -201,6 +219,7 @@ fun App(
                 )
                 }
                 if (state.findOpen) FindBar(state)
+                DocumentTabs(state)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
@@ -307,21 +326,22 @@ fun App(
             val exitApp = rememberExitApp()
             if (exitApp != null) PlatformBackHandler { state.onBack() }
             if (state.confirmExit && exitApp != null) {
-                val modified = state.doc?.editor?.modified == true
+                val changedDocs = state.modifiedDocs
+                val modified = changedDocs.isNotEmpty()
                 MovableDialog(
                     title = "¿Salir de la app?",
                     onDismiss = { state.confirmExit = false },
                     // Intro = el botón principal: guardar y salir si hay cambios; si no, salir.
                     onConfirm = {
                         state.confirmExit = false
-                        if (modified) state.save(then = exitApp) else exitApp()
+                        if (modified) state.saveAll(exitApp) else exitApp()
                     },
                     buttons = {
                         TextButton(onClick = { state.confirmExit = false }) { Text("Cancelar") }
                         if (modified) {
                             TextButton(onClick = {
                                 state.confirmExit = false
-                                state.save(then = exitApp)
+                                state.saveAll(exitApp)
                             }) { Text("Guardar y salir") }
                         }
                         TextButton(onClick = {
@@ -332,7 +352,8 @@ fun App(
                     maxWidth = 480,
                 ) {
                     Text(
-                        if (modified) "${state.doc?.name} tiene cambios sin guardar. Si sales sin guardar, se perderán."
+                        if (changedDocs.size == 1) "${changedDocs[0].name} tiene cambios sin guardar. Si sales sin guardar, se perderán."
+                        else if (modified) "${changedDocs.size} documentos tienen cambios sin guardar: ${changedDocs.joinToString { it.name }}. Si sales sin guardar, se perderán."
                         else "Se cerrará la app.",
                     )
                 }
@@ -358,6 +379,41 @@ fun App(
                     },
                     maxWidth = 460,
                 ) { Text("¿Quieres guardar los cambios de ${state.doc?.name}?") }
+            }
+        }
+    }
+}
+
+/**
+ * Pestañas de los documentos abiertos en esta ventana (RF-044): un clic cambia de documento, ✕ lo
+ * cierra (preguntando si tiene cambios) y • marca los que tienen cambios sin guardar. Solo se ven
+ * con dos documentos o más, para no quitar sitio a las páginas.
+ */
+@Composable
+private fun DocumentTabs(state: AppState) {
+    if (state.docs.size < 2) return
+    @Suppress("UNUSED_VARIABLE") val v = state.version
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for ((i, d) in state.docs.withIndex()) {
+            val active = d === state.doc
+            Row(
+                Modifier
+                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                    .clickable { state.switchTo(i) }
+                    .padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    (if (d.editor.modified) "• " else "") + d.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                TextButton(onClick = { state.closeDocument(d) }) { Text("✕", maxLines = 1) }
             }
         }
     }

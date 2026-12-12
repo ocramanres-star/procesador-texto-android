@@ -131,9 +131,43 @@ private class DesktopConfigStorage : ConfigStorage {
 }
 
 /** Punto de entrada en escritorio (Windows, plataforma secundaria, RNF-004). */
-fun main() = application {
-    Window(onCloseRequest = ::exitApplication, title = AppInfo.NAME) {
-        App(files = DesktopFileAccess, configStorage = DesktopConfigStorage(), dataStore = desktopDataStore())
+fun main() {
+    val storage = DesktopConfigStorage()
+    val data = desktopDataStore()
+    application {
+        // Ventanas de la app (RF-051): Vista > Nueva ventana abre otra, cada una con sus pestañas.
+        // Cada ventana: su número y, si es para editar un archivo de configuración, su nombre (RF-025).
+        val windows = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<Pair<Int, String?>>(0 to null) }
+        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file -> windows += ((windows.maxOfOrNull { it.first } ?: 0) + 1) to file }
+        for (entry in windows) {
+            val (id, file) = entry
+            androidx.compose.runtime.key(id) {
+                Window(
+                    onCloseRequest = {
+                        windows.remove(entry)
+                        if (windows.isEmpty()) exitApplication()
+                    },
+                    title = file ?: AppInfo.NAME,
+                ) {
+                    val frame = window
+                    App(
+                        files = DesktopFileAccess,
+                        configStorage = storage,
+                        dataStore = data,
+                        bringToFront = {
+                            frame.isMinimized = false
+                            frame.toFront()
+                            frame.requestFocus()
+                        },
+                        editConfigFile = file,
+                        closeWindow = {
+                            windows.remove(entry)
+                            if (windows.isEmpty()) exitApplication()
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

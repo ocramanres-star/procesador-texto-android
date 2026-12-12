@@ -71,7 +71,28 @@ class OpenDocument(
     /** Dónde está el archivo (recientes e historial, RF-040, RF-032); null = documento nuevo. */
     var location: String? = null,
     var place: String = "",
-)
+) {
+    /** Identificador único en el proceso: copia de recuperación propia de cada documento (RF-004, RF-044). */
+    val id: Int = nextId()
+
+    /** Dónde estaba la vista al cambiar a otra pestaña (RF-044). */
+    internal var scrollIndex = 0
+    internal var scrollOffset = 0
+
+    /** Revisión con la última copia de recuperación (para no repetirla). */
+    internal var autosavedRevision = -1
+
+    /** Clave de su copia de recuperación: única aunque la app se vuelva a abrir (RF-004). */
+    val slot: String get() = "${InstanceRegistry.startStamp}-$id"
+
+    /** Documento nuevo sin tocar: al abrir otro, lo sustituye en su pestaña, como Word. */
+    val pristine: Boolean get() = writer == null && location == null && savedBytes == null && !editor.modified && !editor.everEdited
+
+    private companion object {
+        private var counter = 0
+        fun nextId(): Int = ++counter
+    }
+}
 
 /**
  * Estado y lógica de la pantalla principal (Fase 3): documento abierto, comandos de la
@@ -98,8 +119,18 @@ class AppState(
     var messageId by mutableStateOf(0)
         private set
 
-    var doc by mutableStateOf<OpenDocument?>(null)
-        internal set
+    /** Documentos abiertos en esta ventana, en pestañas (RF-044); [doc] es el activo. */
+    val docs = androidx.compose.runtime.mutableStateListOf<OpenDocument>()
+
+    private var activeDoc by mutableStateOf<OpenDocument?>(null)
+
+    /** Documento activo; poner uno que no está en las pestañas lo añade. */
+    var doc: OpenDocument?
+        get() = activeDoc
+        internal set(value) {
+            if (value != null && docs.none { it === value }) docs += value
+            activeDoc = value
+        }
 
     /** Cambia con cada edición o movimiento del cursor (redibuja). */
     var version by mutableIntStateOf(0)
@@ -211,8 +242,36 @@ class AppState(
     fun restoreConfigDefaults() {
         val failed = AppConfig.restoreDefaults(storage)
         loadConfig()
+        InstanceRegistry.configChanged(this)
         if (failed.isEmpty()) show("Se han restaurado los valores por defecto de todos los archivos de configuración.")
         else show("No se han podido escribir: ${failed.joinToString()}.", true)
+    }
+
+    /** Edita el archivo de configuración [name] en una ventana nueva (RF-025, RF-051). */
+    fun editConfigFile(name: String) {
+        val open = InstanceRegistry.openWindow ?: return show("Esta plataforma no puede abrir otra ventana.", true)
+        open(name)
+    }
+
+    /** Texto actual del archivo de configuración [name] (o el de fábrica si no existe). */
+    fun configFileText(name: String): String =
+        runCatching { storage.read(name) }.getOrNull() ?: AppConfig.FILES.firstOrNull { it.first == name }?.third ?: ""
+
+    /**
+     * Guarda el archivo de configuración [name] editado a mano (RF-025): solo si es un JSON válido;
+     * luego todas las ventanas lo vuelven a leer. Devuelve el error, o null si ha ido bien.
+     */
+    fun saveConfigFile(name: String, text: String): String? {
+        try {
+            Json.parse(text)
+        } catch (e: Exception) {
+            return "No se ha guardado: ${e.message}"
+        }
+        runCatching { storage.write(name, text) }.onFailure { return "No se ha podido escribir $name: ${it.message}" }
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+        val problems = config.errors.filter { it.startsWith(name) }
+        return if (problems.isEmpty()) null else "Guardado, pero con errores (se usan los valores por omisión): " + problems.joinToString(" ")
     }
 
     /** Abre la carpeta de configuración con el explorador del sistema (RF-025). */
@@ -228,6 +287,7 @@ class AppState(
 
     fun reloadConfig() {
         loadConfig()
+        InstanceRegistry.configChanged(this)
         show(if (config.errors.isEmpty()) "Configuración recargada desde ${config.location}." else "Configuración recargada con ${config.errors.size} error(es).", config.errors.isNotEmpty())
     }
 
@@ -236,6 +296,19 @@ class AppState(
         runCatching { storage.write(AppConfig.INTERFAZ, newUi.toJson()) }.onFailure {
             show("No se ha podido guardar interfaz.json: ${it.message}", true)
         }
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+    }
+
+    /** Vista previa de Opciones, también en las demás ventanas (RF-051). */
+    fun previewUi(new: UiConfig?) {
+        uiPreview = new
+        InstanceRegistry.preview(this, new)
+    }
+
+    /** Otra ventana ha elegido otra carpeta de configuración (RF-051). */
+    internal fun adoptStorage(s: ConfigStorage) {
+        storage = s
         loadConfig()
     }
 
@@ -247,6 +320,7 @@ class AppState(
             val json = Json.parse(text) as MutableMap<String, Any?>
             json["distribucionActiva"] = id
             storage.write(AppConfig.TECLADO, Json.write(json))
+            InstanceRegistry.configChanged(this)
         } catch (e: Exception) {
             show("No se ha podido cambiar teclado.json: ${e.message}", true)
         }
@@ -258,6 +332,7 @@ class AppState(
             if (picked != null) {
                 storage = picked
                 loadConfig()
+                InstanceRegistry.storageChanged(this, picked)
                 show("Configuración en ${picked.location}.")
             }
         }
@@ -276,11 +351,11 @@ class AppState(
      * plantilla), se abre como documento nuevo sin título con su contenido y sus estilos, como en
      * Word (RF-041): Guardar pide dónde y no toca la plantilla.
      */
-    fun open(picked: PickedFile, ask: Boolean = true, asTemplate: Boolean = false) {
-        if (ask) {
-            guardUnsaved { open(picked, ask = false, asTemplate = asTemplate) }
-            return
-        }
+    fun open(picked: PickedFile, @Suppress("UNUSED_PARAMETER") ask: Boolean = true, asTemplate: Boolean = false) {
+        // Ya abierto (en esta ventana u otra): se trae al frente, sin una segunda copia (RF-044, RF-051).
+        // Una plantilla no: abrirla crea siempre un documento nuevo (RF-041).
+        val template = asTemplate || picked.name.lowercase().let { it.endsWith(".dotx") || it.endsWith(".dotm") }
+        if (!template && picked.location != null && activateOpen(picked.location)) return
         busy = true
         show("Abriendo ${picked.name}…")
         scope.launch {
@@ -292,14 +367,12 @@ class AppState(
                     val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
                     if (asTemplate || document.isTemplate) {
                         editor.setTemplate(false)
-                        OpenDocument(UNTITLED, null, editor, null, document.inventory.warnings + editor.model.notices)
+                        OpenDocument(untitledName(), null, editor, null, document.inventory.warnings + editor.model.notices)
                     } else {
                         OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices, picked.location, picked.place)
                     }
                 }
                 setDocument(result)
-                // Lo que quedara del autoguardado era del documento anterior, que ya se ha cerrado.
-                documents.clearAutosave()
                 if (result.writer != null) picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
                 recentsVersion++
                 show(if (result.editor.readOnly) "Este documento no se puede editar todavía: solo se muestra." else null, result.editor.readOnly)
@@ -313,30 +386,139 @@ class AppState(
         }
     }
 
-    private suspend fun setDocument(d: OpenDocument) {
+    /**
+     * Pone [d] en una pestaña y lo activa (RF-044): en una nueva, salvo que el activo sea un
+     * documento nuevo sin tocar (o [replace]), que se sustituye, como Word.
+     */
+    private suspend fun setDocument(d: OpenDocument, replace: Boolean = false) {
+        val current = doc
+        val at = current?.let { docs.indexOf(it) } ?: -1
+        if (at >= 0 && (replace || current!!.pristine)) {
+            documents.clearAutosave(current!!.slot)
+            docs[at] = d
+        } else {
+            docs += d
+        }
+        InstanceRegistry.changed()
+        activate(d)
+    }
+
+    /** Pasa a la pestaña [d] (RF-044), guardando dónde estaba la vista de la anterior. */
+    private fun activate(d: OpenDocument) {
+        val previous = doc
+        if (previous === d) {
+            changed()
+            return
+        }
+        if (equationEdit != null) cancelEquation()
+        if (previous != null) {
+            previous.scrollIndex = listState.firstVisibleItemIndex
+            previous.scrollOffset = listState.firstVisibleItemScrollOffset
+        }
+        contextMenuAt = null
+        if (cropMode) endCrop()
+        brushArmed = false
+        styleBrushArmed = false
+        paragraphDialog = null
         composer.reset()
         desiredX = null
         doc = d
         // Aparte: sin la vista compuesta (pruebas) el desplazamiento espera a una maquetación que no llega.
-        scope.launch { listState.scrollToItem(0) }
-        fitWidthPending = true
+        val (index, offset) = d.scrollIndex to d.scrollOffset
+        scope.launch { listState.scrollToItem(index, offset) }
+        if (index == 0 && offset == 0) fitWidthPending = true
         focusRequests++
         changed()
     }
 
-    /** Documento nuevo en blanco (RF-001). */
-    fun newDocument(ask: Boolean = true) {
-        if (ask) {
-            guardUnsaved { newDocument(ask = false) }
+    /** Cambia a la pestaña [index] (RF-044). */
+    fun switchTo(index: Int) {
+        docs.getOrNull(index)?.let(::activate)
+    }
+
+    /** Ctrl+Tab: la pestaña siguiente (o la anterior con [back]), en círculo (RF-044). */
+    fun nextDocument(back: Boolean = false) {
+        if (docs.size < 2) return
+        val i = docs.indexOf(doc).coerceAtLeast(0)
+        switchTo((i + (if (back) -1 else 1) + docs.size) % docs.size)
+    }
+
+    /**
+     * Cierra la pestaña [d] (RF-044): si tiene cambios, pregunta antes.
+     */
+    fun closeDocument(d: OpenDocument? = doc, ask: Boolean = true) {
+        d ?: return
+        if (ask && d.editor.modified) {
+            activate(d)
+            confirmDiscard = { closeDocument(d, ask = false) }
             return
         }
+        val i = docs.indexOf(d)
+        if (i < 0) return
+        documents.clearAutosave(d.slot)
+        if (docs.size == 1) {
+            // La última: la ventana se queda sin documento, como al arrancar.
+            docs.removeAt(0)
+            doc = null
+            show(null)
+            InstanceRegistry.changed()
+            changed()
+            return
+        }
+        val wasActive = doc === d
+        docs.removeAt(i)
+        if (wasActive) {
+            doc = null
+            activate(docs[minOf(i, docs.size - 1)])
+        }
+        InstanceRegistry.changed()
+        changed()
+    }
+
+    /** Documentos con cambios sin guardar (para salir de la app, RF-044). */
+    val modifiedDocs: List<OpenDocument> get() = docs.filter { it.editor.modified }
+
+    /** Guarda uno a uno todos los documentos con cambios y después hace [then] (Guardar y salir). */
+    fun saveAll(then: () -> Unit) {
+        val next = modifiedDocs.firstOrNull() ?: return then()
+        activate(next)
+        save { if (!next.editor.modified) saveAll(then) }
+    }
+
+    /** Si el documento de [location] ya está abierto, en esta ventana o en otra, lo activa y la trae al frente. */
+    private fun activateOpen(location: String): Boolean {
+        docs.firstOrNull { it.location == location }?.let {
+            activate(it)
+            show("${it.name} ya estaba abierto.")
+            return true
+        }
+        return InstanceRegistry.bringToFront(location, except = this)
+    }
+
+    /** Lo pide otra ventana: este documento ya está abierto aquí (RF-051). */
+    internal fun showOpen(location: String): Boolean {
+        val d = docs.firstOrNull { it.location == location } ?: return false
+        activate(d)
+        show("${d.name} ya estaba abierto en esta ventana.")
+        return true
+    }
+
+    /** Documento nuevo en blanco (RF-001). */
+    fun newDocument(@Suppress("UNUSED_PARAMETER") ask: Boolean = true) {
         scope.launch {
             val fonts = DocumentFonts.catalog()
             val editor = DocxEditor(DocxDocument.open(BlankDocument.create(config.styles)), fonts).also { it.stylesConfig = config.styles }
-            setDocument(OpenDocument(UNTITLED, null, editor, null, emptyList()))
-            documents.clearAutosave()
+            setDocument(OpenDocument(untitledName(), null, editor, null, emptyList()))
             show(null)
         }
+    }
+
+    /** Documento1, Documento2…: el primer número que no usa otra pestaña de ninguna ventana, como Word. */
+    private fun untitledName(): String {
+        val used = InstanceRegistry.allDocuments().map { it.name } + docs.map { it.name }
+        var n = 1
+        while ("Documento$n.docx" in used) n++
+        return "Documento$n.docx"
     }
 
     /** Guardar (Ctrl+S): encima del archivo de origen; si no se puede, Guardar como (RF-003). */
@@ -424,8 +606,8 @@ class AppState(
                     d.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(name, it, d.place, com.procesadortexto.shared.nowMillis())) }
                     recentsVersion++
                     // Guardado: la copia de recuperación ya no hace falta (RF-004).
-                    documents.clearAutosave()
-                    autosavedRevision = d.editor.revision
+                    documents.clearAutosave(d.slot)
+                    d.autosavedRevision = d.editor.revision
                     d.editor.modified = false
                     changed()
                     show("Guardado: $name.")
@@ -441,21 +623,21 @@ class AppState(
 
     // ------------------------------------------------------------ Autoguardado (RF-004)
 
-    /** Revisión del documento que tiene la última copia de recuperación (para no repetirla). */
-    private var autosavedRevision = -1
-
     /**
-     * Copia de recuperación del documento con cambios sin guardar, en el almacenamiento privado de
-     * la app (no toca el archivo, como el Autorrecuperar de Word). La app la hace cada 30 s.
+     * Copia de recuperación de cada documento con cambios sin guardar, en el almacenamiento privado
+     * de la app (no toca el archivo, como el Autorrecuperar de Word). La app la hace cada 30 s,
+     * para todas las pestañas (RF-044).
      */
     fun autosave() {
-        val d = doc ?: return
-        val e = d.editor
-        if (!e.modified || e.readOnly || e.revision == autosavedRevision || equationEdit != null) return
-        val bytes = try { e.document.save() } catch (_: Exception) { return }
-        autosavedRevision = e.revision
-        val time = com.procesadortexto.shared.nowMillis()
-        scope.launch(Dispatchers.Default) { runCatching { documents.writeAutosave(d.name, d.location, time, bytes) } }
+        for (d in docs.toList()) {
+            val e = d.editor
+            if (!e.modified || e.readOnly || e.revision == d.autosavedRevision || (d === doc && equationEdit != null)) continue
+            val bytes = try { e.document.save() } catch (_: Exception) { continue }
+            d.autosavedRevision = e.revision
+            val time = com.procesadortexto.shared.nowMillis()
+            val slot = d.slot
+            scope.launch(Dispatchers.Default) { runCatching { documents.writeAutosave(d.name, d.location, time, bytes, slot) } }
+        }
     }
 
     /** Documento que se puede recuperar al arrancar (la app se cerró con cambios sin guardar). */
@@ -463,7 +645,9 @@ class AppState(
 
     /** Al arrancar: si quedó una copia de recuperación, se ofrece recuperarla. */
     fun checkRecovery() {
-        recovery = runCatching { documents.readAutosave() }.getOrNull()
+        // Las copias de documentos abiertos en otra ventana de la app no son para recuperar (RF-051).
+        val open = InstanceRegistry.allDocuments().map { it.slot }.toSet()
+        recovery = runCatching { documents.readAutosaves().firstOrNull { it.slot !in open } }.getOrNull()
     }
 
     /** Recuperar: abre la copia con sus cambios sin guardar; Guardar la escribe en su archivo si se puede. */
@@ -483,6 +667,10 @@ class AppState(
                 }
                 d.editor.modified = true
                 setDocument(d)
+                // La copia pasa a ser la de su pestaña; luego se ofrece la siguiente, si hay más.
+                documents.writeAutosave(d.name, d.location, r.time, r.bytes, d.slot)
+                documents.clearAutosave(r.slot)
+                checkRecovery()
                 show("Recuperado ${r.name} (copia del ${com.procesadortexto.shared.formatDateTime(r.time)}). Guárdalo para no perder los cambios.")
             } catch (e: Exception) {
                 show("No se ha podido recuperar el documento: ${e.message}", true)
@@ -491,8 +679,10 @@ class AppState(
     }
 
     fun discardRecovery() {
+        val r = recovery ?: return
         recovery = null
-        documents.clearAutosave()
+        documents.clearAutosave(r.slot)
+        checkRecovery()
     }
 
     // ------------------------------------------------------------ Recientes (RF-040)
@@ -1531,6 +1721,7 @@ class AppState(
             com.procesadortexto.shared.config.StylesConfig.parse(Json.parse(updated))
             storage.write(AppConfig.ESTILOS, updated)
             loadConfig()
+            InstanceRegistry.configChanged(this)
             show("Estilo ${spec.name} guardado también en estilos.json para documentos nuevos.")
         } catch (e: Exception) {
             show("No se ha podido guardar el estilo en estilos.json: ${e.message}", true)
@@ -1875,12 +2066,12 @@ class AppState(
             m[id] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.currentAlignment() == al } }) { editing { align(a) } }
         }
         m["nuevo"] = CommandHandler { newDocument() }
-        m["abrir"] = CommandHandler { guardUnsaved { files.pickFileToOpen { it?.let { f -> open(f, ask = false) } } } }
+        // Cada documento abierto va a su pestaña (RF-044): el actual no se cierra ni se pierde.
+        m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let { f -> open(f, ask = false) } } }
         m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
         m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
         // Plantillas (RF-041).
-        // Se pregunta por los cambios del documento actual antes de elegir la plantilla (Ocram, 2026-12-11).
-        m["nuevoDesdePlantilla"] = CommandHandler { guardUnsaved { files.pickFileToOpen { it?.let { f -> open(f, ask = false, asTemplate = true) } } } }
+        m["nuevoDesdePlantilla"] = CommandHandler { files.pickFileToOpen { it?.let { f -> open(f, ask = false, asTemplate = true) } } }
         m["guardarComoPlantilla"] = CommandHandler(enabled = hasDoc) { saveAsTemplate() }
         // PDF (RF-026, RF-049): las mismas páginas que se ven, sin marcas ni cursor.
         m["imprimirPdf"] = CommandHandler(enabled = hasDoc) { printToPdf() }
@@ -1897,6 +2088,17 @@ class AppState(
         m["opciones"] = CommandHandler { optionsOpen = true }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
         m["archivosConfiguracion"] = CommandHandler { configFilesDialog = true }
+        // Documentos en pestañas (RF-044) y ventanas (RF-051).
+        m["cambiarDocumento"] = CommandHandler(enabled = { docs.size > 1 }) { nextDocument() }
+        m["documentosAbiertos"] = CommandHandler(
+            menu = {
+                docs.mapIndexed { i, d ->
+                    MenuOption((if (d.editor.modified) "• " else "") + d.name, checked = d === doc, remove = { closeDocument(d) }) { switchTo(i) }
+                }
+            },
+        )
+        m["cerrarDocumento"] = CommandHandler(enabled = { doc != null }) { closeDocument() }
+        m["nuevaVentana"] = CommandHandler(enabled = { InstanceRegistry.openWindow != null }) { InstanceRegistry.openWindow?.invoke(null) }
         // Dentro de una ecuación, deshacer y rehacer van paso a paso por lo escrito en ella (RF-019).
         m["deshacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canUndo == true } }) {
             if (equationEdit != null) undoInEquation() else editing { undo() }
