@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.37 · 2026-12-12 · Ocram
+Versión 0.38 · 2026-12-12 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -340,7 +340,7 @@ Todas las decisiones técnicas están cerradas.
 | DT-002 | Motor de lectura y escritura .docx | Modelo propio en código común que guarde el XML desconocido sin tocar, para cumplir DOCX-001 | Decidida |
 | DT-003 | Motor de maquetación y paginación | Propio sobre el lienzo de Compose (Skia): la única forma realista de igualar los saltos de página de Word y de que pantalla y PDF coincidan | Decidida |
 | DT-004 | Fuentes | Incluir las libres métricamente compatibles (Carlito por Calibri, Caladea por Cambria, Liberation por Arial/Times) y STIX Two Math para ecuaciones; el usuario puede añadir fuentes propias, incluidas las de Microsoft, en la carpeta fuentes/ (RF-047); en Windows se usan las del sistema | Decidida |
-| DT-005 | Modelo de negocio y licencia | Uso personal con código privado; solo librerías libres con licencia permisiva (Apache, MIT). Se podrá abrir el código más adelante | Decidida |
+| DT-005 | Modelo de negocio y licencia | Uso personal con código privado; solo librerías libres con licencia permisiva (Apache, MIT). Excepción aprobada por Ocram (2026-12-12): el diccionario de ortografía español RLA-ES de LibreOffice (MPL 1.1), incluido sin modificar y con su licencia. Se podrá abrir el código más adelante | Decidida |
 | DT-006 | Formato de los archivos de configuración | JSON: legible, con validación y soporte nativo en Kotlin | Decidida |
 
 **Restricciones conocidas:**
@@ -376,6 +376,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-12 | 0.38 | RF-034 implementado: ortografía con el diccionario RLA-ES (MPL 1.1, excepción a DT-005 aprobada por Ocram) y reglas de gramática, puntuación y espaciado; diccionario del usuario en diccionario.json; Opciones > Revisión |
 | 2026-12-12 | 0.37 | RF-061 ampliado y pasado a Debe (Ocram): menú de clic derecho o pulsación larga en cada herramienta para cambiar o restaurar su icono y su atajo de teclado; carpeta iconos/ y sección "iconos" de cinta.json |
 | 2026-12-12 | 0.36 | RF-044 (pestañas de documento) y RF-051 (varias ventanas, cada documento en una sola, Opciones en todas a la vez) implementados; RF-025 (editar cada archivo de configuración en una ventana nueva); RF-002 y RF-003 (abrir, guardar y exportar a PDF en OneDrive con cuenta Microsoft por Microsoft Graph, pedido por Ocram al no poder escribir por la app de OneDrive) |
 | 2026-12-11 | 0.35 | Tras probar la 0.25.0: RF-043 (Ctrl+clic en una referencia lleva a su destino; Actualizar campos renumera títulos y referencias; rótulo nuevo y cambio de nombre del rótulo; título justo debajo de una imagen seguida de otra), RF-038 (notas al final), RF-059 (restaurar predeterminados pide confirmación), RF-025 (panel Archivos de configuración: recargar, restaurar con confirmación, abrir carpeta) |

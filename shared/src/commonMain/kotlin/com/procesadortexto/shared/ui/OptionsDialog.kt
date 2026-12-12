@@ -86,7 +86,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         },
     ) {
         PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-            for ((i, name) in listOf("Apariencia", "Uso", "Avisos", "Archivos").withIndex()) {
+            for ((i, name) in listOf("Apariencia", "Uso", "Revisión", "Avisos", "Archivos").withIndex()) {
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(name, maxLines = 1, softWrap = false) })
             }
         }
@@ -145,6 +145,17 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 }
             }
             2 -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.spellCheck, { preview(ui.copy(spellCheck = it)) })
+                    Text("Revisar la ortografía mientras se escribe (subrayado rojo)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.grammarCheck, { preview(ui.copy(grammarCheck = it)) })
+                    Text("Marcar gramática, puntuación y espacios mientras se escribe (doble línea azul)")
+                }
+                Text("Clic derecho en una palabra marcada: sugerencias, Omitir y Agregar al diccionario.", style = MaterialTheme.typography.bodySmall)
+            }
+            3 -> {
                 val secs = ui.noticeSeconds.roundToInt()
                 Text(if (secs == 0) "Los avisos se quedan hasta cerrarlos" else "Los avisos se van solos a los $secs s")
                 Slider(ui.noticeSeconds, { preview(ui.copy(noticeSeconds = it.roundToInt().toFloat())) }, valueRange = 0f..30f)

@@ -30,3 +30,18 @@ internal fun rememberDocumentFontFamilies(): Map<String, FontFamily> {
     val fonts = Res.allFontResources.entries.sortedBy { it.key }.map { (key, resource) -> key to Font(resource) }
     return remember(fonts) { fonts.associate { (key, font) -> key to FontFamily(font) } }
 }
+
+/** Diccionario de ortografía en español (RF-034, RLA-ES de LibreOffice), cargado una sola vez para todas las ventanas. */
+object SpellingDictionary {
+    private val mutex = Mutex()
+    private var es: com.procesadortexto.shared.editing.Hunspell? = null
+
+    suspend fun spanish(): com.procesadortexto.shared.editing.Hunspell = mutex.withLock {
+        es ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.procesadortexto.shared.editing.Hunspell(
+                Res.readBytes("files/diccionarios/es_ES.aff").decodeToString(),
+                Res.readBytes("files/diccionarios/es_ES.dic").decodeToString(),
+            )
+        }.also { es = it }
+    }
+}

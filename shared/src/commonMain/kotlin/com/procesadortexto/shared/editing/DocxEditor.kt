@@ -2501,6 +2501,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return if (replaceRanges(all, replacement)) all.size else 0
     }
 
+    /**
+     * Sustituye el texto del párrafo [paragraph] entre [start] y [end] por [text] (un paso de
+     * deshacer): los arreglos del revisor (RF-034). Si el rango está vacío, inserta.
+     */
+    fun replaceText(paragraph: Int, start: Int, end: Int, text: String): Boolean {
+        if (readOnly) return false
+        if (start < end) return replaceRanges(listOf(Selection(DocPos(paragraph, start), DocPos(paragraph, end))), text)
+        if (text.isEmpty()) return false
+        val p = element(paragraph)
+        return edit(listOf(p)) {
+            insertRaw(RawPos(element(paragraph), start, paragraph), text, emptyList())
+            Selection(DocPos(paragraph, start + text.length))
+        }
+    }
+
     private fun replaceRanges(ranges: List<Selection>, replacement: String): Boolean {
         if (readOnly) return false
         val els = ranges.map { it.start.paragraph }.distinct().map { element(it) }

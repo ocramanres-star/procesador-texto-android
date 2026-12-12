@@ -58,6 +58,8 @@ class AppConfig(
     val location: String,
     /** Imágenes de la carpeta iconos/ (RF-061): nombre del archivo → contenido. */
     val iconFiles: Map<String, ByteArray> = emptyMap(),
+    /** Palabras añadidas al diccionario (RF-034, diccionario.json). */
+    val userWords: Set<String> = emptySet(),
 ) {
     companion object {
         const val ATAJOS = "atajos.json"
@@ -68,6 +70,9 @@ class AppConfig(
 
         /** Carpeta de los iconos propios (RF-061), dentro de la de configuración. */
         const val ICONOS = "iconos"
+
+        /** Diccionario del usuario (RF-034): "Agregar al diccionario". No se restaura a valores de fábrica. */
+        const val DICCIONARIO = "diccionario.json"
 
         /** Los archivos de configuración con lo que guarda cada uno y su contenido de fábrica (RF-025). */
         val FILES: List<Triple<String, String, String>> by lazy {
@@ -137,7 +142,15 @@ class AppConfig(
             runCatching {
                 for (f in storage.list(ICONOS)) if (IconFiles.isImage(f)) storage.readBytes("$ICONOS/$f")?.let { iconFiles[f] = it }
             }
-            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, symbols, errors, storage.location, iconFiles)
+            val userWords = runCatching { storage.read(DICCIONARIO) }.getOrNull()?.let { t ->
+                try {
+                    (t.let(Json::parse).asObject("El archivo")["palabras"] ?: emptyList<Any?>()).asList("\"palabras\"").map { it.asText("Cada palabra") }.toSet()
+                } catch (e: Exception) {
+                    errors += "$DICCIONARIO: ${e.message}"
+                    emptySet()
+                }
+            } ?: emptySet()
+            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, symbols, errors, storage.location, iconFiles, userWords)
         }
     }
 }

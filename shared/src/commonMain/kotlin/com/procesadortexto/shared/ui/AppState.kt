@@ -292,6 +292,111 @@ class AppState(
         }
     }
 
+    // ------------------------------------------------------------ Revisor ortográfico y gramatical (RF-034)
+
+    /** Palabras y fallos omitidos en esta sesión ("Omitir"), en todas las pestañas. */
+    private val ignoredProof = androidx.compose.runtime.mutableStateListOf<String>()
+
+    val proofreader = com.procesadortexto.shared.editing.Proofreader(accepted = { config.userWords + ignoredProof })
+
+    /** Diccionario de ortografía; null = sin ortografía (solo gramática). */
+    var spellingDictionary: com.procesadortexto.shared.editing.WordChecker?
+        get() = proofreader.words
+        set(v) {
+            proofreader.words = v
+            proofCache.clear()
+            proofVersion++
+        }
+
+    /** Carga el diccionario español en segundo plano (la primera ventana tarda un momento). */
+    fun loadSpellingDictionary() {
+        if (spellingDictionary != null) return
+        scope.launch {
+            runCatching { SpellingDictionary.spanish() }
+                .onSuccess { spellingDictionary = it }
+                .onFailure { show("No se ha podido cargar el diccionario de ortografía: ${it.message}", true) }
+        }
+    }
+
+    private val proofCache = HashMap<String, List<com.procesadortexto.shared.editing.ProofIssue>>()
+    private var proofCacheKey: Any? = null
+    var proofVersion by mutableIntStateOf(0)
+
+    /** Fallos de todos los párrafos del documento activo: (párrafo, fallo). */
+    fun proofIssues(skipTyping: Boolean = true): List<Pair<Int, com.procesadortexto.shared.editing.ProofIssue>> {
+        val e = editor ?: return emptyList()
+        @Suppress("UNUSED_VARIABLE") val v = version + proofVersion
+        if (e.story != null || (!ui.spellCheck && !ui.grammarCheck)) return emptyList()
+        val key = Triple(config.userWords, ignoredProof.toList(), proofreader.words)
+        if (key != proofCacheKey) {
+            proofCache.clear()
+            proofCacheKey = key
+        }
+        if (proofCache.size > 5000) proofCache.clear()
+        val caret = e.selection.focus
+        val out = ArrayList<Pair<Int, com.procesadortexto.shared.editing.ProofIssue>>()
+        for (i in e.paragraphs.indices) {
+            val text = runCatching { e.source(i).text }.getOrNull() ?: continue
+            val issues = proofCache.getOrPut(text) { proofreader.check(text) }
+            for (x in issues) {
+                if (x.spelling && !ui.spellCheck) continue
+                if (!x.spelling && !ui.grammarCheck) continue
+                if (!x.spelling && proofKey(x) in ignoredProof) continue
+                // La palabra que se está escribiendo no se marca hasta terminarla (como Word).
+                if (skipTyping && contextMenuAt == null && x.spelling && i == caret.paragraph && caret.offset == x.end && e.selection.isCollapsed) continue
+                out += i to x
+            }
+        }
+        return out
+    }
+
+    fun proofMarks(): List<Pair<Selection, Boolean>> =
+        proofIssues().map { (p, x) -> Selection(DocPos(p, x.start), DocPos(p, x.end)) to x.spelling }
+
+    /** Fallo bajo el cursor (o la posición del clic derecho), si hay. */
+    fun proofIssueAtCursor(): Pair<Int, com.procesadortexto.shared.editing.ProofIssue>? {
+        val e = editor ?: return null
+        val f = e.selection.focus
+        return proofIssues(skipTyping = false).firstOrNull { (p, x) -> p == f.paragraph && f.offset >= x.start && f.offset <= x.end }
+    }
+
+    /** Selecciona el siguiente fallo tras el cursor (dando la vuelta al documento). */
+    fun nextProofIssue() {
+        val e = editor ?: return
+        val all = proofIssues(skipTyping = false)
+        if (all.isEmpty()) return
+        val f = e.selection.end
+        val next = all.firstOrNull { (p, x) -> DocPos(p, x.start) > f } ?: all.first()
+        e.select(Selection(DocPos(next.first, next.second.start), DocPos(next.first, next.second.end)))
+        changed()
+    }
+
+    private fun proofKey(x: com.procesadortexto.shared.editing.ProofIssue) = "${x.message}|${x.word}"
+
+    fun applyProofFix(paragraph: Int, fix: com.procesadortexto.shared.editing.ProofFix) {
+        contextMenuAt = null
+        val e = editor ?: return
+        if (e.replaceText(paragraph, fix.start, fix.end, fix.text)) changed()
+    }
+
+    /** Omitir: no se vuelve a marcar en esta sesión (en ningún documento). */
+    fun ignoreProof(x: com.procesadortexto.shared.editing.ProofIssue) {
+        contextMenuAt = null
+        ignoredProof += if (x.spelling) x.word else proofKey(x)
+        proofVersion++
+    }
+
+    /** Agregar al diccionario (diccionario.json en la carpeta de configuración), en todas las ventanas. */
+    fun addToDictionary(word: String) {
+        contextMenuAt = null
+        val words = (config.userWords + word).sorted()
+        runCatching { storage.write(AppConfig.DICCIONARIO, Json.write(linkedMapOf("palabras" to words))) }
+            .onFailure { return show("No se ha podido guardar ${AppConfig.DICCIONARIO}: ${it.message}", true) }
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+        proofVersion++
+    }
+
     // ------------------------------------------------------------ Iconos y atajos de cada herramienta (RF-061)
 
     /** Herramienta cuyo icono se está eligiendo (cuadro Cambiar icono) o null. */

@@ -128,6 +128,8 @@ class Overlay(
     val pointerIcon: PointerIcon = PointerIcon.Text,
     /** Coincidencias de la búsqueda (RF-013), resaltadas en amarillo como en Word. */
     val highlights: List<Selection> = emptyList(),
+    /** Fallos del revisor (RF-034): rango y true = ortografía (rojo ondulado), false = gramática (azul doble). */
+    val proofMarks: List<Pair<Selection, Boolean>> = emptyList(),
     /** Imagen seleccionada: marco con tiradores (RF-027). */
     val imageFrame: ImageFrame? = null,
     /** Tamaño nuevo mientras se arrastra un tirador. */
@@ -500,6 +502,8 @@ private fun DrawScope.drawMark(mark: FormattingMark, layout: TextLayoutResult, s
 
 private val SELECTION_COLOR = Color(0x553399FF)
 private val FIND_COLOR = Color(0x66FFE600)
+private val SPELLING_COLOR = Color(0xFFE81123)
+private val GRAMMAR_COLOR = Color(0xFF2B579A)
 
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
 private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
@@ -524,6 +528,35 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
     val map = overlay.caretMap ?: return
     for (h in overlay.highlights) {
         for (r in map.selectionRects(page, h)) drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
+    }
+    // Subrayado del revisor, solo en pantalla (no se imprime ni se guarda, RF-034).
+    for ((range, spelling) in overlay.proofMarks) {
+        for (u in map.underlines(page, range)) {
+            val x1 = u[0] * s
+            val x2 = u[1] * s
+            val y = u[2] * s
+            val w = maxOf(1f, 0.6f * s)
+            if (spelling) {
+                // Ondulado rojo, como Word.
+                val amp = maxOf(1.2f, 0.9f * s)
+                val step = maxOf(2f, 1.6f * s)
+                val path = androidx.compose.ui.graphics.Path()
+                path.moveTo(x1, y)
+                var x = x1
+                var up = true
+                while (x < x2) {
+                    val nx = minOf(x + step, x2)
+                    path.lineTo(nx, if (up) y - amp else y)
+                    up = !up
+                    x = nx
+                }
+                drawPath(path, SPELLING_COLOR, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
+            } else {
+                // Doble línea azul.
+                drawLine(GRAMMAR_COLOR, Offset(x1, y - w), Offset(x2, y - w), w)
+                drawLine(GRAMMAR_COLOR, Offset(x1, y + w), Offset(x2, y + w), w)
+            }
+        }
     }
     val sel = overlay.selection ?: return
     val cells = overlay.cellSelection

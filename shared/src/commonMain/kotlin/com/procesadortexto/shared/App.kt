@@ -152,6 +152,8 @@ fun App(
         InstanceRegistry.register(state, bringToFront)
         onDispose { InstanceRegistry.unregister(state) }
     }
+    // Revisor ortográfico (RF-034): el diccionario se carga en segundo plano.
+    LaunchedEffect(state) { state.loadSpellingDictionary() }
     // Autoguardado (RF-004): cada 30 s, una copia de recuperación si hay cambios sin guardar.
     LaunchedEffect(state) {
         while (true) {
@@ -654,6 +656,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     cellSelection = e.selectedCellParagraphs(),
                     tableHandle = state.handleTable(),
                     highlights = state.findMatches(),
+                    proofMarks = state.proofMarks(),
                     story = e.story,
                     notesStory = e.editingNotes,
                     storyPage = e.storyPage,
@@ -685,6 +688,23 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
             state.contextMenuAt?.let { (x, y) ->
                 Box(Modifier.offset(x.dp, (y + rulerShift).dp).size(1.dp)) {
                     DropdownMenu(expanded = true, onDismissRequest = { state.contextMenuAt = null }) {
+                        // Revisor (RF-034): sugerencias del fallo bajo el cursor, arriba del todo como en Word.
+                        state.proofIssueAtCursor()?.let { (para, issue) ->
+                            Text(issue.message, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                            val fixes = remember(issue) { state.proofreader.fixesFor(issue) }
+                            if (fixes.isEmpty() && issue.spelling) {
+                                DropdownMenuItem(text = { Text("(sin sugerencias)") }, enabled = false, onClick = {})
+                            }
+                            for (fix in fixes) {
+                                DropdownMenuItem(
+                                    text = { Text(fix.label, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    onClick = { state.applyProofFix(para, fix) },
+                                )
+                            }
+                            DropdownMenuItem(text = { Text("Omitir") }, onClick = { state.ignoreProof(issue) })
+                            if (issue.spelling) DropdownMenuItem(text = { Text("Agregar al diccionario") }, onClick = { state.addToDictionary(issue.word) })
+                            HorizontalDivider()
+                        }
                         val onLink = state.handlers["abrirVinculo"]?.enabled?.invoke() == true
                         // Arriba las opciones de siempre; debajo de una línea, las del objeto (Ocram, 2026-12-11).
                         val general = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar", "pegadoEspecial" to "Pegado especial") +
@@ -779,6 +799,17 @@ private fun StatusBar(state: AppState) {
             softWrap = false,
             modifier = Modifier.padding(end = 12.dp),
         )
+        // Idioma del corrector y fallos encontrados (RF-034); un clic lleva al siguiente.
+        if (hasDoc && (state.ui.spellCheck || state.ui.grammarCheck)) {
+            val n = state.proofIssues().size
+            Text(
+                "Español (España)" + if (n > 0) " · $n por revisar" else " ✓",
+                fontSize = fs,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.clickable(enabled = n > 0) { state.nextProofIssue() }.padding(end = 12.dp),
+            )
+        }
         Row(
             modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,

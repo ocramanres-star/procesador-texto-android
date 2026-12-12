@@ -23,7 +23,7 @@ Procesador de texto para tablet Android, compatible con Word (.docx). Uso person
 - Motor .docx propio y motor de maquetación/paginación propio sobre el lienzo de Compose.
 - Fuentes libres métricamente compatibles (Carlito, Caladea, Liberation, STIX Two Math) + carpeta `fuentes/` del usuario.
 - Configuración en JSON: `atajos.json`, `teclado.json`, `estilos.json`, `cinta.json`, `simbolos.json`, `interfaz.json`.
-- Solo dependencias con licencia permisiva (Apache 2.0, MIT, BSD, OFL para fuentes). Nada GPL ni comercial.
+- Solo dependencias con licencia permisiva (Apache 2.0, MIT, BSD, OFL para fuentes). Nada GPL ni comercial. Única excepción aprobada por Ocram: el diccionario español RLA-ES (MPL 1.1) para la ortografía (DT-005).
 - Cada herramienta es un comando registrado; cinta y atajos solo referencian comandos.
 
 ## Forma de trabajar

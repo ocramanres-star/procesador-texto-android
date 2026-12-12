@@ -179,6 +179,9 @@ data class UiConfig(
     val oneDriveClientId: String = "",
     /** Cómo se ven los botones de la cinta (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
     val buttonMode: String = "icono",
+    /** Revisor (RF-034): subrayar la ortografía y la gramática mientras se escribe, como en Word. */
+    val spellCheck: Boolean = true,
+    val grammarCheck: Boolean = true,
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -202,6 +205,8 @@ data class UiConfig(
             "barraDesplazamientoHorizontal" to horizontalScrollbar,
             "oneDriveIdAplicacion" to oneDriveClientId,
             "modoBotones" to buttonMode,
+            "revisarOrtografia" to spellCheck,
+            "revisarGramatica" to grammarCheck,
         ),
     )
 
@@ -210,7 +215,8 @@ data class UiConfig(
         val d = UiConfig()
         return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
             historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
-            verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode)
+            verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode,
+            spellCheck = d.spellCheck, grammarCheck = d.grammarCheck)
     }
 
     companion object {
@@ -257,6 +263,8 @@ data class UiConfig(
                 horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
                     ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
                 oneDriveClientId = (o["oneDriveIdAplicacion"] ?: "").asText("\"oneDriveIdAplicacion\"").trim(),
+                spellCheck = (o["revisarOrtografia"] ?: d.spellCheck) as? Boolean ?: throw ConfigException("\"revisarOrtografia\" debe ser true o false"),
+                grammarCheck = (o["revisarGramatica"] ?: d.grammarCheck) as? Boolean ?: throw ConfigException("\"revisarGramatica\" debe ser true o false"),
                 buttonMode = (o["modoBotones"] ?: d.buttonMode).asText("\"modoBotones\"").also {
                     if (it !in BUTTON_MODES) throw ConfigException("\"modoBotones\" debe ser uno de: ${BUTTON_MODES.joinToString(", ")}")
                 },
