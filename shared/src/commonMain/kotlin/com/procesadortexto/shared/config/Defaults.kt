@@ -118,7 +118,7 @@ internal object Defaults {
     {
       "nombre": "Archivo",
       "grupos": [
-        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "recientes", "guardar", "guardarComo", "guardarComoPlantilla"] },
+        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "abrirOneDrive", "recientes", "guardar", "guardarComo", "guardarOneDrive", "guardarComoPlantilla"] },
         { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
         { "nombre": "Versiones", "botones": ["historialVersiones"] },
         { "nombre": "Configuración", "botones": ["opciones", "archivosConfiguracion"] }

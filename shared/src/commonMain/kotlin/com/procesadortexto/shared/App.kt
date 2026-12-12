@@ -283,6 +283,7 @@ fun App(
             }
             if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
             if (state.configFilesDialog) com.procesadortexto.shared.ui.ConfigFilesDialog(state)
+            state.oneDriveMode?.let { com.procesadortexto.shared.ui.OneDriveDialog(state, it) }
             if (state.captionDialog) com.procesadortexto.shared.ui.CaptionDialog(state)
             if (state.crossRefDialog) com.procesadortexto.shared.ui.CrossReferenceDialog(state)
             state.styleEdit?.let { com.procesadortexto.shared.ui.StyleFormDialog(state, it) }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
@@ -151,6 +152,16 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                     if (state.files.canPickConfigFolder) TextButton(onClick = { state.changeConfigFolder() }) { Text("Cambiar carpeta…", maxLines = 1) }
                     TextButton(onClick = { state.reloadConfig() }) { Text("Recargar archivos", maxLines = 1) }
                 }
+                Text("OneDrive (cuenta Microsoft)", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    ui.oneDriveClientId, { preview(ui.copy(oneDriveClientId = it.trim())) },
+                    label = { Text("Id. de aplicación (cliente)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Regístrala gratis en portal.azure.com > Registros de aplicaciones: cuentas de cualquier organización y personales, " +
+                        "\"Permitir flujos de clientes públicos\" = Sí y permiso delegado Files.ReadWrite. Pega aquí el Id. de aplicación.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }

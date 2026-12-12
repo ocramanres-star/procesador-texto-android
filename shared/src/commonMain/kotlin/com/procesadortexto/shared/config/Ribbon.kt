@@ -102,6 +102,8 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(10, "Referencias", "Títulos", "actualizarCampos", null),
             NewButton(10, "Archivo", "Configuración", "archivosConfiguracion", "recargarConfiguracion"),
             NewButton(11, "Vista", "Ventana", "nuevaVentana", null),
+            NewButton(11, "Archivo", "Documento", "abrirOneDrive", "recientes"),
+            NewButton(11, "Archivo", "Documento", "guardarOneDrive", "guardarComoPlantilla"),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
@@ -161,6 +163,8 @@ data class UiConfig(
     /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
     val verticalScrollbar: Boolean = true,
     val horizontalScrollbar: Boolean = true,
+    /** Id de la aplicación registrada en Microsoft (Azure) para entrar en OneDrive; vacío = sin OneDrive. */
+    val oneDriveClientId: String = "",
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -182,6 +186,7 @@ data class UiConfig(
             "tamanoTextoBarraInferior" to statusTextSize,
             "barraDesplazamientoVertical" to verticalScrollbar,
             "barraDesplazamientoHorizontal" to horizontalScrollbar,
+            "oneDriveIdAplicacion" to oneDriveClientId,
         ),
     )
 
@@ -233,6 +238,7 @@ data class UiConfig(
                     ?: throw ConfigException("\"barraDesplazamientoVertical\" debe ser true o false"),
                 horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
                     ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
+                oneDriveClientId = (o["oneDriveIdAplicacion"] ?: "").asText("\"oneDriveIdAplicacion\"").trim(),
             )
         }
     }

@@ -141,6 +141,8 @@ object CommandCatalog {
         CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
         CommandInfo("cerrarDocumento", "Cerrar documento", "✕", "RF-044"),
         CommandInfo("nuevaVentana", "Nueva ventana", null, "RF-051"),
+        CommandInfo("abrirOneDrive", "Abrir desde OneDrive", null, "RF-002"),
+        CommandInfo("guardarOneDrive", "Guardar en OneDrive", null, "RF-003"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
         // Pestaña Tabla (RF-011): aparece con el cursor en una tabla.
