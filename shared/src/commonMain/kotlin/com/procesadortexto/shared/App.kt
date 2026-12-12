@@ -1,5 +1,6 @@
 package com.procesadortexto.shared
 
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.sp
@@ -379,14 +380,20 @@ private fun Banners(state: AppState) {
     }
     state.message?.let {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                it,
-                color = if (state.messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            // Un aviso largo se ve entero desplazándolo con el dedo o la rueda, y se puede seleccionar para copiarlo.
+            Box(
+                Modifier.weight(1f)
+                    .heightIn(max = 110.dp)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            ) {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        it,
+                        color = if (state.messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
             if (timed) {
                 val color = MaterialTheme.colorScheme.primary
                 androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {

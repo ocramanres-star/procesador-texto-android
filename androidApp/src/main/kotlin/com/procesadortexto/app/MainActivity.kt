@@ -317,7 +317,8 @@ class MainActivity : ComponentActivity(), FileAccess {
         "com.android.externalstorage.documents" -> "Almacenamiento interno"
         "com.android.providers.downloads.documents" -> "Descargas"
         "com.google.android.apps.docs.storage", "com.google.android.apps.docs.storage.legacy" -> "Google Drive"
-        "com.microsoft.skydrive.content.StorageAccessProvider", "com.microsoft.skydrive.content.external" -> "OneDrive"
+        "com.microsoft.skydrive.content.StorageAccessProvider", "com.microsoft.skydrive.content.external",
+        "com.microsoft.skydrive.documents", "com.microsoft.skydrive.files.fileprovider" -> "OneDrive"
         "com.android.providers.media.documents" -> "Archivos"
         else -> uri.authority ?: ""
     }
