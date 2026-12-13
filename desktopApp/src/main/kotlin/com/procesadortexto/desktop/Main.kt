@@ -40,6 +40,18 @@ private object DesktopFileAccess : FileAccess {
 
     private val IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".gif")
 
+    override fun canOpenFile(location: String): Boolean = File(location).exists()
+
+    override fun openFile(location: String, mimeType: String): Boolean =
+        runCatching { java.awt.Desktop.getDesktop().open(File(location)) }.isSuccess
+
+    override fun pickFile(mimeTypes: List<String>, onPicked: (PickedFile?) -> Unit) {
+        val dialog = FileDialog(null as Frame?, "Abrir", FileDialog.LOAD)
+        dialog.isVisible = true
+        val file = dialog.file?.let { File(dialog.directory, it) }
+        onPicked(file?.let { f -> PickedFile(f.name) { f.readBytes() } })
+    }
+
     override fun pickImage(onPicked: (PickedFile?) -> Unit) {
         val dialog = FileDialog(null as Frame?, "Insertar imagen", FileDialog.LOAD)
         dialog.setFilenameFilter { _, name -> IMAGE_EXTENSIONS.any { name.lowercase().endsWith(it) } }

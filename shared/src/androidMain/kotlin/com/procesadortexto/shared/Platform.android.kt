@@ -1,5 +1,7 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.graphics.asImageBitmap
+
 import android.os.Build
 
 actual fun platformName(): String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
@@ -55,3 +57,15 @@ actual fun nowMillis(): Long = System.currentTimeMillis()
 
 actual fun formatDateTime(millis: Long): String =
     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", java.util.Locale("es", "ES")).format(java.util.Date(millis))
+
+actual fun decodeImageScaled(bytes: ByteArray, maxPixels: Int): androidx.compose.ui.graphics.ImageBitmap? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > maxPixels) sample *= 2
+    }
+    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+    return bmp.asImageBitmap()
+}

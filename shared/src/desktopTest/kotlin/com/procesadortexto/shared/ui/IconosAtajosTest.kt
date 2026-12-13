@@ -1,5 +1,8 @@
 package com.procesadortexto.shared.ui
 
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithText
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
@@ -162,5 +165,37 @@ class IconosAtajosTest {
         )
         assertFalse(color.singleColor)
         assertFailsWith<Exception> { SvgReader.read("<html/>".encodeToByteArray()) }
+    }
+
+    @Test
+    fun sustituirIntercambiaLosAtajos() {
+        val w = ventana()
+        val guardar = w.config.shortcuts.bindings["guardar"]!!.first()
+        val negrita = w.config.shortcuts.bindings["negrita"]!!.first()
+        w.assignShortcut("negrita", guardar, swap = true)
+        assertEquals("negrita", w.config.shortcuts.commandFor(guardar))
+        assertEquals("guardar", w.config.shortcuts.commandFor(negrita))
+    }
+
+    /** Grabar el atajo con el teclado (fallaba en la 0.28.0: el recuadro no tenía el foco). */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test
+    fun grabarAtajoConElTeclado() = androidx.compose.ui.test.runComposeUiTest {
+        val w = ventana()
+        setContent { ShortcutDialog(w, "cursiva") }
+        onNodeWithText("Grabar").performClick()
+        mainClock.advanceTimeBy(200)
+        waitForIdle()
+        onNodeWithText("Grabando… pulsa las teclas").performKeyInput {
+            keyDown(androidx.compose.ui.input.key.Key.CtrlLeft)
+            keyDown(androidx.compose.ui.input.key.Key.AltLeft)
+            keyDown(androidx.compose.ui.input.key.Key.J)
+            keyUp(androidx.compose.ui.input.key.Key.J)
+            keyUp(androidx.compose.ui.input.key.Key.AltLeft)
+            keyUp(androidx.compose.ui.input.key.Key.CtrlLeft)
+        }
+        waitForIdle()
+        onNodeWithText("Asignar").performClick()
+        assertEquals("cursiva", w.config.shortcuts.commandFor(KeyChord(ctrl = true, shift = false, alt = true, key = "J")))
     }
 }

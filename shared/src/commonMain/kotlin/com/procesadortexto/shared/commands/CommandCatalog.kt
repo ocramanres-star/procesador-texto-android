@@ -145,6 +145,11 @@ object CommandCatalog {
         CommandInfo("guardarOneDrive", "Guardar en OneDrive", null, "RF-003"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
+        // Vista > Revisión (RF-034).
+        CommandInfo("revisarOrtografia", "Ortografía", null, "RF-034"),
+        CommandInfo("revisarGramatica", "Gramática", null, "RF-034"),
+        CommandInfo("diccionarioPersonal", "Diccionario personal", null, "RF-034"),
+        CommandInfo("idiomaRevision", "Idioma", null, "RF-034"),
         // Pestaña Tabla (RF-011): aparece con el cursor en una tabla.
         CommandInfo("insertarFilaArriba", "Insertar arriba", null, "RF-011"),
         CommandInfo("insertarFilaAbajo", "Insertar abajo", null, "RF-011"),

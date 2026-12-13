@@ -92,6 +92,11 @@ class MainActivity : ComponentActivity(), FileAccess {
         installCrashRecorder(crashFile)
         // Error del cierre anterior: se enseña una vez para que el usuario lo pueda copiar.
         val lastCrash = crashFile.takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull().also { f.delete() } }
+        // "Abrir con" desde otra app: en una ventana propia, o en la que ya lo tiene abierto.
+        if (savedInstanceState == null && redirectViewIntent(intent, fresh = true)) {
+            finish()
+            return
+        }
         if (savedInstanceState == null) handleViewIntent(intent)
         val storage = configStorage()
         val data = com.procesadortexto.shared.storage.FileDataStore(File(filesDir, "datos"))
@@ -152,9 +157,43 @@ class MainActivity : ComponentActivity(), FileAccess {
         folderLauncher.launch(null)
     }
 
+    // Cerrar desde Recientes o con la ✕ de la ventana no pasa por la app: lo modificado se copia al
+    // salir a segundo plano, y al volver a abrirla se ofrece recuperarlo (RF-004).
+    override fun onStop() {
+        super.onStop()
+        com.procesadortexto.shared.ui.InstanceRegistry.autosaveAll()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleViewIntent(intent)
+        if (!redirectViewIntent(intent, fresh = false)) handleViewIntent(intent)
+    }
+
+    /**
+     * Documento recibido de otra app (Ocram, 2026-12-13): si ya está abierto en una ventana, se trae
+     * esa al frente; si no, se abre en una ventana nueva de la app (su propia tarea, al lado si la
+     * pantalla está dividida), salvo que esta sea la primera ventana de la app. true = no es para
+     * esta ventana ([fresh]: recién creada, y entonces se cierra).
+     */
+    private fun redirectViewIntent(intent: Intent?, fresh: Boolean): Boolean {
+        if (intent?.action != Intent.ACTION_VIEW && intent?.action != Intent.ACTION_EDIT) return false
+        if (intent.getBooleanExtra(EXTRA_OWN_WINDOW, false)) return false
+        val uri = intent.data ?: return false
+        keepPermission(uri)
+        if (com.procesadortexto.shared.ui.InstanceRegistry.bringToFront(uri.toString())) return true
+        // Primera ventana de la app, en su propia tarea: se abre aquí.
+        if (fresh && isTaskRoot && com.procesadortexto.shared.ui.InstanceRegistry.count == 0) return false
+        val write = checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val next = Intent(this, MainActivity::class.java)
+            .setAction(intent.action)
+            .setDataAndType(uri, intent.type)
+            .putExtra(EXTRA_OWN_WINDOW, true)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0),
+            )
+        return runCatching { startActivity(next) }.isSuccess
     }
 
     /** "Abrir con" desde un gestor de archivos, Drive u OneDrive (RF-002). */
@@ -166,6 +205,27 @@ class MainActivity : ComponentActivity(), FileAccess {
     override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) {
         onOpenPicked = onPicked
         openLauncher.launch(arrayOf(DOCX_MIME, DOCM_MIME, DOTX_MIME, DOTM_MIME, "application/octet-stream"))
+    }
+
+    // Otros archivos (diccionarios .oxt o .zip, RF-034).
+    private var onAnyPicked: ((PickedFile?) -> Unit)? = null
+    private val anyLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        onAnyPicked?.invoke(uri?.let(::readOnlyFile))
+        onAnyPicked = null
+    }
+
+    override fun canOpenFile(location: String): Boolean = location.startsWith("content:") || location.startsWith("file:")
+
+    /** Abre un archivo (el PDF recién guardado) con la app predeterminada (RF-049). */
+    override fun openFile(location: String, mimeType: String): Boolean {
+        val uri = if (location.startsWith("/")) return false else Uri.parse(location)
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeType).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return runCatching { startActivity(intent) }.isSuccess
+    }
+
+    override fun pickFile(mimeTypes: List<String>, onPicked: (PickedFile?) -> Unit) {
+        onAnyPicked = onPicked
+        anyLauncher.launch((mimeTypes + "*/*").toTypedArray())
     }
 
     override fun pickImage(onPicked: (PickedFile?) -> Unit) {
@@ -268,11 +328,13 @@ class MainActivity : ComponentActivity(), FileAccess {
             found
         }
         val place = placeOf(tree)
-        val target = SaveTarget(name, null, place) { bytes ->
+        lateinit var target: SaveTarget
+        target = SaveTarget(name, existing?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it).toString() }, place) { bytes ->
             val dest = existing?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it) }
                 ?: DocumentsContract.createDocument(contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, parentId), PDF_MIME, name)
                 ?: error("No se puede crear el PDF en esa carpeta")
             contentResolver.openOutputStream(dest, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir el PDF")
+            target.location = dest.toString() // para abrirlo desde el aviso
         }
         return SiblingFile(existing != null, target)
     }
@@ -358,7 +420,7 @@ class MainActivity : ComponentActivity(), FileAccess {
      * los archivos que tiene descargados en el dispositivo ("Mantener siempre en este dispositivo"):
      * si falla, se explica eso en lugar del error crudo ("EBADF").
      */
-    private fun writeUri(uri: Uri, bytes: ByteArray) {
+    private fun writeUri(uri: Uri, bytes: ByteArray, asked: Boolean = false) {
         var first: Throwable? = null
         for (mode in listOf("wt", "rwt", "w", "rw")) {
             val r = runCatching {
@@ -376,6 +438,11 @@ class MainActivity : ComponentActivity(), FileAccess {
             if (r.isSuccess) return
             if (first == null) first = r.exceptionOrNull()
         }
+        // Archivo de la galería de medios (content://media/…, p. ej. "Abrir con" desde Descargas): Android
+        // pide al usuario que deje modificarlo; con su permiso se vuelve a intentar.
+        if (!asked && uri.authority == android.provider.MediaStore.AUTHORITY && first is SecurityException && askMediaWrite(uri, first)) {
+            return writeUri(uri, bytes, asked = true)
+        }
         val where = placeOf(uri)
         // Datos para saber por qué falla (proveedor, lo que anuncia y el permiso que nos dio).
         val granted = contentResolver.persistedUriPermissions.firstOrNull { it.uri == uri }?.isWritePermission
@@ -385,6 +452,33 @@ class MainActivity : ComponentActivity(), FileAccess {
         val who = where.takeIf { it.isNotEmpty() && '.' !in it } ?: "Este proveedor"
         if (!granted || !supportsWrite(uri)) error("$who no deja que otras apps modifiquen este archivo (solo lectura) [$details]")
         throw IllegalStateException("No se puede escribir el archivo [$details]", first)
+    }
+
+    // Permiso del usuario para modificar un archivo de medios (MediaStore.createWriteRequest).
+    private var mediaGrant: java.util.concurrent.CompletableFuture<Boolean>? = null
+    private val mediaWriteLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        mediaGrant?.complete(r.resultCode == RESULT_OK)
+        mediaGrant = null
+    }
+
+    /**
+     * Pide al usuario permiso para modificar [uri] (cuadro del sistema "¿Permitir que … modifique
+     * este archivo?") y espera su respuesta; se llama fuera del hilo de la interfaz, como write.
+     */
+    private fun askMediaWrite(uri: Uri, error: Throwable): Boolean {
+        val sender = when {
+            android.os.Build.VERSION.SDK_INT >= 30 ->
+                runCatching { android.provider.MediaStore.createWriteRequest(contentResolver, listOf(uri)).intentSender }.getOrNull()
+            android.os.Build.VERSION.SDK_INT >= 29 && error is android.app.RecoverableSecurityException -> error.userAction.actionIntent.intentSender
+            else -> null
+        } ?: return false
+        val grant = java.util.concurrent.CompletableFuture<Boolean>()
+        runOnUiThread {
+            mediaGrant = grant
+            runCatching { mediaWriteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build()) }
+                .onFailure { grant.complete(false) }
+        }
+        return runCatching { grant.get(10, java.util.concurrent.TimeUnit.MINUTES) }.getOrDefault(false)
     }
 
     /** El proveedor anuncia que el documento se puede escribir (FLAG_SUPPORTS_WRITE). */
@@ -406,6 +500,7 @@ class MainActivity : ComponentActivity(), FileAccess {
         const val DOTM_MIME = "application/vnd.ms-word.template.macroEnabled.12"
         const val PDF_MIME = "application/pdf"
         const val EXTRA_CONFIG_FILE = "archivoConfiguracion"
+        const val EXTRA_OWN_WINDOW = "ventanaPropia"
         const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
         const val PREFS = "procesador"
         const val CRASH_FILE = "ultimo-error.txt"

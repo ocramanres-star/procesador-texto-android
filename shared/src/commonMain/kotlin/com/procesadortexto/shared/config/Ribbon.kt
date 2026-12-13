@@ -38,12 +38,14 @@ class RibbonConfig(
             )
         }
         val used = (quickAccess + newTabs.flatMap { t -> t.groups.flatMap { it.commands } }).toMutableSet()
-        for ((since, tabName, groupName, command, before, newGroup) in NEW_BUTTONS) {
+        for ((since, tabName, groupName, command, before, newGroup, last) in NEW_BUTTONS) {
             if (version >= since || command in used) continue
             newTabs = newTabs.map { t ->
                 if (t.name != tabName) t else if (newGroup && t.groups.none { it.name == groupName }) {
-                    // Grupo nuevo: va el primero de la pestaña.
-                    RibbonTab(t.name, listOf(RibbonGroup(groupName, listOf(command))) + t.groups, t.context)
+                    // Grupo nuevo: va el primero de la pestaña, o delante del grupo [last] (si no lo hay, al final).
+                    val g = RibbonGroup(groupName, listOf(command))
+                    val at = if (last == null) 0 else t.groups.indexOfFirst { it.name == last }.let { if (it < 0) t.groups.size else it }
+                    RibbonTab(t.name, t.groups.take(at) + g + t.groups.drop(at), t.context)
                 } else RibbonTab(t.name, t.groups.map { g ->
                     if (g.name != groupName) g else {
                         val i = before?.let { g.commands.indexOf(it) } ?: -1
@@ -91,13 +93,13 @@ class RibbonConfig(
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 11
+        const val CURRENT_VERSION = 12
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
          * [newGroup]: si la pestaña no tiene el grupo, se crea (el primero); si no, el botón no se añade.
          */
-        private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?, val newGroup: Boolean = false)
+        private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?, val newGroup: Boolean = false, val last: String? = null)
 
         private val NEW_BUTTONS = listOf(
             NewButton(2, "Tabla", "Bordes", "estiloBorde", "bordesTabla"),
@@ -116,6 +118,12 @@ class RibbonConfig(
             NewButton(11, "Vista", "Ventana", "nuevaVentana", null),
             NewButton(11, "Archivo", "Documento", "abrirOneDrive", "recientes"),
             NewButton(11, "Archivo", "Documento", "guardarOneDrive", "guardarComoPlantilla"),
+            // Opciones, el primero de Archivo y aparte de Configuración (Ocram, 2026-12-13).
+            NewButton(12, "Archivo", "Opciones", "opciones", null, newGroup = true),
+            NewButton(12, "Vista", "Revisión", "revisarOrtografia", null, newGroup = true, last = "Apariencia"),
+            NewButton(12, "Vista", "Revisión", "revisarGramatica", null),
+            NewButton(12, "Vista", "Revisión", "diccionarioPersonal", null),
+            NewButton(12, "Vista", "Revisión", "idiomaRevision", null),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
@@ -127,6 +135,7 @@ class RibbonConfig(
             RemovedButton(8, "Vista", "Mostrar", "panelSimbolos"),
             // Ocram (2026-12-11): Recargar configuración pasa al panel Archivos de configuración (RF-025).
             RemovedButton(10, "Archivo", "Configuración", "recargarConfiguracion"),
+            RemovedButton(12, "Archivo", "Configuración", "opciones"),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
@@ -182,6 +191,8 @@ data class UiConfig(
     /** Revisor (RF-034): subrayar la ortografía y la gramática mientras se escribe, como en Word. */
     val spellCheck: Boolean = true,
     val grammarCheck: Boolean = true,
+    /** Idioma de la revisión: "es_ES" (incluido) o el de un diccionario de la carpeta diccionarios/. */
+    val proofLanguage: String = "es_ES",
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -207,6 +218,7 @@ data class UiConfig(
             "modoBotones" to buttonMode,
             "revisarOrtografia" to spellCheck,
             "revisarGramatica" to grammarCheck,
+            "idiomaRevision" to proofLanguage,
         ),
     )
 
@@ -265,6 +277,7 @@ data class UiConfig(
                 oneDriveClientId = (o["oneDriveIdAplicacion"] ?: "").asText("\"oneDriveIdAplicacion\"").trim(),
                 spellCheck = (o["revisarOrtografia"] ?: d.spellCheck) as? Boolean ?: throw ConfigException("\"revisarOrtografia\" debe ser true o false"),
                 grammarCheck = (o["revisarGramatica"] ?: d.grammarCheck) as? Boolean ?: throw ConfigException("\"revisarGramatica\" debe ser true o false"),
+                proofLanguage = (o["idiomaRevision"] ?: d.proofLanguage).asText("\"idiomaRevision\"").trim().ifEmpty { d.proofLanguage },
                 buttonMode = (o["modoBotones"] ?: d.buttonMode).asText("\"modoBotones\"").also {
                     if (it !in BUTTON_MODES) throw ConfigException("\"modoBotones\" debe ser uno de: ${BUTTON_MODES.joinToString(", ")}")
                 },

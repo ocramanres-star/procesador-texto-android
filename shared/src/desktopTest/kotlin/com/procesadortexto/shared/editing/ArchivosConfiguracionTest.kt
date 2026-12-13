@@ -30,7 +30,8 @@ class ArchivosConfiguracionTest {
         val old = RibbonConfig.parse(
             Json.parse("""{ "version": 9, "pestanas": [ { "nombre": "Archivo", "grupos": [ { "nombre": "Configuración", "botones": ["opciones", "recargarConfiguracion"] } ] } ] }"""),
         ).withNewButtons()
-        assertEquals(listOf("opciones", "archivosConfiguracion"), old.tabs.first { it.name == "Archivo" }.groups.first { it.name == "Configuración" }.commands)
+        assertEquals(listOf("archivosConfiguracion"), old.tabs.first { it.name == "Archivo" }.groups.first { it.name == "Configuración" }.commands)
+        assertEquals(listOf("opciones"), old.tabs.first { it.name == "Archivo" }.groups.first().commands)
         val defaults = AppConfig.DEFAULT.ribbon.allCommands()
         assertTrue("archivosConfiguracion" in defaults && "notaFinal" in defaults && "actualizarCampos" in defaults)
         assertFalse("recargarConfiguracion" in defaults)

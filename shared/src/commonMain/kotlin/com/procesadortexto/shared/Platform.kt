@@ -29,3 +29,9 @@ expect fun nowMillis(): Long
 
 /** Fecha y hora locales para mostrar ("10/12/2026 09:41"). */
 expect fun formatDateTime(millis: Long): String
+
+/**
+ * Decodifica una imagen del documento reducida (en Android, con inSampleSize) hasta unos
+ * [maxPixels]: las fotos de la cámara a tamaño completo agotan la memoria (RNF-001).
+ */
+expect fun decodeImageScaled(bytes: ByteArray, maxPixels: Int): androidx.compose.ui.graphics.ImageBitmap?

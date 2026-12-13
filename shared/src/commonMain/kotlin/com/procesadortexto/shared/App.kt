@@ -241,6 +241,8 @@ fun App(
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             state.iconPickerFor?.let { com.procesadortexto.shared.ui.IconPickerDialog(state, it) }
+            if (state.proofLanguageDialog) com.procesadortexto.shared.ui.ProofLanguageDialog(state)
+            if (state.personalDictionaryDialog) com.procesadortexto.shared.ui.PersonalDictionaryDialog(state)
             state.shortcutDialogFor?.let { com.procesadortexto.shared.ui.ShortcutDialog(state, it) }
             if (state.confirmClearRecents) {
                 AlertDialog(
@@ -449,7 +451,18 @@ private fun Banners(state: AppState) {
                     .heightIn(max = 110.dp)
                     .verticalScroll(androidx.compose.foundation.rememberScrollState()),
             ) {
-                androidx.compose.foundation.text.selection.SelectionContainer {
+                val link = state.messageLink
+                if (link != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            link.first,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                            modifier = Modifier.clickable { link.second() },
+                        )
+                    }
+                } else androidx.compose.foundation.text.selection.SelectionContainer {
                     Text(
                         it,
                         color = if (state.messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
@@ -698,6 +711,10 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             for (fix in fixes) {
                                 DropdownMenuItem(
                                     text = { Text(fix.label, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    // Las del diccionario personal llevan su marca (Ocram, 2026-12-13).
+                                    trailingIcon = if (fix.personal) {
+                                        { Text("diccionario personal", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
+                                    } else null,
                                     onClick = { state.applyProofFix(para, fix) },
                                 )
                             }
@@ -802,8 +819,16 @@ private fun StatusBar(state: AppState) {
         // Idioma del corrector y fallos encontrados (RF-034); un clic lleva al siguiente.
         if (hasDoc && (state.ui.spellCheck || state.ui.grammarCheck)) {
             val n = state.proofIssues().size
+            // Como en Word: el idioma abre el cuadro Idioma; el número lleva al siguiente fallo.
             Text(
-                "Español (España)" + if (n > 0) " · $n por revisar" else " ✓",
+                com.procesadortexto.shared.editing.ProofLanguages.name(state.ui.proofLanguage),
+                fontSize = fs,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.clickable { state.proofLanguageDialog = true }.padding(end = 6.dp),
+            )
+            Text(
+                if (n > 0) "· $n por revisar" else "✓",
                 fontSize = fs,
                 maxLines = 1,
                 softWrap = false,

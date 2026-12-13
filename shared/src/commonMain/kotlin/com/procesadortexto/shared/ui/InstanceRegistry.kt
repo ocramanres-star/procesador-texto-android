@@ -33,6 +33,12 @@ object InstanceRegistry {
     }
 
     /** Número de ventanas abiertas. */
+    /**
+     * Copia de recuperación de todo lo que tenga cambios, ya (la app pasa a segundo plano: si el
+     * usuario la cierra desde Recientes o con la ✕ de la ventana, Android no deja preguntar).
+     */
+    fun autosaveAll() = instances.toList().forEach { it.state.autosave() }
+
     val count: Int get() = instances.size
 
     /** Documentos abiertos en todas las ventanas. */
@@ -42,7 +48,7 @@ object InstanceRegistry {
      * Si otra ventana tiene abierto el documento de [location], lo activa en ella y la trae al
      * frente (RF-051). false si ninguna lo tiene.
      */
-    fun bringToFront(location: String, except: AppState): Boolean {
+    fun bringToFront(location: String, except: AppState? = null): Boolean {
         val owner = instances.firstOrNull { it.state !== except && it.state.docs.any { d -> d.location == location } } ?: return false
         owner.state.showOpen(location)
         owner.bringToFront()

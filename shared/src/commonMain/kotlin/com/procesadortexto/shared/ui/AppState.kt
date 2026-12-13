@@ -215,7 +215,18 @@ class AppState(
     fun show(text: String?, error: Boolean = false) {
         message = text
         messageIsError = error
+        messageLink = null
         messageId++
+    }
+
+    /** Texto del aviso que es un vínculo y lo que hace al pulsarlo (p. ej. abrir el PDF), o null. */
+    var messageLink by mutableStateOf<Pair<String, () -> Unit>?>(null)
+        private set
+
+    /** Aviso [text] seguido de [link], que se puede pulsar para hacer [action]. */
+    fun showLink(text: String, link: String, action: () -> Unit) {
+        show(text)
+        messageLink = link to action
     }
 
     private fun changed() {
@@ -297,7 +308,7 @@ class AppState(
     /** Palabras y fallos omitidos en esta sesión ("Omitir"), en todas las pestañas. */
     private val ignoredProof = androidx.compose.runtime.mutableStateListOf<String>()
 
-    val proofreader = com.procesadortexto.shared.editing.Proofreader(accepted = { config.userWords + ignoredProof })
+    val proofreader = com.procesadortexto.shared.editing.Proofreader(accepted = { config.userWords + ignoredProof }, personal = { config.userWords })
 
     /** Diccionario de ortografía; null = sin ortografía (solo gramática). */
     var spellingDictionary: com.procesadortexto.shared.editing.WordChecker?
@@ -308,15 +319,96 @@ class AppState(
             proofVersion++
         }
 
-    /** Carga el diccionario español en segundo plano (la primera ventana tarda un momento). */
+    /** Idioma del diccionario cargado (o cargándose). */
+    private var loadedProofLanguage: String? = null
+
+    /** Carga el diccionario del idioma de revisión en segundo plano (la primera ventana tarda un momento). */
     fun loadSpellingDictionary() {
-        if (spellingDictionary != null) return
+        val code = ui.proofLanguage
+        if (loadedProofLanguage == code) return
+        loadedProofLanguage = code
+        proofreader.grammarRules = com.procesadortexto.shared.editing.ProofLanguages.hasGrammar(code)
+        val from = storage
         scope.launch {
-            runCatching { SpellingDictionary.spanish() }
-                .onSuccess { spellingDictionary = it }
-                .onFailure { show("No se ha podido cargar el diccionario de ortografía: ${it.message}", true) }
+            runCatching { SpellingDictionary.load(code, from) }
+                .onSuccess { if (loadedProofLanguage == code) spellingDictionary = it }
+                .onFailure {
+                    if (loadedProofLanguage == code) spellingDictionary = null
+                    show("No se ha podido cargar el diccionario de ${com.procesadortexto.shared.editing.ProofLanguages.name(code)}: ${it.message}", true)
+                }
         }
     }
+
+    /** Vista > Revisión > Idioma: cuadro abierto. */
+    var proofLanguageDialog by mutableStateOf(false)
+
+    /** Vista > Revisión > Diccionario personal: cuadro abierto. */
+    var personalDictionaryDialog by mutableStateOf(false)
+
+    /** Idiomas instalados (el español y los de la carpeta diccionarios/). */
+    fun proofLanguages(): List<String> =
+        com.procesadortexto.shared.editing.ProofLanguages.installed(runCatching { storage.list(com.procesadortexto.shared.editing.ProofLanguages.DIR) }.getOrDefault(emptyList()))
+
+    fun setProofLanguage(code: String) {
+        if (code == ui.proofLanguage) return
+        saveUi(ui.copy(proofLanguage = code))
+        loadSpellingDictionary()
+    }
+
+    /** Descarga un diccionario del repositorio de LibreOffice a diccionarios/ y lo pone como idioma. */
+    fun downloadProofLanguage(d: com.procesadortexto.shared.editing.ProofLanguages.Downloadable) {
+        busy = true
+        scope.launch {
+            val r = withContext(Dispatchers.Default) {
+                runCatching {
+                    val (affUrl, dicUrl) = com.procesadortexto.shared.editing.ProofLanguages.urls(d)
+                    val aff = com.procesadortexto.shared.cloud.httpCall("GET", affUrl)
+                    val dic = com.procesadortexto.shared.cloud.httpCall("GET", dicUrl)
+                    if (!aff.ok || !dic.ok) error("el servidor ha respondido ${if (aff.ok) dic.code else aff.code}")
+                    storeProofLanguage(d.code, aff.body, dic.body)
+                }
+            }
+            busy = false
+            r.fold(
+                onSuccess = { setProofLanguage(d.code); show("${d.name}: diccionario descargado.") },
+                onFailure = { show("No se ha podido descargar el diccionario de ${d.name}: ${it.message}. Comprueba la conexión.", true) },
+            )
+        }
+    }
+
+    /** Añade un idioma desde una extensión de LibreOffice (.oxt) o un .zip con su .aff y su .dic. */
+    fun importProofLanguage() {
+        files.pickFile(listOf("application/vnd.openofficeorg.extension", "application/zip", "application/octet-stream")) { picked ->
+            picked ?: return@pickFile
+            scope.launch {
+                val r = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val (base, aff, dic) = com.procesadortexto.shared.editing.ProofLanguages.fromArchive(picked.read())
+                            ?: error("no tiene un .aff y un .dic")
+                        val code = Regex("[a-z]{2,3}(_[A-Z]{2})?").find(base)?.value ?: base
+                        storeProofLanguage(code, aff, dic)
+                        code
+                    }
+                }
+                r.fold(
+                    onSuccess = { setProofLanguage(it); show("Idioma añadido: ${com.procesadortexto.shared.editing.ProofLanguages.name(it)}.") },
+                    onFailure = { show("No se ha podido añadir ${picked.name}: ${it.message}", true) },
+                )
+            }
+        }
+    }
+
+    private fun storeProofLanguage(code: String, aff: ByteArray, dic: ByteArray) {
+        val dir = com.procesadortexto.shared.editing.ProofLanguages.DIR
+        storage.writeBytes("$dir/$code.aff", aff)
+        storage.writeBytes("$dir/$code.dic", dic)
+    }
+
+    /** Palabras del diccionario personal (diccionario.json). */
+    fun personalWords(): List<String> = config.userWords.sorted()
+
+    /** Quita [word] del diccionario personal. */
+    fun removeFromDictionary(word: String) = writeUserWords(config.userWords - word)
 
     private val proofCache = HashMap<String, List<com.procesadortexto.shared.editing.ProofIssue>>()
     private var proofCacheKey: Any? = null
@@ -327,17 +419,25 @@ class AppState(
         val e = editor ?: return emptyList()
         @Suppress("UNUSED_VARIABLE") val v = version + proofVersion
         if (e.story != null || (!ui.spellCheck && !ui.grammarCheck)) return emptyList()
+        // El idioma se ha cambiado en otra ventana: se carga el suyo.
+        if (loadedProofLanguage != null && loadedProofLanguage != ui.proofLanguage) loadSpellingDictionary()
         val key = Triple(config.userWords, ignoredProof.toList(), proofreader.words)
         if (key != proofCacheKey) {
             proofCache.clear()
             proofCacheKey = key
         }
-        if (proofCache.size > 5000) proofCache.clear()
+        // La barra de estado y los subrayados lo piden en la misma pasada: se calcula una vez.
+        val memo = listOf(e, e.revision, proofVersion, key, e.selection, skipTyping, contextMenuAt != null, ui.spellCheck, ui.grammarCheck)
+        if (memo == proofMemoKey) return proofMemo
+        proofMemoKey = memo
+        // Solo se guardan los textos que siguen en el documento: con miles de párrafos, vaciarla
+        // entera obligaba a revisarlo todo otra vez en cada tecla (RNF-001).
+        val kept = HashMap<String, List<com.procesadortexto.shared.editing.ProofIssue>>()
         val caret = e.selection.focus
         val out = ArrayList<Pair<Int, com.procesadortexto.shared.editing.ProofIssue>>()
         for (i in e.paragraphs.indices) {
             val text = runCatching { e.source(i).text }.getOrNull() ?: continue
-            val issues = proofCache.getOrPut(text) { proofreader.check(text) }
+            val issues = kept[text] ?: (proofCache[text] ?: proofreader.check(text)).also { kept[text] = it }
             for (x in issues) {
                 if (x.spelling && !ui.spellCheck) continue
                 if (!x.spelling && !ui.grammarCheck) continue
@@ -347,8 +447,14 @@ class AppState(
                 out += i to x
             }
         }
+        proofCache.clear()
+        proofCache.putAll(kept)
+        proofMemo = out
         return out
     }
+
+    private var proofMemoKey: Any? = null
+    private var proofMemo: List<Pair<Int, com.procesadortexto.shared.editing.ProofIssue>> = emptyList()
 
     fun proofMarks(): List<Pair<Selection, Boolean>> =
         proofIssues().map { (p, x) -> Selection(DocPos(p, x.start), DocPos(p, x.end)) to x.spelling }
@@ -389,7 +495,11 @@ class AppState(
     /** Agregar al diccionario (diccionario.json en la carpeta de configuración), en todas las ventanas. */
     fun addToDictionary(word: String) {
         contextMenuAt = null
-        val words = (config.userWords + word).sorted()
+        writeUserWords(config.userWords + word.trim())
+    }
+
+    private fun writeUserWords(set: Set<String>) {
+        val words = set.filter { it.isNotBlank() }.sorted()
         runCatching { storage.write(AppConfig.DICCIONARIO, Json.write(linkedMapOf("palabras" to words))) }
             .onFailure { return show("No se ha podido guardar ${AppConfig.DICCIONARIO}: ${it.message}", true) }
         loadConfig()
@@ -495,17 +605,35 @@ class AppState(
     /** Herramienta que ya usa [chord], si no es [command]. */
     fun shortcutOwner(chord: KeyChord, command: String): String? = config.shortcuts.commandFor(chord)?.takeIf { it != command }
 
-    /** Asigna [chord] a [command] (sustituye su atajo) y se lo quita a la herramienta que lo tuviera. */
-    fun assignShortcut(command: String, chord: KeyChord) {
+    /** Nombre de la tecla [key] en los atajos ("K", "F5", "Intro"…), o null si no sirve. */
+    fun keyName(key: Key): String? = chordKey(key)
+
+    /**
+     * Asigna [chord] a [command] (sustituye su atajo) y se lo quita a la herramienta que lo tuviera
+     * (Eliminar); con [swap] (Sustituir), esa herramienta pasa a usar el atajo que tenía [command].
+     */
+    fun assignShortcut(command: String, chord: KeyChord, swap: Boolean = false) {
         shortcutDialogFor = null
         val other = shortcutOwner(chord, command)
+        val mine = config.shortcuts.bindings[command].orEmpty().filter { it != chord }
         editConfigText(AppConfig.ATAJOS) { t ->
             var text = t
-            if (other != null) text = JsonText.setMember(text, listOf("atajos", other), config.shortcuts.bindings[other].orEmpty().filter { it != chord }.map { it.toString() })
+            if (other != null) {
+                val rest = config.shortcuts.bindings[other].orEmpty().filter { it != chord }
+                val given = if (swap) (mine.take(1) + rest).distinct() else rest
+                text = JsonText.setMember(text, listOf("atajos", other), given.map { it.toString() })
+            }
             JsonText.setMember(text, listOf("atajos", command), listOf(chord.toString()))
         }
         val name = CommandCatalog.info(command)?.label ?: command
-        show("$chord: $name" + (other?.let { "; se le ha quitado a ${CommandCatalog.info(it)?.label ?: it}" } ?: "") + ".")
+        val otherName = other?.let { CommandCatalog.info(it)?.label ?: it }
+        show(
+            "$chord: $name" + when {
+                other == null -> ""
+                swap && mine.isNotEmpty() -> "; ${mine.first()}: $otherName"
+                else -> "; se le ha quitado a $otherName"
+            } + ".",
+        )
     }
 
     private fun setShortcuts(command: String, chords: List<KeyChord>) {
@@ -998,7 +1126,13 @@ class AppState(
             }
             busy = false
             result.fold(
-                onSuccess = { show("PDF guardado: ${target.name}") },
+                onSuccess = {
+                    // El nombre es un vínculo que abre el PDF con la app predeterminada (Ocram, 2026-12-13).
+                    val at = target.location
+                    if (at != null && files.canOpenFile(at)) {
+                        showLink("PDF guardado: ", target.name) { if (!files.openFile(at, "application/pdf")) show("No hay ninguna app para abrir ${target.name}.", true) }
+                    } else show("PDF guardado: ${target.name}")
+                },
                 onFailure = { show("No se ha podido crear el PDF: ${it.message ?: it::class.simpleName}", error = true) },
             )
         }
@@ -2714,6 +2848,11 @@ class AppState(
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
         m["regla"] = CommandHandler(checked = { ui.ruler }) { saveUi(ui.copy(ruler = !ui.ruler)) }
+        // Vista > Revisión (RF-034, Ocram 2026-12-13): rojo, azul, diccionario personal e idioma.
+        m["revisarOrtografia"] = CommandHandler(checked = { ui.spellCheck }) { saveUi(ui.copy(spellCheck = !ui.spellCheck)) }
+        m["revisarGramatica"] = CommandHandler(checked = { ui.grammarCheck }) { saveUi(ui.copy(grammarCheck = !ui.grammarCheck)) }
+        m["diccionarioPersonal"] = CommandHandler { personalDictionaryDialog = true }
+        m["idiomaRevision"] = CommandHandler { proofLanguageDialog = true }
         // Botón a la derecha de las pestañas (RF-060): pantalla completa o con las barras del sistema.
         m["pantallaCompleta"] = CommandHandler(checked = { ui.fullScreen }) { saveUi(ui.copy(fullScreen = !ui.fullScreen)) }
         // Panel de navegación (RF-017) e Insertar símbolo (RF-042).

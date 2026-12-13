@@ -61,7 +61,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     var model: DocumentModel = DocxModelReader.read(document)
         private set
-    var pages: List<PageLayout> = LayoutEngine(fonts).layout(model)
+    /** Párrafos ya medidos, para no volver a partirlos en líneas en cada tecla (RNF-001). */
+    private val measureCache = com.procesadortexto.shared.layout.MeasureCache()
+
+    var pages: List<PageLayout> = LayoutEngine(fonts, measureCache).layout(model)
         private set
 
     /** Párrafos en orden de lectura (incluidos los de las tablas), por [ParagraphSource.index]. */
@@ -71,8 +74,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     var selection: Selection = Selection(firstPosition())
         private set
 
-    /** Hay cambios sin guardar. */
-    var modified: Boolean = false
+    /**
+     * Hay cambios sin guardar. Deshacer hasta donde se guardó lo deja otra vez sin cambios, como Word;
+     * modified = false marca ese punto (al guardar) y true lo fuerza (documento recuperado).
+     */
+    var modified: Boolean
+        get() = forcedModified || undoStack.lastOrNull() !== savedTop
+        set(v) {
+            forcedModified = v
+            if (!v) {
+                savedTop = undoStack.lastOrNull()
+                lastTyping = false // lo que se escriba después es otro paso de deshacer
+            }
+        }
+    private var forcedModified = false
+    private var savedTop: UndoRecord? = null
 
     /** Hubo alguna edición desde que se abrió (para saber qué partes pueden cambiar al guardar). */
     var everEdited: Boolean = false
@@ -166,7 +182,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun refresh() {
         if (deferRefresh) return
         model = DocxModelReader.read(document)
-        pages = LayoutEngine(fonts).layout(model)
+        pages = LayoutEngine(fonts, measureCache).layout(model)
         val st = story
         if (st != null && storyBlocks(st) == null) story = null
         paragraphs = flatten(story?.let { storyBlocks(it) } ?: model.blocks)
@@ -346,7 +362,6 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
         }
         redoStack.clear()
-        modified = true
         everEdited = true
         part?.let { editedStories += it }
         refresh()
@@ -399,7 +414,6 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     private fun afterHistory(sel: Selection) {
-        modified = true
         everEdited = true
         lastTyping = false
         pending = emptyMap()
@@ -679,6 +693,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 // Lo que se escribe justo detrás de un vínculo no forma parte de él, como en Word.
                 return insertBesideHyperlink(pos, linkBefore, OoxmlEdit.runOf(prev.node), text, after = true)
             }
+            // Detrás del resultado de un campo (referencia, número de título…), lo escrito va fuera
+            // del campo, como en Word; si no, se lo comería al actualizarlo.
+            if (prev != null && prev.kind == PieceKind.TEXT && prev.end == pos.offset) {
+                fieldEndingWith(prev.node, p)?.let { end -> return insertAfterField(pos, end, OoxmlEdit.runOf(prev.node), text) }
+            }
             if (prev == null) {
                 val next = src.pieces.firstOrNull { it.start == pos.offset }
                 val linkAfter = next?.let { enclosingHyperlink(it.node, p) }
@@ -712,6 +731,27 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         if (sb.isNotEmpty()) nodes += OoxmlEdit.newText(w, sb.toString())
         return insertNodesRaw(pos, nodes, text.length, format, src)
+    }
+
+    /** Run del fldChar end del campo cuyo resultado termina en el texto [t], o null. */
+    private fun fieldEndingWith(t: XmlElement, p: XmlElement): XmlElement? {
+        if (p.descendantsAndSelf().none { it.localName == "fldChar" }) return null
+        val f = fieldsIn(p).firstOrNull { f -> f.results.any { it === t } } ?: return null
+        val after = f.results.dropWhile { it !== t }.drop(1)
+        return f.endRun?.takeIf { after.all { OoxmlEdit.textOf(it).isEmpty() } }
+    }
+
+    /** Run nuevo con [text] justo detrás del campo que acaba en [endRun], con el formato de [ref]. */
+    private fun insertAfterField(pos: RawPos, endRun: XmlElement, ref: XmlElement?, text: String): RawPos {
+        val w = ns(pos.p)
+        val run = OoxmlEdit.newRun(w, ref?.let { child(it, "rPr") })
+        child(run, "rPr")?.let { rPr ->
+            child(rPr, "noProof")?.let { rPr.removeChild(it) }
+            if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+        }
+        run.addChild(OoxmlEdit.newText(w, text))
+        OoxmlEdit.insertAfter(endRun, run)
+        return RawPos(pos.p, pos.offset + text.length, pos.index)
     }
 
     /** Run nuevo con [text] al lado de un vínculo, con el formato de [ref] sin el estilo del vínculo. */

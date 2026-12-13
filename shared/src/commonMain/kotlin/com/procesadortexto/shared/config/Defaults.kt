@@ -112,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 11,
+  "version": 12,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   // "iconos" (RF-061): icono de cada comando. "#comando" = el de serie de otro comando; "disco.svg" =
   // un archivo de la carpeta iconos/; otro texto = un símbolo o emoji. Un archivo iconos/<comando>.svg,
@@ -122,10 +122,11 @@ internal object Defaults {
     {
       "nombre": "Archivo",
       "grupos": [
+        { "nombre": "Opciones", "botones": ["opciones"] },
         { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "abrirOneDrive", "recientes", "guardar", "guardarComo", "guardarOneDrive", "guardarComoPlantilla"] },
         { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
         { "nombre": "Versiones", "botones": ["historialVersiones"] },
-        { "nombre": "Configuración", "botones": ["opciones", "archivosConfiguracion"] }
+        { "nombre": "Configuración", "botones": ["archivosConfiguracion"] }
       ]
     },
     {
@@ -170,6 +171,7 @@ internal object Defaults {
         { "nombre": "Mostrar", "botones": ["panelNavegacion", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
         { "nombre": "Ventana", "botones": ["documentosAbiertos", "nuevaVentana"] },
+        { "nombre": "Revisión", "botones": ["revisarOrtografia", "revisarGramatica", "diccionarioPersonal", "idiomaRevision"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
       ]
     },

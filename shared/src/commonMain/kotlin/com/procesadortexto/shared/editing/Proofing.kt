@@ -1,7 +1,7 @@
 package com.procesadortexto.shared.editing
 
 /** Arreglo propuesto: sustituir [start, end) del párrafo por [text]; [label] es lo que se ve en el menú. */
-data class ProofFix(val label: String, val start: Int, val end: Int, val text: String)
+data class ProofFix(val label: String, val start: Int, val end: Int, val text: String, val personal: Boolean = false)
 
 /**
  * Fallo encontrado por el revisor (RF-034) en un párrafo: [start, end) se subraya en rojo
@@ -24,21 +24,53 @@ interface WordChecker {
  */
 class Proofreader(
     var words: WordChecker? = null,
+    /** Palabras del diccionario personal (diccionario.json): también se sugieren, marcadas. */
+    val personal: () -> Set<String> = { emptySet() },
     /** Palabras de "Agregar al diccionario" y de "Omitir todo", en minúsculas o tal cual. */
     val accepted: () -> Set<String> = { emptySet() },
 ) {
+    /** Reglas de gramática propias (son del español: con otro idioma solo hay ortografía). */
+    var grammarRules: Boolean = true
+
     fun check(text: String): List<ProofIssue> {
         val out = ArrayList<ProofIssue>()
-        out += grammar(text)
+        if (grammarRules) out += grammar(text)
         words?.let { out += spelling(text, it) }
         // Si una zona tiene ortografía y gramática a la vez, manda la ortografía (como Word).
         return out.filter { g -> g.spelling || out.none { s -> s.spelling && s.start < g.end && g.start < s.end } }.sortedBy { it.start }
     }
 
     /** Arreglos de [issue]: los de gramática ya vienen; los de ortografía son las sugerencias del diccionario. */
-    fun fixesFor(issue: ProofIssue, max: Int = 5): List<ProofFix> =
-        if (!issue.spelling) issue.fixes
-        else words?.suggest(issue.word, max).orEmpty().map { ProofFix(it, issue.start, issue.end, it) }
+    fun fixesFor(issue: ProofIssue, max: Int = 5): List<ProofFix> {
+        if (!issue.spelling) return issue.fixes
+        // Primero las del diccionario personal que se parecen (a 1 o 2 letras de distancia), como Word.
+        val w = issue.word.lowercase()
+        val mine = personal().map { it to editDistance(w, it.lowercase()) }
+            .filter { (p, d) -> d in 1..(if (w.length <= 4) 1 else 2) && p.lowercase() != w }
+            .sortedWith(compareBy({ it.second }, { it.first })).take(3).map { it.first }
+            .map { matchCase(issue.word, it) }
+        val dict = words?.suggest(issue.word, max).orEmpty().filter { d -> mine.none { it.equals(d, ignoreCase = true) } }
+        return mine.map { ProofFix(it, issue.start, issue.end, it, personal = true) } +
+            dict.take((max - mine.size).coerceAtLeast(2)).map { ProofFix(it, issue.start, issue.end, it) }
+    }
+
+    /** [word] con la mayúscula inicial de [model] (si el modelo la lleva y la palabra no). */
+    private fun matchCase(model: String, word: String): String =
+        if (model.firstOrNull()?.isUpperCase() == true && word.firstOrNull()?.isLowerCase() == true) word.replaceFirstChar { it.uppercaseChar() } else word
+
+    /** Distancia de edición con trasposición (Damerau-Levenshtein restringida). */
+    private fun editDistance(a: String, b: String): Int {
+        if (kotlin.math.abs(a.length - b.length) > 2) return 99
+        val d = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) d[i][0] = i
+        for (j in 0..b.length) d[0][j] = j
+        for (i in 1..a.length) for (j in 1..b.length) {
+            val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
+        }
+        return d[a.length][b.length]
+    }
 
     // ------------------------------------------------------------ Ortografía
 

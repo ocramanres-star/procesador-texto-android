@@ -34,7 +34,22 @@ import com.procesadortexto.shared.model.VerticalMerge
  * Todo se mide en puntos con las medidas de las fuentes ([com.procesadortexto.shared.fonts.TrueTypeFont]),
  * así que el resultado no depende del dispositivo ni del zoom (RF-036).
  */
-class LayoutEngine(private val fonts: FontCatalog) {
+/**
+ * Párrafos ya partidos en líneas en la maquetación anterior, para no volver a medirlos (RNF-001:
+ * con documentos de cientos de páginas, medir todo en cada tecla es lo que más tarda). Se usa un
+ * párrafo guardado solo si es el mismo w:p y su contenido, formato y ancho son iguales.
+ */
+class MeasureCache {
+    internal class Entry(val key: List<Any?>, val width: Float, val lines: List<LineBox>)
+
+    internal var settings: Any? = null
+    internal var entries = HashMap<Any, Entry>()
+    internal var next = HashMap<Any, Entry>()
+    var hits = 0
+        internal set
+}
+
+class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCache? = null) {
 
     fun layout(model: DocumentModel): List<PageLayout> = Run(model).execute()
 
@@ -439,6 +454,13 @@ class LayoutEngine(private val fonts: FontCatalog) {
         }
 
         fun execute(): List<PageLayout> {
+            // Lo guardado solo vale con los mismos ajustes del documento (tabulaciones, fuentes, modo).
+            cache?.takeIf { storyTop == null }?.let { c ->
+                val settings = listOf(model.defaultTabStop, model.fontGenerics, model.compatibilityMode, fonts)
+                if (c.settings != settings) { c.entries.clear(); c.settings = settings }
+                c.next = HashMap()
+                c.hits = 0
+            }
             val groups = sections()
             for ((index, group) in groups.withIndex()) {
                 val (section, blocks) = group
@@ -462,6 +484,8 @@ class LayoutEngine(private val fonts: FontCatalog) {
             endnotes?.let(::placeEndnotes)
             closePage()
             addStories()
+            // Para la próxima vez, solo los párrafos que siguen en el documento.
+            cache?.let { c -> if (storyTop == null) c.entries = c.next }
             return pages
         }
 
@@ -678,8 +702,51 @@ class LayoutEngine(private val fonts: FontCatalog) {
         // -------------------------------------------------------- Medir
 
         private fun measure(block: Block, width: Float): Measured = when (block) {
-            is Paragraph -> MParagraph(block, withBorders(block, breaker.lines(block, breaker.tokens(block), width)))
+            is Paragraph -> cachedLines(block, width)?.let { MParagraph(block, it) }
+                ?: MParagraph(block, withBorders(block, breaker.lines(block, breaker.tokens(block), width))).also { remember(block, width, it.lines) }
             is Table -> measureTable(block, width)
+        }
+
+        /** Lo que hace falta para que un párrafo se parta igual: texto, formato, número de lista. null = no se guarda. */
+        private fun fingerprint(p: Paragraph): List<Any?>? {
+            val out = ArrayList<Any?>(p.inlines.size * 2 + 4)
+            out += p.props
+            out += p.markProps
+            out += p.listLabel?.let { listOf(it.text, it.props, it.suffix) }
+            for (i in p.inlines) {
+                when (i) {
+                    is TextRun -> { out += i.text; out += i.props; out += i.pageField; out += i.single }
+                    is com.procesadortexto.shared.model.TabChar -> { out += '\t'; out += i.props }
+                    is com.procesadortexto.shared.model.LineBreak -> { out += '\n'; out += i.props }
+                    is com.procesadortexto.shared.model.PageBreak -> { out += '\u000C'; out += i.props }
+                    is com.procesadortexto.shared.model.ColumnBreak -> { out += '\u000B'; out += i.props }
+                    else -> return null // imágenes, ecuaciones…: se miden siempre
+                }
+            }
+            return out
+        }
+
+        private fun cachedLines(p: Paragraph, width: Float): List<LineBox>? {
+            val c = cache?.takeIf { storyTop == null } ?: return null
+            val src = p.source ?: return null
+            if (src.story != null) return null
+            val e = c.entries[src.element] ?: return null
+            if (e.width != width) return null
+            val key = fingerprint(p) ?: return null
+            if (key != e.key) return null
+            c.next[src.element] = e
+            c.hits++
+            val idx = src.index
+            return if (e.lines.all { it.paragraph == idx || it.paragraph < 0 }) e.lines
+            else e.lines.map { l -> if (l.paragraph < 0) l else LineBox(l.items, l.height, l.baseline, l.end, idx, l.srcFrom, l.srcTo, l.ascent, l.descent, l.emptyX) }
+        }
+
+        private fun remember(p: Paragraph, width: Float, lines: List<LineBox>) {
+            val c = cache?.takeIf { storyTop == null } ?: return
+            val src = p.source ?: return
+            if (src.story != null) return
+            val key = fingerprint(p) ?: return
+            c.next[src.element] = MeasureCache.Entry(key, width, lines)
         }
 
         /** Los bordes superior e inferior del párrafo añaden su grosor y su separación al alto. */

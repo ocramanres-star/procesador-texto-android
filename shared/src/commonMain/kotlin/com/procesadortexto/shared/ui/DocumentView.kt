@@ -388,7 +388,7 @@ private fun PageCanvas(
     val images = remember(page) {
         val map = HashMap<ImageItem, ImageBitmap?>()
         for (item in page.drawItems) {
-            if (item is ImageItem) map[item] = item.data?.let { runCatching { it.decodeToImageBitmap() }.getOrNull() }
+            if (item is ImageItem) map[item] = item.data?.let { DecodedImages.get(it) }
         }
         map
     }
@@ -855,5 +855,45 @@ private fun DrawScope.drawImageBorder(item: ImageItem, b: com.procesadortexto.sh
     when (b.compound) {
         "dbl" -> { rect(-w / 3f, w / 3f); rect(w / 3f, w / 3f) }
         else -> rect(0f, w)
+    }
+}
+
+/**
+ * Imágenes ya decodificadas (RNF-001): al escribir se maqueta de nuevo y cada página se vuelve a
+ * componer; sin esto, cada tecla decodificaba otra vez todas las fotos de las páginas a la vista.
+ * Se reducen a 4 megapíxeles como mucho y se guardan las últimas (hasta unos 48 megapíxeles).
+ */
+internal object DecodedImages {
+    private const val MAX_IMAGE_PIXELS = 4_000_000
+    private const val MAX_TOTAL_PIXELS = 48_000_000L
+    private class Key(val bytes: ByteArray) {
+        private val hash = run {
+            var h = bytes.size
+            val step = maxOf(1, bytes.size / 4096)
+            var i = 0
+            while (i < bytes.size) { h = h * 31 + bytes[i]; i += step }
+            h
+        }
+        override fun hashCode() = hash
+        override fun equals(other: Any?) = other is Key && (other.bytes === bytes || (other.hash == hash && other.bytes.contentEquals(bytes)))
+    }
+    private val cache = LinkedHashMap<Key, ImageBitmap?>()
+    private var total = 0L
+
+    fun get(bytes: ByteArray): ImageBitmap? {
+        val k = Key(bytes)
+        if (cache.containsKey(k)) {
+            val v = cache.remove(k)
+            cache[k] = v // la más reciente al final
+            return v
+        }
+        val img = runCatching { com.procesadortexto.shared.decodeImageScaled(bytes, MAX_IMAGE_PIXELS) }.getOrNull()
+        cache[k] = img
+        total += img?.let { it.width.toLong() * it.height } ?: 0L
+        while (total > MAX_TOTAL_PIXELS && cache.size > 1) {
+            val first = cache.keys.first()
+            total -= cache.remove(first)?.let { it.width.toLong() * it.height } ?: 0L
+        }
+        return img
     }
 }

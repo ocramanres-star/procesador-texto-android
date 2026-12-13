@@ -44,4 +44,22 @@ object SpellingDictionary {
             )
         }.also { es = it }
     }
+
+    private val others = HashMap<String, com.procesadortexto.shared.editing.Hunspell>()
+
+    /** Diccionario de [code]: el español incluido o el de la carpeta diccionarios/ de [storage] (RF-034). */
+    suspend fun load(code: String, storage: com.procesadortexto.shared.config.ConfigStorage): com.procesadortexto.shared.editing.Hunspell {
+        if (code == com.procesadortexto.shared.editing.ProofLanguages.BUILTIN) return spanish()
+        return mutex.withLock {
+            others[code] ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val dir = com.procesadortexto.shared.editing.ProofLanguages.DIR
+                val aff = storage.readBytes("$dir/$code.aff") ?: error("falta $dir/$code.aff")
+                val dic = storage.readBytes("$dir/$code.dic") ?: error("falta $dir/$code.dic")
+                com.procesadortexto.shared.editing.Hunspell(
+                    com.procesadortexto.shared.editing.ProofLanguages.decode(aff, aff),
+                    com.procesadortexto.shared.editing.ProofLanguages.decode(dic, aff),
+                )
+            }.also { others[code] = it }
+        }
+    }
 }

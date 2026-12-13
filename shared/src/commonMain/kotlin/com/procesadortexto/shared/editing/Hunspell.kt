@@ -139,41 +139,46 @@ class Hunspell(aff: String, dic: String) : WordChecker {
     // ------------------------------------------------------------ Sugerencias
 
     override fun suggest(word: String, max: Int): List<String> {
-        val out = LinkedHashSet<String>()
+        // Candidatos con su peso (menos = mejor): REP y MAP (fallos típicos, tildes), luego letra que
+        // falta, sobra o está al revés, y por último letra cambiada; a igual peso, más principio común.
+        val found = LinkedHashMap<String, Int>()
         val cap = word.firstOrNull()?.isUpperCase() == true
         val w = if (cap) word.lowercase() else word
-        fun tryAdd(c: String) {
-            if (out.size >= max * 3 || c == w) return
-            if (check(c)) out += c
+        fun tryAdd(c: String, weight: Int) {
+            if (c == w || found.size >= 200) return
+            val old = found[c]
+            if (old != null) { if (weight < old) found[c] = weight; return }
+            if (check(c)) found[c] = weight
         }
         // Nombre propio escrito en minúscula: "madrid" → "Madrid".
-        if (!cap) word.replaceFirstChar { it.uppercase() }.let { if (check(it)) out += it }
+        if (!cap) word.replaceFirstChar { it.uppercase() }.let { if (check(it)) found[it] = 0 }
         // REP: fallos habituales (v/b, ll/y, z/s…).
         for ((from, to) in rep) {
             var i = w.indexOf(from)
             while (i >= 0) {
-                tryAdd(w.substring(0, i) + to + w.substring(i + from.length))
+                tryAdd(w.substring(0, i) + to + w.substring(i + from.length), 0)
                 i = w.indexOf(from, i + 1)
             }
         }
         // MAP: tildes que faltan o sobran.
-        for (i in w.indices) for (m in maps) if (w[i] in m) for (c in m) if (c != w[i] && !c.isUpperCase()) tryAdd(w.substring(0, i) + c + w.substring(i + 1))
+        for (i in w.indices) for (m in maps) if (w[i] in m) for (c in m) if (c != w[i] && !c.isUpperCase()) tryAdd(w.substring(0, i) + c + w.substring(i + 1), 0)
         val letters = tryChars.filter { !it.isUpperCase() }.ifEmpty { "aeiosnrtlcdumpbgvfhzjqñyxk" }
-        // Una letra cambiada.
-        for (i in w.indices) for (c in letters) if (c != w[i]) tryAdd(w.substring(0, i) + c + w.substring(i + 1))
         // Dos letras al revés.
-        for (i in 0 until w.length - 1) tryAdd(w.substring(0, i) + w[i + 1] + w[i] + w.substring(i + 2))
-        // Una letra de más.
-        for (i in w.indices) tryAdd(w.removeRange(i, i + 1))
+        for (i in 0 until w.length - 1) tryAdd(w.substring(0, i) + w[i + 1] + w[i] + w.substring(i + 2), 1)
         // Una letra que falta.
-        for (i in 0..w.length) for (c in letters) tryAdd(w.substring(0, i) + c + w.substring(i))
+        for (i in 0..w.length) for (c in letters) tryAdd(w.substring(0, i) + c + w.substring(i), 1)
+        // Una letra de más.
+        for (i in w.indices) tryAdd(w.removeRange(i, i + 1), 1)
+        // Una letra cambiada.
+        for (i in w.indices) for (c in letters) if (c != w[i]) tryAdd(w.substring(0, i) + c + w.substring(i + 1), 2)
         // Dos palabras juntas.
         for (i in 2..w.length - 2) {
             val a = w.substring(0, i)
             val b = w.substring(i)
-            if (check(a) && check(b)) out += "$a $b"
+            if (check(a) && check(b)) found.putIfAbsent("$a $b", 3)
         }
-        // Las de menos cambios ya van primero (orden de generación); se respeta la mayúscula.
-        return out.take(max).map { if (cap) it.replaceFirstChar { c -> c.uppercase() } else it }
+        fun common(c: String): Int { var k = 0; while (k < c.length && k < w.length && c[k].lowercaseChar() == w[k]) k++; return k }
+        return found.entries.sortedWith(compareBy({ it.value }, { -common(it.key) })).take(max)
+            .map { it.key }.map { if (cap) it.replaceFirstChar { c -> c.uppercase() } else it }
     }
 }

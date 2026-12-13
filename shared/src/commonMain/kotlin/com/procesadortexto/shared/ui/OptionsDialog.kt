@@ -169,6 +169,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                     if (state.files.canPickConfigFolder) TextButton(onClick = { state.changeConfigFolder() }) { Text("Cambiar carpeta…", maxLines = 1) }
                     TextButton(onClick = { state.reloadConfig() }) { Text("Recargar archivos", maxLines = 1) }
+                    TextButton(onClick = { state.openConfigFolder() }) { Text("Abrir carpeta", maxLines = 1) }
                 }
                 Text("OneDrive (cuenta Microsoft)", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(

@@ -1,5 +1,7 @@
 package com.procesadortexto.shared
 
+import org.jetbrains.compose.resources.decodeToImageBitmap
+
 actual fun platformName(): String = "Escritorio (${System.getProperty("os.name")})"
 
 @androidx.compose.runtime.Composable
@@ -26,3 +28,6 @@ actual fun nowMillis(): Long = System.currentTimeMillis()
 
 actual fun formatDateTime(millis: Long): String =
     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", java.util.Locale("es", "ES")).format(java.util.Date(millis))
+
+actual fun decodeImageScaled(bytes: ByteArray, maxPixels: Int): androidx.compose.ui.graphics.ImageBitmap? =
+    runCatching { bytes.decodeToImageBitmap() }.getOrNull()
