@@ -758,6 +758,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             // Editar títulos y referencias cruzadas con el clic derecho (Ocram, 2026-12-14).
                             (if (state.editor?.crossRefAt() != null) listOf("modificarReferencia" to "Modificar referencia cruzada…") else emptyList()) +
                             (if (state.editor?.captionAt() != null) listOf("modificarTitulo" to "Modificar título…") else emptyList()) +
+                            // Insertar título también desde el clic derecho, como en Word (Ocram, 2026-12-14).
+                            (if (state.editor?.story == null) listOf("insertarTitulo" to "Insertar título…") else emptyList()) +
                             (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
                         val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.
