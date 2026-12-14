@@ -29,6 +29,21 @@
                 <data android:mimeType="application/vnd.ms-word.document.macroEnabled.12" />
             </intent-filter>
         </activity>
+        <!-- Copias que se envían a la app de OneDrive al guardar (RF-003). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.archivos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/archivos_enviados" />
+        </provider>
     </application>
+
+    <!-- Para saber si está la app de OneDrive (Android 11+ oculta las apps instaladas). -->
+    <queries>
+        <package android:name="com.microsoft.skydrive" />
+    </queries>
 
 </manifest>

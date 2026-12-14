@@ -110,7 +110,8 @@ class PagePointer(
     /** Con el dedo (los tiradores de una imagen se cogen con más holgura). */
     val touch: Boolean = false,
 ) {
-    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER }
+    /** LONG_PRESS: pulsación larga con el dedo (modo táctil, RF-048); los DRAG y RELEASE que siguen son suyos. */
+    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER, LONG_PRESS }
 }
 
 /** Lo que se dibuja encima de las páginas: selección y cursor (no se imprimen, RF-014). */
@@ -147,6 +148,8 @@ class Overlay(
     val storyPage: Int = -1,
     /** [story] es la parte de las notas al pie (RF-038), que se editan en su sitio como el cuerpo. */
     val notesStory: Boolean = false,
+    /** Modo táctil (RF-048): tiradores en los dos extremos de la selección. */
+    val touchHandles: Boolean = false,
 )
 
 /** Cursor (raya de [caret].height) y selección dentro de una ecuación, en puntos de su página. */
@@ -173,6 +176,8 @@ fun DocumentView(
     onPointer: (PagePointer) -> Unit = {},
     /** El dedo empieza donde se arrastra algo (un tirador): no desplaza, envía PRESS/DRAG/RELEASE. */
     capturesTouch: (PagePointer) -> Boolean = { false },
+    /** Zoom con pellizco de dos dedos (modo táctil, RF-052). */
+    pinchZoom: Boolean = false,
     dark: Boolean = false,
     /** Desplazamiento horizontal de las páginas (la regla, RF-054, lo sigue). */
     hScroll: ScrollState = rememberScrollState(),
@@ -188,17 +193,30 @@ fun DocumentView(
     // El dedo ha empezado sobre un tirador (imagen, tabla…): entonces no desplaza.
     val touchCaptured = remember { booleanArrayOf(false) }
     // Al cambiar el zoom, el documento queda centrado y en la misma zona vertical (Ocram, 2026-12-11).
+    // Con el pellizco (RF-052), lo que hay entre los dedos se queda bajo ellos.
     val lastZoom = remember { floatArrayOf(zoom) }
+    val pinchFocus = remember { arrayOfNulls<Offset>(1) }
     LaunchedEffect(zoom) {
         val before = lastZoom[0]
         if (before == zoom) return@LaunchedEffect
-        lastZoom[0] = zoom
         val first = listState.firstVisibleItemIndex
         val offset = listState.firstVisibleItemScrollOffset
+        val h = hScroll.value
         androidx.compose.runtime.withFrameNanos { }
-        listState.scrollToItem(first, (offset * zoom / before).roundToInt())
-        hScroll.scrollTo(hScroll.maxValue / 2)
+        val k = zoom / before
+        val focus = pinchFocus[0]
+        if (focus != null) {
+            listState.scrollToItem(first, ((offset + focus.y) * k - focus.y).roundToInt().coerceAtLeast(0))
+            hScroll.scrollTo(((h + focus.x) * k - focus.x).roundToInt().coerceIn(0, hScroll.maxValue))
+        } else {
+            listState.scrollToItem(first, (offset * k).roundToInt())
+            hScroll.scrollTo(hScroll.maxValue / 2)
+        }
+        // Solo cuando la vista ya está ajustada: si llega otro zoom antes, se ajusta desde aquí.
+        lastZoom[0] = zoom
+        pinchFocus[0] = null
     }
+    val pinchEnabled = rememberUpdatedState(pinchZoom)
     BoxWithConstraints(
         modifier = modifier
             .background(if (dark) DESK_COLOR_DARK else DESK_COLOR)
@@ -229,6 +247,43 @@ fun DocumentView(
             }
     ) {
         val viewport = maxWidth.value
+        // Pellizco con dos dedos (RF-052): solo cambia la vista; ni el cursor ni la selección.
+        val pinch = Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                    if (!pinchEnabled.value) continue
+                    val fingers = e.changes.filter { it.pressed && it.type == PointerType.Touch }
+                    if (fingers.size < 2) continue
+                    var previous = (fingers[0].position - fingers[1].position).getDistance()
+                    e.changes.forEach { it.consume() }
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val now = ev.changes.filter { it.pressed }
+                        if (now.size < 2) {
+                            ev.changes.forEach { it.consume() }
+                            break
+                        }
+                        val d = (now[0].position - now[1].position).getDistance()
+                        if (previous > 0f && d > 0f) {
+                            val next = (currentZoom.value * d / previous).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                            if (next != currentZoom.value) {
+                                pinchFocus[0] = (now[0].position + now[1].position) / 2f
+                                onZoomChange(next)
+                            }
+                        }
+                        previous = d
+                        ev.changes.forEach { it.consume() }
+                    }
+                    // Hasta levantar todos los dedos, nada (ni toques ni desplazamientos sueltos).
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        ev.changes.forEach { it.consume() }
+                        if (ev.changes.none { it.pressed }) break
+                    }
+                }
+            }
+        }
         // Dedo: arrastrar hacia los lados desplaza en horizontal (arriba y abajo lo hace la lista).
         // Va en la lista, no en las barras de desplazamiento, que tienen su propio arrastre.
         val touchPan = Modifier
@@ -266,7 +321,7 @@ fun DocumentView(
         val contentWidth = maxOf(viewport, widest)
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxHeight().then(touchPan).horizontalScroll(hScroll, enabled = false).width(contentWidth.dp),
+            modifier = Modifier.fillMaxHeight().then(pinch).then(touchPan).horizontalScroll(hScroll, enabled = false).width(contentWidth.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(PAGE_GAP_DP.dp),
             contentPadding = PaddingValues(vertical = 24.dp),
@@ -580,6 +635,14 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.5f * s, 1.5f * s)),
         )
     }
+    if (overlay.touchHandles && !sel.isCollapsed && cells == null) {
+        for ((k, pos) in listOf(sel.start, sel.end).withIndex()) {
+            val placed = map.find(pos) ?: continue
+            if (placed.page != page) continue
+            val l = placed.line
+            drawSelectionHandle(l.xOf(pos.offset) * s, (l.baseline + l.descent) * s, start = k == 0)
+        }
+    }
     if (overlay.caretOn && sel.isCollapsed) {
         val placed = map.find(sel.focus) ?: return
         if (placed.page != page) return
@@ -589,6 +652,23 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
         val bottom = (l.baseline + l.descent) * s
         drawLine(Color.Black, Offset(x, top), Offset(x, bottom), maxOf(1.5f, 0.75f * s))
     }
+}
+
+/** Radio de los tiradores de la selección táctil, en dp (RF-048). */
+const val TOUCH_HANDLE_DP = 11f
+
+private val TOUCH_HANDLE_COLOR = Color(0xFF1A73E8)
+
+/**
+ * Tirador de la selección como en Android: una gota bajo el extremo, con la punta en (x, y);
+ * el del inicio cuelga hacia la izquierda y el del final hacia la derecha.
+ */
+private fun DrawScope.drawSelectionHandle(x: Float, y: Float, start: Boolean) {
+    val r = TOUCH_HANDLE_DP * density
+    val cx = if (start) x - r else x + r
+    drawCircle(TOUCH_HANDLE_COLOR, r, Offset(cx, y + r))
+    // La esquina que apunta al texto.
+    drawRect(TOUCH_HANDLE_COLOR, Offset(if (start) x - r else x, y), Size(r, r))
 }
 
 private val HANDLE_COLOR = Color(0xFF5B6B7F)
@@ -749,12 +829,35 @@ private suspend fun PointerInputScope.pagePointerInput(
                     }
                     continue
                 }
-                // Dedo: se espera a levantarlo; si no se ha movido, es un toque.
+                // Dedo: se espera a levantarlo; si no se ha movido, es un toque. Si se deja quieto,
+                // es una pulsación larga: en modo táctil selecciona la palabra y, sin levantar el
+                // dedo, arrastrar amplía la selección (RF-048).
                 val down = change.position
+                val downTime = change.uptimeMillis
                 var moved = false
+                var longPress = false
+                var lastTime = downTime
                 while (true) {
-                    val e = awaitPointerEvent()
+                    val wait = viewConfiguration.longPressTimeoutMillis - (lastTime - downTime)
+                    val e = if (!moved && !longPress) withTimeoutOrNull(wait.coerceAtLeast(1L)) { awaitPointerEvent() } else awaitPointerEvent()
+                    if (e == null) {
+                        if (capturesTouch(make(PagePointer.Kind.LONG_PRESS, down, 1))) {
+                            longPress = true
+                            onPointer(make(PagePointer.Kind.LONG_PRESS, down, 1))
+                        } else moved = true
+                        continue
+                    }
                     val c = e.changes.firstOrNull { it.id == change.id } ?: break
+                    lastTime = c.uptimeMillis
+                    if (longPress) {
+                        c.consume()
+                        if (!c.pressed) {
+                            onPointer(make(PagePointer.Kind.RELEASE, c.position, 1))
+                            break
+                        }
+                        if (c.positionChanged()) onPointer(make(PagePointer.Kind.DRAG, c.position, 1))
+                        continue
+                    }
                     if ((c.position - down).getDistance() > viewConfiguration.touchSlop || c.isConsumed) moved = true
                     if (!c.pressed) {
                         if (!moved) onPointer(make(PagePointer.Kind.TAP, c.position, 1))

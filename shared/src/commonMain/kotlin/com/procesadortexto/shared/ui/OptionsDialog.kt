@@ -44,6 +44,19 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     var layout by remember { mutableStateOf(savedLayout) }
     var tab by remember { mutableStateOf(0) }
     var confirmRestore by remember { mutableStateOf(false) }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    var historyBytes by remember { mutableStateOf(state.historySize()) }
+    if (confirmClearHistory) ConfirmDialog(
+        title = "Vaciar historial",
+        message = "Se borrarán todas las versiones guardadas de todos los documentos. Los documentos no se tocan. No se puede deshacer.",
+        confirmLabel = "Vaciar",
+        onConfirm = {
+            confirmClearHistory = false
+            state.clearHistory()
+            historyBytes = state.historySize()
+        },
+        onDismiss = { confirmClearHistory = false },
+    )
     fun preview(new: UiConfig) {
         ui = new
         state.previewUi(new)
@@ -164,6 +177,14 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
             else -> {
                 Text("Historial de versiones: se guardan las ${ui.historyVersions} últimas copias de cada documento")
                 Slider(ui.historyVersions.toFloat(), { preview(ui.copy(historyVersions = it.roundToInt().coerceAtLeast(1))) }, valueRange = 1f..100f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Ocupa ${formatMegabytes(historyBytes)} de 500 MB. Se borra solo lo más antiguo al pasar de 500 MB y el historial de los documentos que no se abren en 90 días.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(enabled = historyBytes > 0, onClick = { confirmClearHistory = true }) { Text("Vaciar historial", maxLines = 1) }
+                }
                 Text("Carpeta de configuración", style = MaterialTheme.typography.titleSmall)
                 Text(state.configLocation, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
@@ -188,3 +209,9 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
 
 /** Distribución de teclado de fábrica (teclado.json). */
 private const val DEFAULT_LAYOUT = "es-ES"
+
+/** "12,3 MB" (con coma decimal, como en español). */
+internal fun formatMegabytes(bytes: Long): String {
+    val tenths = (bytes * 10 + 512 * 1024) / (1024 * 1024)
+    return "${tenths / 10},${tenths % 10} MB"
+}

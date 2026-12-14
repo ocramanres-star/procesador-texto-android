@@ -21,6 +21,9 @@ class PickedFile(
 class SaveTarget(val name: String, var location: String? = null, val place: String = "", val write: (ByteArray) -> Unit)
 
 /** Un archivo junto al documento (Exportar a PDF, RF-049): [exists] = ya hay uno con ese nombre. */
+/** El sitio del documento no deja escribirlo (solo lectura): al guardar se abre Guardar como. */
+class ReadOnlyLocationException(message: String) : Exception(message)
+
 class SiblingFile(val exists: Boolean, val target: SaveTarget)
 
 /**
@@ -82,4 +85,10 @@ interface FileAccess {
      * false si la plataforma no puede (p. ej. la carpeta privada de la app en Android).
      */
     fun openConfigFolder(storage: com.procesadortexto.shared.config.ConfigStorage): Boolean = false
+
+    /**
+     * Envía una copia de [bytes] como [name] a la app de OneDrive (Compartir → OneDrive), que deja
+     * elegir carpeta y sustituir el archivo. false si la plataforma no puede (RF-003, Ocram 2026-12-14).
+     */
+    fun sendToOneDrive(name: String, mimeType: String, bytes: ByteArray): Boolean = false
 }

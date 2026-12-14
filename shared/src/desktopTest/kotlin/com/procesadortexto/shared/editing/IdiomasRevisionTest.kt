@@ -36,7 +36,7 @@ class IdiomasRevisionTest {
 
     @Test
     fun cintaAntiguaRecibeOpcionesYRevision() {
-        val old = RibbonConfig.parse(Json.parse(Defaults.CINTA.replace("\"version\": 12", "\"version\": 11")
+        val old = RibbonConfig.parse(Json.parse(Defaults.CINTA.replace("\"version\": 13", "\"version\": 11")
             .replace("{ \"nombre\": \"Opciones\", \"botones\": [\"opciones\"] },", "")
             .replace("\"botones\": [\"archivosConfiguracion\"]", "\"botones\": [\"opciones\", \"archivosConfiguracion\"]")
             .replace("{ \"nombre\": \"Revisión\", \"botones\": [\"revisarOrtografia\", \"revisarGramatica\", \"diccionarioPersonal\", \"idiomaRevision\"] },", "")))

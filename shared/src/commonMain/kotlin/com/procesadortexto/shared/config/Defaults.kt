@@ -112,7 +112,7 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 12,
+  "version": 13,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
   // "iconos" (RF-061): icono de cada comando. "#comando" = el de serie de otro comando; "disco.svg" =
   // un archivo de la carpeta iconos/; otro texto = un símbolo o emoji. Un archivo iconos/<comando>.svg,
@@ -123,7 +123,7 @@ internal object Defaults {
       "nombre": "Archivo",
       "grupos": [
         { "nombre": "Opciones", "botones": ["opciones"] },
-        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "abrirOneDrive", "recientes", "guardar", "guardarComo", "guardarOneDrive", "guardarComoPlantilla"] },
+        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "abrirOneDrive", "recientes", "guardar", "guardarComo", "guardarComoPlantilla"] },
         { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
         { "nombre": "Versiones", "botones": ["historialVersiones"] },
         { "nombre": "Configuración", "botones": ["archivosConfiguracion"] }
@@ -162,7 +162,7 @@ internal object Defaults {
       "grupos": [
         { "nombre": "Índice", "botones": ["indice", "actualizarIndice"] },
         { "nombre": "Notas al pie", "botones": ["notaPie", "notaFinal"] },
-        { "nombre": "Títulos", "botones": ["insertarTitulo", "referenciaCruzada", "actualizarCampos"] }
+        { "nombre": "Títulos", "botones": ["insertarTitulo", "referenciaCruzada", "actualizarCampos", "administrarTitulos", "administrarReferencias"] }
       ]
     },
     {

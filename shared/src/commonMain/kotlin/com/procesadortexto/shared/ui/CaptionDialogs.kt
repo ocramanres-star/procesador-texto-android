@@ -27,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import com.procesadortexto.shared.editing.DocxEditor
 
 /** Lista desplegable sencilla de los cuadros de títulos. */
@@ -63,7 +65,7 @@ fun CaptionDialog(state: AppState) {
     val number = e.nextCaptionNumber(label, above)
     val accept = { state.insertCaption(label, extra, above) }
     val renaming = labelEdit == true
-    val problem = state.captionLabelProblem(labelName, except = if (renaming) label else null)
+    val problem = state.captionLabelProblem(labelName, except = if (renaming) label else null, allowExisting = renaming)
         ?.takeIf { !(renaming && labelName.trim() == label) }
     val applyLabel: () -> Unit = {
         if (problem == null) {
@@ -109,8 +111,10 @@ fun CaptionDialog(state: AppState) {
                 TextButton(enabled = problem == null, onClick = applyLabel) { Text("Aceptar") }
                 TextButton(onClick = { labelEdit = null }) { Text("Cancelar") }
             }
+            val merging = renaming && labelName.trim().let { n -> !n.equals(label, ignoreCase = true) && labels.any { it.equals(n, ignoreCase = true) } }
             if (renaming) Text(
-                "Cambia el rótulo en todos los títulos y referencias del documento.",
+                if (merging) "Ya existe \"${labelName.trim()}\": los títulos de \"$label\" se unirán a los suyos y se volverán a numerar."
+                else "Cambia el rótulo en todos los títulos y referencias del documento.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
             )
         }
@@ -128,30 +132,43 @@ fun CaptionDialog(state: AppState) {
  * para insertar varias, como Word; Cerrar lo cierra.
  */
 @Composable
-fun CrossReferenceDialog(state: AppState) {
+fun CrossReferenceDialog(state: AppState, replacing: DocxEditor.RefEntry? = null) {
     val e = state.editor ?: return
     val kinds = remember { listOf(DocxEditor.HEADING_KIND) + e.captionLabels() }
-    var kind by remember { mutableStateOf(kinds.first()) }
+    var kind by remember { mutableStateOf(replacing?.targetKind?.takeIf { it in kinds } ?: kinds.first()) }
     val contents = if (kind == DocxEditor.HEADING_KIND) {
         listOf(DocxEditor.RefContent.TEXT to "Texto del título", DocxEditor.RefContent.PAGE to "Número de página")
     } else {
         listOf(DocxEditor.RefContent.LABEL_NUMBER to "Rótulo y número solamente", DocxEditor.RefContent.TEXT to "Todo el título", DocxEditor.RefContent.PAGE to "Número de página")
     }
-    var content by remember(kind) { mutableStateOf(contents.first().first) }
+    var content by remember(kind) {
+        mutableStateOf(replacing?.content?.takeIf { c -> replacing.targetKind == kind && contents.any { it.first == c } } ?: contents.first().first)
+    }
     @Suppress("UNUSED_VARIABLE") val v = state.version
     val targets = e.crossRefTargets(kind)
-    var selected by remember(kind) { mutableStateOf(0) }
-    val insert = { targets.getOrNull(selected)?.let { state.insertCrossReference(kind, it, content) } }
+    var selected by remember(kind) {
+        mutableStateOf(replacing?.targetParagraph?.let { tp -> targets.indexOfFirst { it.paragraph == tp } }?.takeIf { it >= 0 } ?: 0)
+    }
+    val close = { if (replacing != null) state.crossRefEdit = null else state.crossRefDialog = false }
+    val insert = {
+        targets.getOrNull(selected)?.let {
+            if (replacing != null) state.replaceCrossReference(replacing, kind, it, content) else state.insertCrossReference(kind, it, content)
+        }
+    }
     MovableDialog(
-        title = "Referencia cruzada",
-        onDismiss = { state.crossRefDialog = false },
+        title = if (replacing != null) "Modificar referencia cruzada" else "Referencia cruzada",
+        onDismiss = { close() },
         onConfirm = { insert() },
         maxWidth = 620,
         buttons = {
-            TextButton(onClick = { state.crossRefDialog = false }) { Text("Cerrar") }
-            TextButton(enabled = targets.isNotEmpty(), onClick = { insert() }) { Text("Insertar") }
+            TextButton(onClick = { close() }) { Text(if (replacing != null) "Cancelar" else "Cerrar") }
+            TextButton(enabled = targets.isNotEmpty(), onClick = { insert() }) { Text(if (replacing != null) "Aceptar" else "Insertar") }
         },
     ) {
+        if (replacing?.broken == true) Text(
+            "Esta referencia ha perdido su destino (${replacing.bookmark}). Elige otro.",
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Pick("Tipo", kinds, kind) { kind = it }
             Pick("Insertar referencia a", contents.map { it.second }, contents.first { it.first == content }.second) { t ->
@@ -172,6 +189,150 @@ fun CrossReferenceDialog(state: AppState) {
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Modificar título (clic derecho en un título o desde Administrar títulos): rótulo y texto tras el número. */
+@Composable
+fun CaptionEditDialog(state: AppState, c: DocxEditor.CaptionEntry) {
+    val labels = remember { state.captionLabels().let { if (it.any { l -> l.equals(c.label, ignoreCase = true) }) it else listOf(c.label) + it } }
+    var label by remember { mutableStateOf(c.label) }
+    var text by remember { mutableStateOf(c.text) }
+    val accept = { state.editCaption(c, label, text) }
+    MovableDialog(
+        title = "Modificar título",
+        onDismiss = { state.captionEdit = null },
+        onConfirm = { accept() },
+        buttons = {
+            TextButton(onClick = { state.captionEdit = null }) { Text("Cancelar") }
+            TextButton(onClick = { accept() }) { Text("Aceptar") }
+        },
+    ) {
+        Pick("Rótulo", labels, label) { label = it }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it.replace("\n", " ") },
+            label = { Text("Título") },
+            prefix = { Text("$label ${c.number.ifBlank { "?" }}") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "Las referencias cruzadas a este título se actualizan al aceptar.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+        )
+    }
+}
+
+/** Fila seleccionable de las listas de los gestores. */
+@Composable
+private fun ManagerRow(text: String, detail: String?, selected: Boolean, warn: Boolean, onClick: () -> Unit, onDouble: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth()
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .pointerInput(onClick, onDouble) { detectTapGestures(onTap = { onClick() }, onDoubleTap = { onDouble() }) }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(text, maxLines = 1, color = if (warn) MaterialTheme.colorScheme.error else Color.Unspecified)
+        detail?.let { Text(it, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline) }
+    }
+}
+
+/**
+ * Administrar títulos (Referencias > Títulos, Ocram 2026-12-14): todos los títulos con buscador,
+ * Ir, Modificar y Eliminar, y los rótulos disponibles con cuántos títulos tiene cada uno.
+ * Los títulos vacíos (campos que quedaron al borrar uno) salen en rojo para poder quitarlos.
+ */
+@Composable
+fun CaptionManagerDialog(state: AppState) {
+    val e = state.editor ?: return
+    @Suppress("UNUSED_VARIABLE") val v = state.version
+    val all = remember(state.version) { e.captions() }
+    var query by remember { mutableStateOf("") }
+    val shown = all.filter { query.isBlank() || it.display.contains(query.trim(), ignoreCase = true) }
+    var selected by remember { mutableStateOf<Int?>(null) }
+    val current = shown.firstOrNull { it.index == selected }
+    val labels = remember(state.version) { state.captionLabels() }
+    MovableDialog(
+        title = "Administrar títulos",
+        onDismiss = { state.captionManager = false },
+        maxWidth = 640,
+        buttons = {
+            TextButton(enabled = current != null, onClick = { current?.let { state.deleteCaption(it); selected = null } }) { Text("Eliminar") }
+            TextButton(enabled = current != null, onClick = { current?.let { state.captionEdit = it } }) { Text("Modificar…") }
+            TextButton(enabled = current != null, onClick = { current?.let { state.goToField(it.paragraph, it.start) } }) { Text("Ir") }
+            TextButton(onClick = { state.captionManager = false }) { Text("Cerrar") }
+        },
+    ) {
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, label = { Text("Buscar") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Box(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.fillMaxWidth()) {
+                if (shown.isEmpty()) Text(if (all.isEmpty()) "No hay títulos en el documento." else "Ninguno coincide.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.outline)
+                for (c in shown) ManagerRow(
+                    c.display, "Párrafo ${c.paragraph + 1}", c.index == selected, c.empty,
+                    onClick = { selected = c.index }, onDouble = { state.goToField(c.paragraph, c.start) },
+                )
+            }
+        }
+        Text("Rótulos disponibles", style = MaterialTheme.typography.labelMedium)
+        Text(
+            labels.joinToString("   ") { l -> "$l (${all.count { it.label.equals(l, ignoreCase = true) }})" },
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "Para crear un rótulo o cambiarle el nombre en todos los títulos, usa Insertar título.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+        )
+    }
+}
+
+/**
+ * Administrar referencias cruzadas (Referencias > Títulos, Ocram 2026-12-14): todas, con lo que
+ * muestran y adónde apuntan; las que han perdido el destino salen en rojo. Ir, Modificar, Eliminar.
+ */
+@Composable
+fun CrossRefManagerDialog(state: AppState) {
+    val e = state.editor ?: return
+    @Suppress("UNUSED_VARIABLE") val v = state.version
+    val all = remember(state.version) { e.crossReferences() }
+    var query by remember { mutableStateOf("") }
+    val shown = all.filter { r -> query.isBlank() || listOfNotNull(r.shown, r.targetText).any { it.contains(query.trim(), ignoreCase = true) } }
+    var selected by remember { mutableStateOf<Int?>(null) }
+    val current = shown.firstOrNull { it.index == selected }
+    val kindName = mapOf(
+        DocxEditor.RefContent.TEXT to "texto",
+        DocxEditor.RefContent.LABEL_NUMBER to "rótulo y número",
+        DocxEditor.RefContent.PAGE to "número de página",
+    )
+    MovableDialog(
+        title = "Administrar referencias cruzadas",
+        onDismiss = { state.crossRefManager = false },
+        maxWidth = 640,
+        buttons = {
+            TextButton(enabled = current != null, onClick = { current?.let { state.deleteCrossReference(it); selected = null } }) { Text("Eliminar") }
+            TextButton(enabled = current != null, onClick = { current?.let { state.crossRefEdit = it } }) { Text("Modificar…") }
+            TextButton(enabled = current != null, onClick = { current?.let { state.goToField(it.paragraph, it.start) } }) { Text("Ir") }
+            TextButton(onClick = { state.crossRefManager = false }) { Text("Cerrar") }
+        },
+    ) {
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, label = { Text("Buscar") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        Box(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.fillMaxWidth()) {
+                if (shown.isEmpty()) Text(if (all.isEmpty()) "No hay referencias cruzadas en el documento." else "Ninguna coincide.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.outline)
+                for (r in shown) ManagerRow(
+                    "\u201C${r.shown.ifBlank { "(vacía)" }}\u201D → " + (r.targetText ?: "destino perdido"),
+                    "Párrafo ${r.paragraph + 1} · ${kindName[r.content]}",
+                    r.index == selected, r.broken,
+                    onClick = { selected = r.index }, onDouble = { state.goToField(r.paragraph, r.start) },
+                )
             }
         }
     }

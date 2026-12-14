@@ -94,14 +94,18 @@ fun Ribbon(
     val textStyle = TextStyle(fontFamily = font, fontSize = ui.textSize.sp)
     val buttonHeight = if (ui.touchMode) maxOf(ui.buttonSize, 48f) else ui.buttonSize
     val colors = MaterialTheme.colorScheme
-    Column(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
+    // Si la cinta no cabe (p. ej. en un móvil), la barra de arriba con el nombre del documento se
+    // desliza junto con ella, para no ocupar sitio y ver más herramientas (Ocram, 2026-12-13).
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
+    val full = maxWidth
+    Column(Modifier.mouseScroll()) {
         // Barra rápida, pestañas y nombre del documento.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            Modifier.widthIn(min = full).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
-                Modifier.weight(1f).mouseScroll(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (id in ribbon.quickAccess) {
@@ -141,6 +145,7 @@ fun Ribbon(
                     )
                 }
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
                 style = textStyle,
@@ -156,11 +161,12 @@ fun Ribbon(
                 size = if (ui.touchMode) 40.dp else 28.dp,
                 color = colors.onSurfaceVariant,
             ) { onCommand("pantallaCompleta") }
+            }
         }
         // Grupos de la pestaña elegida.
         val tab = tabs[selected]
         Row(
-            Modifier.fillMaxWidth().background(colors.surface).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp),
+            Modifier.widthIn(min = full).background(colors.surface).padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.Top,
         ) {
             tab.groups.forEachIndexed { gi, group ->
@@ -179,6 +185,7 @@ fun Ribbon(
                 }
             }
         }
+    }
     }
 }
 

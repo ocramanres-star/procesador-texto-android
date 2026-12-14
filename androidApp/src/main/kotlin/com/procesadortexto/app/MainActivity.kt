@@ -438,19 +438,34 @@ class MainActivity : ComponentActivity(), FileAccess {
             if (r.isSuccess) return
             if (first == null) first = r.exceptionOrNull()
         }
-        // Archivo de la galería de medios (content://media/…, p. ej. "Abrir con" desde Descargas): Android
-        // pide al usuario que deje modificarlo; con su permiso se vuelve a intentar.
-        if (!asked && uri.authority == android.provider.MediaStore.AUTHORITY && first is SecurityException && askMediaWrite(uri, first)) {
-            return writeUri(uri, bytes, asked = true)
+        // Archivo de la galería de medios (content://media/…, p. ej. abierto desde el explorador de archivos).
+        var mediaNote = ""
+        if (!asked && uri.authority == android.provider.MediaStore.AUTHORITY && first is SecurityException) {
+            val tried = ArrayList<String>()
+            // 1) Permiso del sistema para modificarlo (cuadro "¿Permitir que … modifique este archivo?"),
+            //    con su Uri y con la de Descargas/Archivos del mismo id.
+            for (u in mediaAlternatives(uri)) {
+                if (askMediaWrite(u, first, tried)) {
+                    if (runCatching { writeUri(u, bytes, asked = true) }.onFailure { tried += "escribir ${shortUri(u)}: ${it::class.simpleName}" }.isSuccess) return
+                }
+            }
+            // 2) Permiso, una sola vez, para la carpeta del archivo (como al exportar a PDF): se escribe por su nombre.
+            val r = runCatching { writeThroughFolder(uri, bytes) }
+            if (r.getOrNull() == true) return
+            val err = r.exceptionOrNull()
+            tried += if (err != null) "carpeta: ${err::class.simpleName} ${err.message}" else "carpeta: no elegida"
+            mediaNote = "; intentos: " + tried.joinToString("; ")
         }
         val where = placeOf(uri)
         // Datos para saber por qué falla (proveedor, lo que anuncia y el permiso que nos dio).
         val granted = contentResolver.persistedUriPermissions.firstOrNull { it.uri == uri }?.isWritePermission
             ?: (checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         val details = "detalles: ${uri.authority}; escritura anunciada: ${if (supportsWrite(uri)) "sí" else "no"}; " +
-            "permiso de escritura: ${if (granted) "sí" else "no"}; error: ${first?.let { it::class.simpleName + " " + it.message } ?: "?"}"
+            "permiso de escritura: ${if (granted) "sí" else "no"}; error: ${first?.let { it::class.simpleName + " " + it.message } ?: "?"}$mediaNote"
         val who = where.takeIf { it.isNotEmpty() && '.' !in it } ?: "Este proveedor"
-        if (!granted || !supportsWrite(uri)) error("$who no deja que otras apps modifiquen este archivo (solo lectura) [$details]")
+        if (!granted || !supportsWrite(uri) || mediaNote.isNotEmpty()) {
+            throw com.procesadortexto.shared.ReadOnlyLocationException("$who no deja que otras apps modifiquen este archivo (solo lectura) [$details]")
+        }
         throw IllegalStateException("No se puede escribir el archivo [$details]", first)
     }
 
@@ -465,21 +480,117 @@ class MainActivity : ComponentActivity(), FileAccess {
      * Pide al usuario permiso para modificar [uri] (cuadro del sistema "¿Permitir que … modifique
      * este archivo?") y espera su respuesta; se llama fuera del hilo de la interfaz, como write.
      */
-    private fun askMediaWrite(uri: Uri, error: Throwable): Boolean {
+    private fun askMediaWrite(uri: Uri, error: Throwable, tried: MutableList<String>): Boolean {
         val sender = when {
             android.os.Build.VERSION.SDK_INT >= 30 ->
-                runCatching { android.provider.MediaStore.createWriteRequest(contentResolver, listOf(uri)).intentSender }.getOrNull()
+                runCatching { android.provider.MediaStore.createWriteRequest(contentResolver, listOf(uri)).intentSender }
+                    .onFailure { tried += "permiso ${shortUri(uri)}: ${it::class.simpleName} ${it.message}" }.getOrNull()
             android.os.Build.VERSION.SDK_INT >= 29 && error is android.app.RecoverableSecurityException -> error.userAction.actionIntent.intentSender
-            else -> null
+            else -> null.also { tried += "permiso ${shortUri(uri)}: no disponible en Android ${android.os.Build.VERSION.SDK_INT}" }
         } ?: return false
         val grant = java.util.concurrent.CompletableFuture<Boolean>()
         runOnUiThread {
             mediaGrant = grant
             runCatching { mediaWriteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build()) }
-                .onFailure { grant.complete(false) }
+                .onFailure { tried += "cuadro ${shortUri(uri)}: ${it::class.simpleName}"; grant.complete(false) }
         }
-        return runCatching { grant.get(10, java.util.concurrent.TimeUnit.MINUTES) }.getOrDefault(false)
+        val ok = runCatching { grant.get(10, java.util.concurrent.TimeUnit.MINUTES) }.getOrDefault(false)
+        if (!ok) tried += "permiso ${shortUri(uri)}: denegado"
+        return ok
     }
+
+    private fun shortUri(uri: Uri) = uri.toString().removePrefix("content://media/")
+
+    /** [uri] y la misma entrada vista desde Descargas y desde Archivos (MediaStore), sin repetir. */
+    private fun mediaAlternatives(uri: Uri): List<Uri> {
+        val id = runCatching { android.content.ContentUris.parseId(uri) }.getOrDefault(-1L)
+        val out = linkedSetOf(uri)
+        if (id >= 0 && android.os.Build.VERSION.SDK_INT >= 29) {
+            out += android.content.ContentUris.withAppendedId(android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL), id)
+            out += android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL, id)
+        }
+        return out.toList()
+    }
+
+    /**
+     * Escribe el archivo de medios [uri] a través de su carpeta en el almacenamiento del dispositivo:
+     * si no hay permiso guardado para ella, lo pide una vez (selector de carpeta del sistema, abierto
+     * en esa carpeta) y lo recuerda. Devuelve false si el usuario no la elige.
+     */
+    private fun writeThroughFolder(uri: Uri, bytes: ByteArray): Boolean {
+        val (volume, relative, name) = mediaPlace(uri) ?: error("no se sabe en qué carpeta está")
+        val parentId = "$volume:" + relative.trim('/')
+        val docId = if (relative.trim('/').isEmpty()) "$volume:$name" else "$parentId/$name"
+        fun treeFor(): Uri? = contentResolver.persistedUriPermissions.firstOrNull { p ->
+            p.isWritePermission && runCatching { DocumentsContract.isTreeUri(p.uri) }.getOrDefault(false) &&
+                p.uri.authority == EXTERNAL_STORAGE && covers(DocumentsContract.getTreeDocumentId(p.uri), parentId)
+        }?.uri
+        val tree = treeFor() ?: run {
+            val picked = java.util.concurrent.CompletableFuture<Uri?>()
+            runOnUiThread {
+                folderGrant = picked
+                runCatching { mediaFolderLauncher.launch(DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE, parentId)) }
+                    .onFailure { picked.complete(null) }
+            }
+            runCatching { picked.get(10, java.util.concurrent.TimeUnit.MINUTES) }.getOrNull() ?: return false
+            treeFor() ?: error("la carpeta elegida no es la del archivo ($relative)")
+        }
+        val dest = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+        contentResolver.openOutputStream(dest, "wt")?.use { it.write(bytes) } ?: error("no se puede escribir")
+        return true
+    }
+
+    /** Volumen (como lo nombra el almacenamiento del dispositivo), carpeta relativa y nombre de un archivo de MediaStore. */
+    private fun mediaPlace(uri: Uri): Triple<String, String, String>? {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val cols = arrayOf(android.provider.MediaStore.MediaColumns.VOLUME_NAME, android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.provider.MediaStore.MediaColumns.DISPLAY_NAME)
+            runCatching {
+                contentResolver.query(uri, cols, null, null, null)?.use { c ->
+                    if (c.moveToFirst() && c.getString(1) != null && c.getString(2) != null) {
+                        val vol = c.getString(0).orEmpty()
+                        val volume = if (vol.isEmpty() || vol == android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY || vol == android.provider.MediaStore.VOLUME_EXTERNAL) "primary" else vol.uppercase()
+                        return Triple(volume, c.getString(1), c.getString(2))
+                    }
+                }
+            }
+        }
+        // Android 8-9 (o si falta RELATIVE_PATH): ruta completa del archivo.
+        @Suppress("DEPRECATION")
+        val path = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DATA), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: return null
+        val root = android.os.Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') + "/"
+        if (!path.startsWith(root)) return null
+        val rel = path.removePrefix(root)
+        return Triple("primary", rel.substringBeforeLast('/', ""), rel.substringAfterLast('/'))
+    }
+
+    // Carpeta de un archivo de medios que no se deja modificar (revisión 23 de la 0.29.0).
+    private var folderGrant: java.util.concurrent.CompletableFuture<Uri?>? = null
+    private val mediaFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { runCatching { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }
+        folderGrant?.complete(uri)
+        folderGrant = null
+    }
+
+    override fun sendToOneDrive(name: String, mimeType: String, bytes: ByteArray): Boolean = runCatching {
+        val dir = File(cacheDir, "enviar").apply { deleteRecursively(); mkdirs() }
+        val file = File(dir, name.replace('/', '_'))
+        file.writeBytes(bytes)
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.archivos", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, name)
+            clipData = android.content.ClipData.newRawUri(name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        // Directamente a la app de OneDrive; si no está, el menú Compartir del sistema.
+        val oneDrive = Intent(send).setPackage(ONEDRIVE_PACKAGE)
+        if (oneDrive.resolveActivity(packageManager) != null) startActivity(oneDrive)
+        else startActivity(Intent.createChooser(send, "Enviar a OneDrive"))
+        true
+    }.getOrDefault(false)
 
     /** El proveedor anuncia que el documento se puede escribir (FLAG_SUPPORTS_WRITE). */
     private fun supportsWrite(uri: Uri): Boolean = runCatching {
@@ -502,6 +613,7 @@ class MainActivity : ComponentActivity(), FileAccess {
         const val EXTRA_CONFIG_FILE = "archivoConfiguracion"
         const val EXTRA_OWN_WINDOW = "ventanaPropia"
         const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
+        const val ONEDRIVE_PACKAGE = "com.microsoft.skydrive"
         const val PREFS = "procesador"
         const val CRASH_FILE = "ultimo-error.txt"
         const val PREF_CONFIG_TREE = "carpetaConfiguracion"

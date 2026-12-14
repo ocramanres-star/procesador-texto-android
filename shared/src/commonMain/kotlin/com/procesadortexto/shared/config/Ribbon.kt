@@ -93,7 +93,7 @@ class RibbonConfig(
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 12
+        const val CURRENT_VERSION = 13
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
@@ -124,6 +124,9 @@ class RibbonConfig(
             NewButton(12, "Vista", "Revisión", "revisarGramatica", null),
             NewButton(12, "Vista", "Revisión", "diccionarioPersonal", null),
             NewButton(12, "Vista", "Revisión", "idiomaRevision", null),
+            // Gestores de títulos y referencias (Ocram, 2026-12-14).
+            NewButton(13, "Referencias", "Títulos", "administrarTitulos", null),
+            NewButton(13, "Referencias", "Títulos", "administrarReferencias", null),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
@@ -136,6 +139,8 @@ class RibbonConfig(
             // Ocram (2026-12-11): Recargar configuración pasa al panel Archivos de configuración (RF-025).
             RemovedButton(10, "Archivo", "Configuración", "recargarConfiguracion"),
             RemovedButton(12, "Archivo", "Configuración", "opciones"),
+            // Ocram (2026-12-14): un solo Guardar; con un documento de OneDrive abre el envío a OneDrive.
+            RemovedButton(13, "Archivo", "Documento", "guardarOneDrive"),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */

@@ -216,6 +216,7 @@ class AppState(
         message = text
         messageIsError = error
         messageLink = null
+        messageLinks = emptyList()
         messageId++
     }
 
@@ -227,6 +228,16 @@ class AppState(
     fun showLink(text: String, link: String, action: () -> Unit) {
         show(text)
         messageLink = link to action
+    }
+
+    /** Vínculos de un aviso con una lista (p. ej. los errores de Actualizar campos), uno por línea. */
+    var messageLinks by mutableStateOf<List<Pair<String, () -> Unit>>>(emptyList())
+        private set
+
+    /** Aviso de advertencia [text] con una lista de vínculos debajo. */
+    fun showLinks(text: String, links: List<Pair<String, () -> Unit>>) {
+        show(text, error = true)
+        messageLinks = links
     }
 
     private fun changed() {
@@ -742,6 +753,8 @@ class AppState(
                 }
                 setDocument(result)
                 if (result.writer != null) picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
+                // Su historial sigue vivo mientras se abra (se borra a los 90 días sin abrirlo, RF-032).
+                picked.location?.let { loc -> runCatching { documents.touchHistory(loc, com.procesadortexto.shared.nowMillis()) } }
                 recentsVersion++
                 show(if (result.editor.readOnly) "Este documento no se puede editar todavía: solo se muestra." else null, result.editor.readOnly)
             } catch (e: DocxException) {
@@ -893,6 +906,10 @@ class AppState(
     fun save(then: (() -> Unit)? = null) {
         val d = doc ?: return
         val writer = d.writer
+        if (writer == null && isOneDrive(d)) {
+            oneDriveSend = OneDriveSend(d, pdf = false)
+            return
+        }
         if (writer == null) {
             saveAs(then)
             return
@@ -962,6 +979,7 @@ class AppState(
                     // Historial (RF-032): cada guardado deja una copia en el almacenamiento de la app.
                     (newLocation ?: d.location)?.let { loc ->
                         runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions) }
+                        cleanHistory()
                     }
                     null
                 }
@@ -981,8 +999,19 @@ class AppState(
                     show("Guardado: $name.")
                     then?.invoke()
                 }
+            } catch (e: com.procesadortexto.shared.ReadOnlyLocationException) {
+                busy = false
+                if (isOneDrive(d)) {
+                    // OneDrive no deja que otras apps lo sobrescriban: se envía una copia a su app (Ocram, 2026-12-14).
+                    oneDriveSend = OneDriveSend(d, pdf = false)
+                } else {
+                    // Último recurso (revisión 23 de la 0.29.0): se abre Guardar como directamente.
+                    show("No se puede guardar en ${d.name}: ${e.message}. Elige dónde guardarlo.", true)
+                    saveAs()
+                }
             } catch (e: Exception) {
-                show("No se ha podido guardar en ${d.name}: ${e.message}. Prueba con Guardar como.", true)
+                if (isOneDrive(d)) { busy = false; oneDriveSend = OneDriveSend(d, pdf = false) }
+                else show("No se ha podido guardar en ${d.name}: ${e.message}. Prueba con Guardar como.", true)
             } finally {
                 busy = false
             }
@@ -1081,6 +1110,85 @@ class AppState(
     /** La carpeta del documento no admite crear archivos (o es nuevo): se ofrece elegir carpeta. */
     var pdfNeedsFolder by mutableStateOf(false)
 
+    // ------------------------------------------- Limpieza del historial (RF-032, Ocram 2026-12-14)
+
+    /** Tope de 500 MB y fuera los historiales de documentos sin abrir en 90 días; una vez por sesión y tras guardar. */
+    fun cleanHistory() {
+        runCatching { documents.cleanHistory(com.procesadortexto.shared.nowMillis()) }
+    }
+
+    /** Espacio que ocupa el historial, en bytes (Opciones > Archivos). */
+    fun historySize(): Long = runCatching { documents.historySize() }.getOrDefault(0L)
+
+    fun clearHistory() {
+        runCatching { documents.clearHistory() }
+        show("Historial vaciado.")
+    }
+
+    // ------------------------------------------- Enviar a OneDrive (RF-003, Ocram 2026-12-14)
+
+    /** Documento abierto desde OneDrive con el selector del sistema (no por Microsoft Graph). */
+    fun isOneDrive(d: OpenDocument): Boolean =
+        d.place == "OneDrive" && d.location?.startsWith(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME) != true
+
+    /** Cuadro Guardar en OneDrive abierto: el documento y si se envía el PDF en vez del .docx. */
+    class OneDriveSend(val doc: OpenDocument, val pdf: Boolean)
+
+    var oneDriveSend by mutableStateOf<OneDriveSend?>(null)
+
+    private val oneDriveFoldersPath = "onedrive/carpetas.json"
+
+    /** Carpeta de OneDrive que se usó la última vez para el documento de [location] ("" si ninguna). */
+    fun oneDriveFolder(location: String?): String {
+        if (location == null) return ""
+        val map = runCatching { dataStore.read(oneDriveFoldersPath)?.decodeToString()?.let { Json.parse(it) } as? Map<*, *> }.getOrNull()
+        return (map?.get(location) as? String) ?: (map?.get("") as? String).orEmpty()
+    }
+
+    private fun rememberOneDriveFolder(location: String?, folder: String) {
+        val map = LinkedHashMap<String, Any?>()
+        runCatching { (dataStore.read(oneDriveFoldersPath)?.decodeToString()?.let { Json.parse(it) } as? Map<*, *>)?.forEach { (k, v) -> map[k.toString()] = v } }
+        if (location != null) map[location] = folder
+        map[""] = folder // la última, para documentos nuevos
+        runCatching { dataStore.write(oneDriveFoldersPath, Json.write(map).encodeToByteArray()) }
+    }
+
+    /**
+     * Envía la copia a la app de OneDrive: recuerda la carpeta, la copia al portapapeles (para
+     * pegarla en el buscador de OneDrive) y lo dice en el aviso. El .docx queda como guardado.
+     */
+    fun sendToOneDrive(send: OneDriveSend, folder: String) {
+        oneDriveSend = null
+        val d = send.doc
+        rememberOneDriveFolder(d.location, folder.trim())
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    if (send.pdf) com.procesadortexto.shared.export.PdfExport.create(d.editor.pages, d.name.substringBeforeLast('.'))
+                    else d.editor.document.save()
+                }
+            }
+            busy = false
+            val bytes = result.getOrElse { return@launch show("No se ha podido preparar el archivo: ${it.message}", true) }
+            val name = if (send.pdf) com.procesadortexto.shared.export.PdfExport.pdfName(d.name) else d.name
+            val mime = if (send.pdf) "application/pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            if (!files.sendToOneDrive(name, mime, bytes)) return@launch show("No se ha podido abrir la app de OneDrive.", true)
+            if (folder.isNotBlank()) runCatching { clipboard?.setText(folder.trim()) }
+            if (!send.pdf) {
+                d.savedBytes = bytes
+                d.location?.let { loc -> runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions) } }
+                documents.clearAutosave(d.slot)
+                d.autosavedRevision = d.editor.revision
+                d.editor.modified = false
+                changed()
+            }
+            show(
+                "Enviado a OneDrive: $name. " + if (folder.isNotBlank()) "Elige la carpeta ${folder.trim()} (copiada al portapapeles) y sustituye el archivo." else "Elige su carpeta y sustituye el archivo.",
+            )
+        }
+    }
+
     /** Imprimir a PDF: el usuario elige carpeta y nombre. */
     fun printToPdf() {
         val d = doc ?: return
@@ -1102,6 +1210,8 @@ class AppState(
         }
         files.siblingFile(location, com.procesadortexto.shared.export.PdfExport.pdfName(d.name)) { s ->
             when {
+                // OneDrive no deja crear archivos: el PDF también se envía a su app.
+                s == null && isOneDrive(d) -> oneDriveSend = OneDriveSend(d, pdf = true)
                 s == null -> pdfNeedsFolder = true
                 s.exists -> confirmReplacePdf = s
                 else -> writePdf(s.target)
@@ -2089,6 +2199,36 @@ class AppState(
     var captionDialog by mutableStateOf(false)
     var crossRefDialog by mutableStateOf(false)
 
+    /** Gestores de títulos y de referencias cruzadas (Referencias > Títulos) y los cuadros Modificar. */
+    var captionManager by mutableStateOf(false)
+    var crossRefManager by mutableStateOf(false)
+    var captionEdit by mutableStateOf<DocxEditor.CaptionEntry?>(null)
+    var crossRefEdit by mutableStateOf<DocxEditor.RefEntry?>(null)
+
+    /** Lleva el cursor a [offset] del párrafo [paragraph] y lo muestra. */
+    fun goToField(paragraph: Int, offset: Int) {
+        val e = editor ?: return
+        if (paragraph !in e.paragraphs.indices) return
+        e.select(Selection(com.procesadortexto.shared.editing.DocPos(paragraph, offset.coerceAtMost(e.paragraphLength(paragraph)))))
+        desiredX = null
+        keepView = false
+        changed()
+    }
+
+    fun editCaption(c: DocxEditor.CaptionEntry, label: String, text: String) {
+        captionEdit = null
+        editing { editCaption(c, label, text) }
+    }
+
+    fun deleteCaption(c: DocxEditor.CaptionEntry) { editing { deleteCaption(c) } }
+
+    fun deleteCrossReference(r: DocxEditor.RefEntry) { editing { deleteCrossReference(r) } }
+
+    fun replaceCrossReference(r: DocxEditor.RefEntry, kind: String, target: DocxEditor.RefTarget, content: DocxEditor.RefContent) {
+        crossRefEdit = null
+        editing { replaceCrossReference(r, kind, target, content) }
+    }
+
     fun insertCaption(label: String, extra: String, above: Boolean) {
         captionDialog = false
         editing { insertCaption(label, extra, above) }
@@ -2108,11 +2248,12 @@ class AppState(
     }
 
     /** Problema con el nombre de rótulo [name], o null si vale (el campo SEQ no admite espacios). */
-    fun captionLabelProblem(name: String, except: String? = null): String? {
+    fun captionLabelProblem(name: String, except: String? = null, allowExisting: Boolean = false): String? {
         val n = name.trim()
         return when {
             n.isEmpty() -> "Escribe un nombre."
             n.any { it.isWhitespace() || it == '"' || it == '\\' } -> "El rótulo no puede tener espacios, comillas ni barras invertidas."
+            allowExisting -> null
             captionLabels().any { it.equals(n, ignoreCase = true) && !it.equals(except, ignoreCase = true) } -> "Ya existe un rótulo con ese nombre."
             else -> null
         }
@@ -2131,7 +2272,8 @@ class AppState(
      */
     fun renameCaptionLabel(old: String, new: String): Boolean {
         val name = new.trim()
-        if (captionLabelProblem(name, except = old) != null || name == old) return false
+        // Se puede renombrar a un rótulo que ya existe: los títulos se unen y se renumeran.
+        if (captionLabelProblem(name, except = old, allowExisting = true) != null || name == old) return false
         if (editor?.captionLabels()?.any { it.equals(old, ignoreCase = true) } == true) editing { renameCaptionLabel(old, name) }
         for ((k, v) in renamedCaptionLabels.toMap()) if (v.equals(old, ignoreCase = true)) renamedCaptionLabels[k] = name
         renamedCaptionLabels[old.lowercase()] = name
@@ -2829,7 +2971,24 @@ class AppState(
         // Títulos (pies de figura y tabla) y referencias cruzadas (RF-043).
         // Actualizar campos (F9): numeración de títulos y referencias cruzadas (RF-043).
         m["actualizarCampos"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) {
-            if (!editing { updateFields() }) show("Los títulos y las referencias ya estaban al día.")
+            val changed = editing { updateFields() }
+            // Lo que no se puede arreglar al actualizar, con un vínculo a cada sitio (Ocram, 2026-12-14).
+            val problems = editor?.fieldProblems().orEmpty()
+            when {
+                problems.isNotEmpty() -> showLinks(
+                    (if (problems.size == 1) "Hay un problema" else "Hay ${problems.size} problemas") + " con los campos:",
+                    problems.map { pr -> "${pr.message}, párrafo ${pr.paragraph + 1}" to { goToField(pr.paragraph, pr.offset) } },
+                )
+                !changed -> show("Los títulos y las referencias ya estaban al día.")
+            }
+        }
+        m["administrarTitulos"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { captionManager = true }
+        m["administrarReferencias"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { crossRefManager = true }
+        m["modificarTitulo"] = CommandHandler(enabled = { canEdit() && version.let { editor?.let { it.story == null && it.captionAt() != null } } == true }) {
+            captionEdit = editor?.captionAt()
+        }
+        m["modificarReferencia"] = CommandHandler(enabled = { canEdit() && version.let { editor?.let { it.story == null && it.crossRefAt() != null } } == true }) {
+            crossRefEdit = editor?.crossRefAt()
         }
         m["insertarTitulo"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { captionDialog = true }
         m["referenciaCruzada"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { crossRefDialog = true }
@@ -2979,9 +3138,23 @@ class AppState(
         val text = e.selectedText()
         // Con su formato, para pegarlo igual dentro de la app (RF-005, RF-039).
         copiedRich = if (text.isNotEmpty()) e.copyRich()?.let { it to text } else null
-        if (text.isNotEmpty()) clipboard?.setText(text)
-        else if (copiedImage != null) clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it })
+        if (text.length > SYSTEM_CLIP_LIMIT) {
+            // Android pasa el portapapeles entre apps en bloques de 1 MB como mucho: con más, copiar
+            // se atasca y pegar cierra la app (revisión 34 de la 0.29.0). Se queda solo en la app.
+            val mark = "[${e.selectedParagraphCount()} párrafos copiados en el procesador de texto: demasiado texto para el portapapeles del sistema; se pegan solo dentro de la app]"
+            copiedRich = copiedRich?.let { it.first to mark }
+            bigTextClip = text.takeIf { copiedRich == null }?.let { mark to it }
+            runCatching { clipboard?.setText(mark) }
+            show("Hay mucho texto copiado: se puede pegar dentro de la app, pero no en otras apps.")
+            return
+        }
+        bigTextClip = null
+        if (text.isNotEmpty()) runCatching { clipboard?.setText(text) }
+        else if (copiedImage != null) runCatching { clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it }) }
     }
+
+    /** Texto muy largo copiado sin formato (marca que se puso en el portapapeles y el texto). */
+    private var bigTextClip: Pair<String, String>? = null
 
     /** Lo último copiado con formato y su texto (si el portapapeles ya tiene otro texto, no se usa). */
     private var copiedRich: Pair<DocxEditor.RichClip, String>? = null
@@ -2994,6 +3167,7 @@ class AppState(
         copiedRich?.takeIf { text != null && it.second.replace("\r\n", "\n") == text.replace("\r\n", "\n") }?.first
 
     private var copiedImage: ByteArray? = null
+    private val SYSTEM_CLIP_LIMIT = 200_000
     private var copiedDrawing: Pair<com.procesadortexto.shared.docx.xml.XmlElement, DocxEditor>? = null
     private var copiedImageMark: String? = null
 
@@ -3004,11 +3178,18 @@ class AppState(
 
     fun paste(mode: PasteMode = PasteMode.KEEP_SOURCE) {
         if (!canEdit()) return
-        val text = clipboard?.getText()
+        // Leer un portapapeles enorme de otra app puede fallar: mejor un aviso que un cierre.
+        val read = runCatching { clipboard?.getText() }
+        if (read.isFailure) {
+            show("No se puede leer el portapapeles (¿demasiado texto?): ${read.exceptionOrNull()?.let { it::class.simpleName }}", true)
+            return
+        }
+        var text = read.getOrNull()
+        bigTextClip?.let { (mark, big) -> if (text == mark) text = big }
         // Texto copiado en la app: con su formato (Ctrl+V = mantener formato de origen, como Word).
         val rich = richClip(text)
         if (rich != null && mode != PasteMode.TEXT_ONLY) {
-            editing { pasteRich(rich, keepSource = mode == PasteMode.KEEP_SOURCE) }
+            withMemoryGuard { editing { pasteRich(rich, keepSource = mode == PasteMode.KEEP_SOURCE) } }
             return
         }
         // Lo copiado aquí mismo manda; si no, una imagen copiada en otra app (RF-012).
@@ -3031,7 +3212,23 @@ class AppState(
             files.clipboardImage()?.let { insertImages(listOf(it)); return }
             return
         }
-        editing { type(text) }
+        withMemoryGuard { editing { type(text) } }
+    }
+
+    /**
+     * Pegar muchísimo texto puede agotar la memoria: en vez de cerrarse, la app deshace el pegado
+     * y lo avisa (revisión 34 de la 0.29.0).
+     */
+    private fun withMemoryGuard(block: () -> Unit) {
+        val before = editor?.revision
+        try {
+            block()
+        } catch (e: OutOfMemoryError) {
+            val ed = editor
+            if (ed != null && ed.revision != before) runCatching { ed.undo() }
+            changed()
+            show("No hay memoria suficiente para pegar tanto texto de una vez. Pégalo en partes más pequeñas.", true)
+        }
     }
 
     // ------------------------------------------------------------ Imágenes (RF-012, RF-027)
@@ -3243,6 +3440,11 @@ class AppState(
 
     /** El dedo empieza sobre un tirador: el arrastre cambia el tamaño en vez de desplazar. */
     fun capturesTouch(p: PagePointer): Boolean {
+        // Modo táctil (RF-048): la pulsación larga selecciona y los tiradores de la selección se arrastran.
+        if (ui.touchMode && editor != null) {
+            if (p.kind == PagePointer.Kind.LONG_PRESS) return true
+            if (touchHandleAt(p) != null) return true
+        }
         if (!canEdit()) return false
         val (page, y) = pageOf(p)
         if (imageHandleAt(page, p.x, y, touch = true) != null) return true
@@ -3794,6 +3996,86 @@ class AppState(
     private var tableDrag: TableZone? = null
 
     /** Página y y del puntero, siguiendo a otras páginas si se sale de la suya. */
+    // ------------------------------------------------ Selección táctil (RF-048)
+
+    /** Tirador que se arrastra (0 = inicio, 1 = final) y el extremo que se queda quieto. */
+    private var touchHandleDrag: Int? = null
+    private var touchHandleFixed: DocPos? = null
+
+    /** Radio de los tiradores en puntos del documento con el zoom actual. */
+    private fun touchHandleRadiusPt(): Float = TOUCH_HANDLE_DP / (zoom * PT_TO_DP)
+
+    /** Tirador de la selección (0 = inicio, 1 = final) bajo el dedo, o null. */
+    private fun touchHandleAt(p: PagePointer): Int? {
+        val e = editor ?: return null
+        val sel = e.selection
+        if (sel.isCollapsed || e.selectedCellParagraphs() != null) return null
+        val map = caretMap ?: return null
+        val (page, y) = pageOf(p)
+        val r = touchHandleRadiusPt()
+        var best: Int? = null
+        var bestD = Float.MAX_VALUE
+        for ((k, pos) in listOf(sel.start, sel.end).withIndex()) {
+            val placed = map.find(pos) ?: continue
+            if (placed.page != page) continue
+            val l = placed.line
+            val cx = l.xOf(pos.offset) + if (k == 0) -r else r
+            val cy = l.baseline + l.descent + r
+            val d = kotlin.math.hypot(p.x - cx, y - cy)
+            if (d < r * 2.4f && d < bestD) { best = k; bestD = d }
+        }
+        return best
+    }
+
+    /** Pulsación larga, arrastre tras ella y tiradores, solo en modo táctil. true = atendido. */
+    private fun touchPointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        if (!ui.touchMode) return false
+        when (p.kind) {
+            PagePointer.Kind.LONG_PRESS -> {
+                val pos = hit(p) ?: return true
+                composer.reset()
+                desiredX = null
+                contextMenuAt = null
+                touchHandleDrag = null
+                val sel = e.wordSelection(pos)
+                // Arrastrar sin levantar el dedo amplía por palabras (DRAG normal con dragMode 2).
+                dragMode = 2
+                dragAnchor = sel
+                e.select(sel)
+                keepView = true
+                changed()
+                return true
+            }
+            PagePointer.Kind.PRESS -> {
+                if (!p.touch) return false
+                val h = touchHandleAt(p) ?: return false
+                touchHandleDrag = h
+                touchHandleFixed = if (h == 0) e.selection.end else e.selection.start
+                return true
+            }
+            PagePointer.Kind.DRAG -> {
+                if (touchHandleDrag == null) return false
+                val fixed = touchHandleFixed ?: return true
+                // El dedo tapa el tirador, que cuelga bajo la línea: se mira un poco más arriba.
+                val up = (TOUCH_HANDLE_DP + 10f) / (zoom * PT_TO_DP)
+                val shifted = PagePointer(p.page, p.x, p.y - up, p.kind, p.clicks, false, false, p.gapPt, p.viewX, p.viewY, touch = true)
+                val pos = hit(shifted) ?: return true
+                if (pos != fixed) e.select(Selection(fixed, pos))
+                keepView = true
+                changed()
+                return true
+            }
+            PagePointer.Kind.RELEASE -> {
+                if (touchHandleDrag == null) return false
+                touchHandleDrag = null
+                touchHandleFixed = null
+                return true
+            }
+            else -> return false
+        }
+    }
+
     private fun pageOf(p: PagePointer): Pair<Int, Float> {
         val e = editor ?: return p.page to p.y
         var page = p.page
@@ -3861,6 +4143,7 @@ class AppState(
             hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
             return
         }
+        if (touchPointer(p)) return
         if (storyPointer(p)) return
         if (editor?.story == null && imagePointer(p)) return
         if (editor?.story == null && equationPointer(p)) return
@@ -3938,6 +4221,7 @@ class AppState(
                 e.select(if (unit.start < a.start) Selection(a.end, unit.start) else Selection(a.start, maxOf(unit.end, a.end)))
             }
             PagePointer.Kind.RELEASE -> applyBrush()
+            PagePointer.Kind.LONG_PRESS, PagePointer.Kind.HOVER -> {}
             PagePointer.Kind.SECONDARY -> {
                 // Clic derecho fuera de la selección coloca el cursor (como Word) y abre el menú.
                 val s = e.selection

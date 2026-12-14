@@ -88,7 +88,7 @@ class DocumentStore(private val store: AppDataStore) {
     // ------------------------------------------------------------ Historial de versiones (RF-032)
 
     /** Carpeta del historial de un documento: una clave estable a partir de su ubicación. */
-    private fun folder(location: String): String = "historial/" + key(location)
+    private fun folder(location: String): String = "$HISTORY/" + key(location)
 
     fun versions(location: String): List<SavedVersion> {
         val text = store.read(folder(location) + "/" + INDEX)?.decodeToString() ?: return emptyList()
@@ -113,10 +113,91 @@ class DocumentStore(private val store: AppDataStore) {
         val kept = all.take(keep.coerceAtLeast(1))
         for (old in all.drop(kept.size)) store.delete("$dir/${old.file}")
         store.write("$dir/$INDEX", Json.write(kept.map { linkedMapOf("archivo" to it.file, "fecha" to it.time.toDouble(), "tamano" to it.size.toDouble(), "nota" to it.note) }).encodeToByteArray())
+        touchHistory(location, time)
         return v
     }
 
     fun versionBytes(location: String, version: SavedVersion): ByteArray? = store.read(folder(location) + "/" + version.file)
+
+    // ---------------------------------------- Limpieza del historial (RF-032, Ocram 2026-12-14)
+
+    private fun readIndex(key: String): List<SavedVersion> {
+        val text = store.read("$HISTORY/$key/$INDEX")?.decodeToString() ?: return emptyList()
+        return runCatching {
+            (Json.parse(text) as List<*>).mapNotNull { e ->
+                val m = e as? Map<*, *> ?: return@mapNotNull null
+                SavedVersion(m["archivo"] as? String ?: return@mapNotNull null, (m["fecha"] as? Double)?.toLong() ?: 0L, (m["tamano"] as? Double)?.toInt() ?: 0, m["nota"] as? String ?: "")
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeIndex(key: String, list: List<SavedVersion>) {
+        if (list.isEmpty()) { store.delete("$HISTORY/$key/$INDEX"); store.delete("$HISTORY/$key"); return }
+        store.write("$HISTORY/$key/$INDEX", Json.write(list.map { linkedMapOf("archivo" to it.file, "fecha" to it.time.toDouble(), "tamano" to it.size.toDouble(), "nota" to it.note) }).encodeToByteArray())
+    }
+
+    private fun lastOpened(): MutableMap<String, Long> {
+        val text = store.read(OPENED)?.decodeToString() ?: return LinkedHashMap()
+        return runCatching { (Json.parse(text) as Map<*, *>).entries.associate { (k, v) -> k.toString() to ((v as? Double)?.toLong() ?: 0L) }.toMutableMap() }
+            .getOrDefault(LinkedHashMap())
+    }
+
+    /** Apunta que el documento de [location] se ha abierto en [time] (su historial no caduca). */
+    fun touchHistory(location: String, time: Long) {
+        val map = lastOpened()
+        map[key(location)] = time
+        store.write(OPENED, Json.write(map.mapValues { it.value.toDouble() }).encodeToByteArray())
+    }
+
+    /** Bytes que ocupa todo el historial. */
+    fun historySize(): Long = store.listDirs(HISTORY).sumOf { k -> store.list("$HISTORY/$k").sumOf { store.size("$HISTORY/$k/$it") } }
+
+    /** Borra todo el historial ("Vaciar historial" de Opciones > Archivos). */
+    fun clearHistory() {
+        for (k in store.listDirs(HISTORY)) {
+            for (f in store.list("$HISTORY/$k")) store.delete("$HISTORY/$k/$f")
+            store.delete("$HISTORY/$k")
+        }
+        store.delete(OPENED)
+    }
+
+    /**
+     * Borra el historial de los documentos que no se han abierto en [maxAgeDays] días y, si
+     * aun así pasa de [maxBytes], las versiones más antiguas de todos hasta quedar por debajo.
+     * Devuelve los bytes liberados.
+     */
+    fun cleanHistory(now: Long, maxBytes: Long = MAX_HISTORY_BYTES, maxAgeDays: Int = HISTORY_DAYS): Long {
+        val opened = lastOpened()
+        var freed = 0L
+        val keys = store.listDirs(HISTORY)
+        val alive = HashMap<String, MutableList<SavedVersion>>()
+        for (k in keys) {
+            val list = readIndex(k)
+            val last = maxOf(opened[k] ?: 0L, list.maxOfOrNull { it.time } ?: 0L)
+            if (now - last > maxAgeDays * DAY_MS) {
+                for (f in store.list("$HISTORY/$k")) { freed += store.size("$HISTORY/$k/$f"); store.delete("$HISTORY/$k/$f") }
+                store.delete("$HISTORY/$k")
+                opened.remove(k)
+            } else alive[k] = list.toMutableList()
+        }
+        var total = alive.entries.sumOf { (k, l) -> l.sumOf { store.size("$HISTORY/$k/${it.file}") } }
+        if (total > maxBytes) {
+            val oldest = alive.flatMap { (k, l) -> l.map { k to it } }.sortedBy { it.second.time }
+            val changed = HashSet<String>()
+            for ((k, v) in oldest) {
+                if (total <= maxBytes) break
+                val size = store.size("$HISTORY/$k/${v.file}")
+                store.delete("$HISTORY/$k/${v.file}")
+                alive[k]!!.remove(v)
+                total -= size
+                freed += size
+                changed += k
+            }
+            for (k in changed) writeIndex(k, alive[k]!!)
+        }
+        store.write(OPENED, Json.write(opened.mapValues { it.value.toDouble() }).encodeToByteArray())
+        return freed
+    }
 
     companion object {
         const val RECENTS = "recientes.json"
@@ -126,6 +207,11 @@ class DocumentStore(private val store: AppDataStore) {
         const val AUTOSAVE_META = "autoguardado/datos.json"
         const val INDEX = "indice.json"
         const val MAX_RECENTS = 20
+        const val HISTORY = "historial"
+        const val OPENED = "historial-abiertos.json"
+        const val MAX_HISTORY_BYTES = 500L * 1024 * 1024
+        const val HISTORY_DAYS = 90
+        const val DAY_MS = 24L * 60 * 60 * 1000
 
         /** Clave de carpeta: hash FNV-1a de 64 bits de la ubicación, en hexadecimal. */
         fun key(location: String): String {

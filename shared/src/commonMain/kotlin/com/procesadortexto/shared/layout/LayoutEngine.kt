@@ -39,12 +39,29 @@ import com.procesadortexto.shared.model.VerticalMerge
  * con documentos de cientos de páginas, medir todo en cada tecla es lo que más tarda). Se usa un
  * párrafo guardado solo si es el mismo w:p y su contenido, formato y ancho son iguales.
  */
-class MeasureCache {
-    internal class Entry(val key: List<Any?>, val width: Float, val lines: List<LineBox>)
+class MeasureCache(
+    /**
+     * Piezas colocadas (palabras y espacios) que puede guardar como mucho: cada una ocupa unos
+     * 200 bytes. Por omisión, una sexta parte de la memoria de la app, para que un documento
+     * enorme no la agote (revisión 34 de la 0.29.0); lo que no cabe se mide cada vez.
+     */
+    private val budget: Long = maxOf(100_000L, com.procesadortexto.shared.maxMemoryBytes() / 6 / 200),
+) {
+    internal class Entry(val key: List<Any?>, val width: Float, val lines: List<LineBox>) {
+        val size: Int = lines.sumOf { it.items.size } + lines.size
+    }
 
     internal var settings: Any? = null
     internal var entries = HashMap<Any, Entry>()
     internal var next = HashMap<Any, Entry>()
+    internal var nextSize = 0L
+
+    /** Guarda [e] para la próxima maquetación si cabe en el presupuesto. */
+    internal fun keep(key: Any, e: Entry) {
+        if (nextSize + e.size > budget) return
+        next[key] = e
+        nextSize += e.size
+    }
     var hits = 0
         internal set
 }
@@ -459,6 +476,7 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
                 val settings = listOf(model.defaultTabStop, model.fontGenerics, model.compatibilityMode, fonts)
                 if (c.settings != settings) { c.entries.clear(); c.settings = settings }
                 c.next = HashMap()
+                c.nextSize = 0
                 c.hits = 0
             }
             val groups = sections()
@@ -734,7 +752,7 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
             if (e.width != width) return null
             val key = fingerprint(p) ?: return null
             if (key != e.key) return null
-            c.next[src.element] = e
+            c.keep(src.element, e)
             c.hits++
             val idx = src.index
             return if (e.lines.all { it.paragraph == idx || it.paragraph < 0 }) e.lines
@@ -746,7 +764,7 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
             val src = p.source ?: return
             if (src.story != null) return
             val key = fingerprint(p) ?: return
-            c.next[src.element] = MeasureCache.Entry(key, width, lines)
+            c.keep(src.element, MeasureCache.Entry(key, width, lines))
         }
 
         /** Los bordes superior e inferior del párrafo añaden su grosor y su separación al alto. */

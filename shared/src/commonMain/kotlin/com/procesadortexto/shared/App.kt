@@ -154,6 +154,8 @@ fun App(
     }
     // Revisor ortográfico (RF-034): el diccionario se carga en segundo plano.
     LaunchedEffect(state) { state.loadSpellingDictionary() }
+    // Historial (RF-032): tope de 500 MB y fuera lo de documentos sin abrir en 90 días, al empezar.
+    LaunchedEffect(state) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.cleanHistory() } }
     // Autoguardado (RF-004): cada 30 s, una copia de recuperación si hay cambios sin guardar.
     LaunchedEffect(state) {
         while (true) {
@@ -294,6 +296,11 @@ fun App(
             state.oneDriveMode?.let { com.procesadortexto.shared.ui.OneDriveDialog(state, it) }
             if (state.captionDialog) com.procesadortexto.shared.ui.CaptionDialog(state)
             if (state.crossRefDialog) com.procesadortexto.shared.ui.CrossReferenceDialog(state)
+            state.oneDriveSend?.let { com.procesadortexto.shared.ui.OneDriveSendDialog(state, it) }
+            if (state.captionManager) com.procesadortexto.shared.ui.CaptionManagerDialog(state)
+            if (state.crossRefManager) com.procesadortexto.shared.ui.CrossRefManagerDialog(state)
+            state.captionEdit?.let { com.procesadortexto.shared.ui.CaptionEditDialog(state, it) }
+            state.crossRefEdit?.let { com.procesadortexto.shared.ui.CrossReferenceDialog(state, replacing = it) }
             state.styleEdit?.let { com.procesadortexto.shared.ui.StyleFormDialog(state, it) }
             state.styleOverwrite?.let { com.procesadortexto.shared.ui.StyleOverwriteDialog(state, it) }
             state.paragraphDialog?.let {
@@ -452,7 +459,18 @@ private fun Banners(state: AppState) {
                     .verticalScroll(androidx.compose.foundation.rememberScrollState()),
             ) {
                 val link = state.messageLink
-                if (link != null) {
+                val links = state.messageLinks
+                if (links.isNotEmpty()) {
+                    Column {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        for ((label, action) in links) Text(
+                            label,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                            modifier = Modifier.clickable { action() },
+                        )
+                    }
+                } else if (link != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
                         Text(
@@ -678,6 +696,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     dropCaret = state.imageDropCaret,
                     equationFrame = state.editingEquationFrame(),
                     equationCaret = state.equationCaret()?.let { (c, sel) -> EquationCaret(c, sel, caretOn && focused) },
+                    touchHandles = state.ui.touchMode && state.equationEdit == null,
                     cropFull = if (state.cropMode) state.selectedImageItem()?.let { (p, it) -> state.uncroppedFrame(p, it) } else null,
                     pointerIcon = state.hoverImage?.let { (hx, hy) -> com.procesadortexto.shared.imagePointerIcon(hx, hy) }
                         ?: PointerIcon.Default.takeIf { state.hoverOnImage } ?: when (state.hoverZone) {
@@ -691,6 +710,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     state.onPointer(it)
                 },
                 capturesTouch = state::capturesTouch,
+                pinchZoom = state.ui.touchMode,
                 dark = state.ui.dark,
                 hScroll = hScroll,
                 verticalScrollbar = state.ui.verticalScrollbar,
@@ -735,6 +755,9 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
                             (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
                             (if (!onToc && state.editor?.inUpdatableField() == true) listOf("actualizarCampos" to "Actualizar campo") else emptyList()) +
+                            // Editar títulos y referencias cruzadas con el clic derecho (Ocram, 2026-12-14).
+                            (if (state.editor?.crossRefAt() != null) listOf("modificarReferencia" to "Modificar referencia cruzada…") else emptyList()) +
+                            (if (state.editor?.captionAt() != null) listOf("modificarTitulo" to "Modificar título…") else emptyList()) +
                             (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
                         val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.

@@ -81,4 +81,48 @@ class TitulosReferenciasTest {
         e.insertCrossReference(DocxEditor.HEADING_KIND, t[0], DocxEditor.RefContent.TEXT)
         assertEquals("Ver Introducción", e.texts()[1])
     }
+
+    /** Revisión 2 de la 0.29.0: borrar el texto de un título no deja un campo SEQ fantasma. */
+    @Test
+    fun borrarElTextoDeUnTituloNoDejaCampoFantasma() {
+        val e = blank()
+        e.type("A\nB\nVer ")
+        e.select(Selection(DocPos(0, 1))); e.insertCaption("Ilustración", " uno", above = false)
+        e.select(Selection(DocPos(2, 1))); e.insertCaption("Ilustración", " dos", above = false)
+        val p = e.paragraphs.size - 1
+        e.select(Selection(DocPos(p, e.paragraphLength(p))))
+        e.insertCrossReference("Ilustración", e.crossRefTargets("Ilustración")[1], DocxEditor.RefContent.LABEL_NUMBER)
+        assertEquals("Ver Ilustración 2", e.texts().last())
+        // Borra todo el texto del primer título (queda el párrafo vacío).
+        e.select(Selection(DocPos(1, 0), DocPos(1, e.paragraphLength(1)))); e.deleteSelection()
+        assertEquals("", e.texts()[1])
+        assertEquals(1, Regex("SEQ Ilustración").findAll(e.body()).count())
+        assertEquals(listOf("Ilustración 2 dos"), e.crossRefTargets("Ilustración").map { it.text })
+        assertTrue(e.updateFields())
+        assertEquals("Ilustración 1 dos", e.texts()[3])
+        assertEquals("Ver Ilustración 1", e.texts().last())
+        // Y borrar un título entero (párrafo incluido) también renumera.
+        e.undo(); e.undo()
+        e.select(Selection(DocPos(1, 0), DocPos(2, 0))); e.deleteSelection()
+        e.updateFields()
+        assertEquals(listOf("A", "B", "Ilustración 1 dos", "Ver Ilustración 1"), e.texts())
+    }
+
+    /** Revisión 6 de la 0.29.0: cambiar el rótulo no borra el texto que versiones anteriores dejaron dentro del campo. */
+    @Test
+    fun cambiarRotuloConservaTextoDentroDelCampo() {
+        val e = blank()
+        e.type("A\nVer ")
+        e.select(Selection(DocPos(0, 1))); e.insertCaption("Ilustración", "", above = false)
+        e.select(Selection(DocPos(2, 4)))
+        e.insertCrossReference("Ilustración", e.crossRefTargets("Ilustración")[0], DocxEditor.RefContent.LABEL_NUMBER)
+        // Como lo escribía la 0.28.0: " Gráfico" dentro del resultado del campo SEQ.
+        val root = e.document.mainDocument!!.root
+        val one = root.descendantsAndSelf().first { it.localName == "t" && OoxmlEdit.textOf(it) == "1" }
+        OoxmlEdit.setText(one, "1 Gráfico")
+        assertTrue(e.renameCaptionLabel("Ilustración", "Figura"))
+        assertEquals("Figura 1 Gráfico", e.texts()[1])
+        assertEquals("Ver Figura 1", e.texts()[2])
+        assertEquals(listOf("Figura 1 Gráfico"), e.crossRefTargets("Figura").map { it.text })
+    }
 }

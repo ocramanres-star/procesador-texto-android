@@ -27,6 +27,9 @@ expect fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer
 /** Hora actual en milisegundos desde 1970 (autoguardado, recientes e historial). */
 expect fun nowMillis(): Long
 
+/** Memoria máxima que puede usar la app (para no agotarla con documentos enormes). */
+expect fun maxMemoryBytes(): Long
+
 /** Fecha y hora locales para mostrar ("10/12/2026 09:41"). */
 expect fun formatDateTime(millis: Long): String
 

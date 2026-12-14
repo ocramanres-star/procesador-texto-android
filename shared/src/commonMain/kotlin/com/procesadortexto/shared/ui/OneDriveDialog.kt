@@ -127,3 +127,38 @@ fun OneDriveDialog(state: AppState, mode: OneDriveMode) {
         }
     }
 }
+
+/**
+ * Guardar en OneDrive (Ocram, 2026-12-14): OneDrive no deja que otras apps sobrescriban sus
+ * archivos, así que Guardar envía una copia a la app de OneDrive. Recuerda la carpeta de cada
+ * documento y la copia al portapapeles para buscarla allí.
+ */
+@Composable
+fun OneDriveSendDialog(state: AppState, send: AppState.OneDriveSend) {
+    var folder by remember { mutableStateOf(state.oneDriveFolder(send.doc.location)) }
+    val go = { state.sendToOneDrive(send, folder) }
+    MovableDialog(
+        title = if (send.pdf) "Enviar el PDF a OneDrive" else "Guardar en OneDrive",
+        onDismiss = { state.oneDriveSend = null },
+        onConfirm = { go() },
+        buttons = {
+            TextButton(onClick = { state.oneDriveSend = null }) { Text("Cancelar") }
+            TextButton(onClick = { go() }) { Text("Enviar a OneDrive") }
+        },
+    ) {
+        Text(
+            "OneDrive no deja que otras apps guarden encima de sus archivos. Se abrirá la app de OneDrive con una copia " +
+                "de \"${if (send.pdf) com.procesadortexto.shared.export.PdfExport.pdfName(send.doc.name) else send.doc.name}\": " +
+                "elige la carpeta y, si pregunta, sustituye el archivo.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedTextField(
+            value = folder,
+            onValueChange = { folder = it.replace("\n", "") },
+            label = { Text("Carpeta en OneDrive (se recuerda para este documento)") },
+            placeholder = { Text("Por ejemplo: Documentos/Clases") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}

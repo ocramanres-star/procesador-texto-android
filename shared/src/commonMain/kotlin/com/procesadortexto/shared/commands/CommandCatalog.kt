@@ -131,6 +131,10 @@ object CommandCatalog {
         CommandInfo("notaFinal", "Insertar nota al final", null, "RF-038"),
         CommandInfo("archivosConfiguracion", "Archivos de configuración…", null, "RF-025"),
         CommandInfo("referenciaCruzada", "Referencia cruzada", null, "RF-043"),
+        CommandInfo("administrarTitulos", "Administrar títulos", null, "RF-043"),
+        CommandInfo("administrarReferencias", "Administrar referencias", null, "RF-043"),
+        CommandInfo("modificarTitulo", "Modificar título…", null, "RF-043"),
+        CommandInfo("modificarReferencia", "Modificar referencia cruzada…", null, "RF-043"),
         // Vista
         CommandInfo("panelNavegacion", "Panel de navegación", null, "RF-017"),
         CommandInfo("panelSimbolos", "Símbolos de ecuación", null, "RF-021"),

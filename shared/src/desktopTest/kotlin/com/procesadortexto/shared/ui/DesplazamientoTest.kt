@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.dp
 import com.procesadortexto.shared.docx.BlankDocument
@@ -66,5 +67,34 @@ class DesplazamientoTest {
         }
         waitForIdle()
         assertTrue(h.value > atWheel, "rueda: ${h.value} <= $atWheel")
+    }
+
+    /** RF-052: pellizco con dos dedos en modo táctil, dentro de los límites de RF-036; sin modo táctil no hace nada. */
+    @Test
+    fun zoomConPellizco() = runComposeUiTest {
+        val list = LazyListState()
+        var zoom by mutableStateOf(1f)
+        var touch by mutableStateOf(true)
+        setContent {
+            DocumentView(pages, zoom, { zoom = it }, list, Modifier.size(400.dp, 500.dp), pinchZoom = touch)
+        }
+        waitForIdle()
+        fun pinch(from: Float, to: Float) = onRoot().performTouchInput {
+            pinch(Offset(200f - from, 250f), Offset(200f - to, 250f), Offset(200f + from, 250f), Offset(200f + to, 250f), 400)
+        }
+        pinch(20f, 120f)
+        waitForIdle()
+        assertTrue(zoom > 2f, "separar: $zoom")
+        pinch(20f, 190f); pinch(20f, 190f); pinch(20f, 190f)
+        waitForIdle()
+        assertTrue(zoom <= 5f && zoom > 4.9f, "máximo: $zoom")
+        repeat(4) { pinch(190f, 5f) }
+        waitForIdle()
+        assertTrue(zoom >= 0.1f && zoom < 0.11f, "mínimo: $zoom")
+        touch = false
+        waitForIdle()
+        pinch(20f, 150f)
+        waitForIdle()
+        assertTrue(zoom < 0.11f, "sin modo táctil: $zoom")
     }
 }
