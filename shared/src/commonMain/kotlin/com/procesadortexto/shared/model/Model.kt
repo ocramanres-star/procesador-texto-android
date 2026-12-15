@@ -22,6 +22,28 @@ class DocumentModel(
     val fontGenerics: Map<String, FontGenericFamily> = emptyMap(),
     /** Versión de Word con la que se maqueta (w:compatSetting compatibilityMode): 15 = Word 2013 o posterior. */
     val compatibilityMode: Int = 15,
+    /** Encabezados y pies distintos en páginas pares e impares (w:evenAndOddHeaders de settings.xml, RF-033). */
+    val evenAndOddHeaders: Boolean = false,
+    /** Notas al pie (RF-038), o null si el documento no tiene. */
+    val footnotes: NotesStory? = null,
+    /** Notas al final (RF-038), o null si el documento no tiene. */
+    val endnotes: NotesStory? = null,
+)
+
+/** Notas al pie (footnotes.xml) o al final (endnotes.xml), RF-038: el contenido de cada una por su w:id, en el orden de la parte. */
+class NotesStory(val partName: String, val notes: Map<String, List<Block>>) {
+    /** Todos los bloques, en el orden de la parte (para editarlas como un solo texto). */
+    val blocks: List<Block> by lazy { notes.values.flatten() }
+}
+
+/** Encabezado o pie de página (w:hdr / w:ftr, RF-033): su parte del paquete y su contenido. */
+class HeaderFooter(val partName: String, val blocks: List<Block>)
+
+/** Encabezados (o pies) de una sección por tipo de página: general, primera y par. */
+data class HeaderFooterSet(
+    val default: HeaderFooter? = null,
+    val first: HeaderFooter? = null,
+    val even: HeaderFooter? = null,
 )
 
 /** Formato de página de una sección (w:sectPr, DOCX-007). */
@@ -40,6 +62,15 @@ data class SectionSetup(
     val columns: Int = 1,
     /** Separación entre columnas (w:cols w:space), en puntos. */
     val columnSpace: Float = 36f,
+    /** Encabezados y pies de la sección, ya con los heredados de la anterior (RF-033). */
+    val headers: HeaderFooterSet = HeaderFooterSet(),
+    val footers: HeaderFooterSet = HeaderFooterSet(),
+    /** Primera página diferente (w:titlePg). */
+    val titlePage: Boolean = false,
+    /** Número de la primera página de la sección (w:pgNumType w:start), o null si sigue la numeración. */
+    val pageNumberStart: Int? = null,
+    /** Formato del número de página (w:pgNumType w:fmt): decimal, lowerRoman, upperLetter… */
+    val pageNumberFormat: String = "decimal",
 ) {
     val contentWidth: Float get() = pageWidth - marginLeft - marginRight - gutter
 
@@ -132,7 +163,17 @@ enum class ListSuffix { TAB, SPACE, NOTHING }
 
 sealed interface Inline
 
-class TextRun(val text: String, val props: RunProps) : Inline
+class TextRun(
+    val text: String,
+    val props: RunProps,
+    /** Campo de número de página de un encabezado o pie: el texto cambia en cada página (RF-033). */
+    val pageField: PageField? = null,
+    /** Ocupa una sola posición del texto aunque tenga varias cifras (número de nota al pie, RF-038). */
+    val single: Boolean = false,
+) : Inline
+
+/** Campos cuyo resultado depende de la página en la que se dibujan (RF-033). */
+enum class PageField { PAGE, NUMPAGES, SECTIONPAGES }
 class TabChar(val props: RunProps) : Inline
 class LineBreak(val props: RunProps) : Inline
 class PageBreak(val props: RunProps) : Inline
@@ -194,7 +235,20 @@ class FloatingImage(
     /** Contorno para "Estrecho" (wp:wrapPolygon), en fracciones (0..1) del tamaño de la imagen. */
     val wrapPolygon: List<Pair<Float, Float>>? = null,
     val border: ImageBorder? = null,
+    /**
+     * Grupo de Word (wpg:wgp) con la imagen y cuadros de texto, p. ej. una imagen con su título
+     * (RF-043): dónde va la imagen dentro del grupo, en fracciones (x, y, ancho, alto) de su tamaño.
+     */
+    val pictureRect: FloatArray? = null,
+    /** Cuadros de texto del grupo (wps:txbx), que se mueven con la imagen. */
+    val textBoxes: List<FloatTextBox> = emptyList(),
 ) : Inline
+
+/**
+ * Cuadro de texto de un grupo flotante: posición y tamaño en fracciones del grupo, márgenes
+ * interiores en puntos (izquierda, arriba, derecha, abajo) y sus párrafos (solo para dibujar).
+ */
+class FloatTextBox(val x: Float, val y: Float, val width: Float, val height: Float, val insets: FloatArray, val paragraphs: List<Paragraph>)
 
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY, DISTRIBUTE }
 

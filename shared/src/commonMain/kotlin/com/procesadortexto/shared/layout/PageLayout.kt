@@ -16,8 +16,41 @@ class PageLayout(
     /** Márgenes izquierdo y derecho del texto, para las etiquetas de "Mostrar todo" (RF-031). */
     val contentLeft: Float = 0f,
     val contentRight: Float = width,
+    /** Encabezado y pie de esta página (RF-033). */
+    val stories: List<StoryArea> = emptyList(),
+    /** Número de su sección (en orden, la última es la del cuerpo) y tipo de encabezado que le toca: default, first o even. */
+    val section: Int = 0,
+    val storyKind: String = "default",
+    /** Zona del cuerpo: entre el encabezado y el pie. */
+    val bodyTop: Float = 0f,
+    val bodyBottom: Float = height,
+    /** Notas al pie de la página (RF-038), con la raya de separación, o null. */
+    val notes: StoryArea? = null,
+    /** Notas al final que caen en esta página (RF-038), con la raya de separación, o null. */
+    val endnotes: StoryArea? = null,
 ) {
     /** Líneas de texto de la página, para colocar el cursor y la selección (Fase 3). */
+    val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
+
+    /** Lo que se dibuja o imprime: encabezado y pie (detrás), el cuerpo y las notas al pie. */
+    val drawItems: List<PageItem> by lazy { stories.flatMap { it.drawItems } + items + (notes?.drawItems ?: emptyList()) + (endnotes?.drawItems ?: emptyList()) }
+
+    /** La misma página con otros encabezados y pies. */
+    fun withStories(areas: List<StoryArea>) = PageLayout(width, height, items, contentLeft, contentRight, areas, section, storyKind, bodyTop, bodyBottom, notes, endnotes)
+}
+
+/**
+ * Encabezado o pie colocado en una página (RF-033). [items] trae también las líneas del cursor
+ * de sus párrafos (que se cuentan dentro de su parte, no en el cuerpo) para editarlo en su sitio.
+ */
+class StoryArea(
+    val partName: String,
+    val header: Boolean,
+    val top: Float,
+    val bottom: Float,
+    val items: List<PageItem>,
+) {
+    val drawItems: List<PageItem> by lazy { items.filter { it is TextItem || it is LineItem || it is RectItem || it is ImageItem } }
     val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
 }
 
@@ -112,7 +145,12 @@ class ImageItem(
     val anchorRef: FloatArray? = null,
     /** Contorno de la imagen (a:ln), dibujado centrado en su borde como en Word. */
     val border: com.procesadortexto.shared.model.ImageBorder? = null,
-) : PageItem
+    /** Grupo (imagen con título, RF-043): dónde se dibuja la imagen (x, y, ancho, alto); el resto es el grupo. */
+    val picture: FloatArray? = null,
+) : PageItem {
+    /** Lo que se dibuja: la imagen en su sitio dentro del grupo, o la propia imagen. */
+    val drawn: ImageItem get() = picture?.let { r -> ImageItem(r[0], r[1], r[2], r[3], data, description, paragraph, offset, crop, floating, anchorRef, border) } ?: this
+}
 
 /**
  * Geometría de una línea para el cursor y la selección (RF-005); no se dibuja ni se imprime.

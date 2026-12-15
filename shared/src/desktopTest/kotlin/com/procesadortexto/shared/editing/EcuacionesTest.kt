@@ -111,6 +111,9 @@ class EcuacionesTest {
             val tree = LinearMath.parse(c)
             val again = LinearMath.parse(LinearMath.write(tree))
             assertEquals(tree, again, "\"$c\" → \"${LinearMath.write(tree)}\"")
+            // Con los huecos agrupados (al volver a editarla, RF-019) se lee igual.
+            val grouped = LinearMath.write(tree, grouped = true)
+            assertEquals(tree, LinearMath.parse(grouped), "\"$c\" → \"$grouped\"")
         }
     }
 

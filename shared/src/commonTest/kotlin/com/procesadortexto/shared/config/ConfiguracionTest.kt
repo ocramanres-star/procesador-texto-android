@@ -17,7 +17,7 @@ class ConfiguracionTest {
         assertEquals("negrita", c.shortcuts.commandFor(KeyChord(ctrl = true, shift = false, alt = false, key = "N")))
         assertEquals("saltoPagina", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Intro")))
         assertEquals("mostrarTodo", c.shortcuts.commandFor(KeyChord.parse("Ctrl+Mayús+8")))
-        assertEquals(listOf("Archivo", "Inicio", "Insertar", "Disposición", "Referencias", "Vista", "Tabla", "Formato de imagen"), c.ribbon.tabs.map { it.name })
+        assertEquals(listOf("Archivo", "Inicio", "Insertar", "Disposición", "Referencias", "Vista", "Tabla", "Formato de imagen", "Encabezado y pie de página"), c.ribbon.tabs.map { it.name })
     }
 
     @Test
@@ -44,13 +44,25 @@ class ConfiguracionTest {
 
     @Test
     fun cintaAntiguaLlevaElBotonDeSimbolosDeEcuacionAInsertar() {
-        val old = Defaults.CINTA.replace("\"version\": 8", "\"version\": 7")
+        val old = Defaults.CINTA.replace("\"version\": 13", "\"version\": 7")
             .replace("[\"ecuacion\", \"simbolo\", \"panelSimbolos\"]", "[\"ecuacion\", \"simbolo\", \"referenciaEcuaciones\"]")
             .replace("[\"panelNavegacion\", \"mostrarTodo\", \"regla\"]", "[\"panelNavegacion\", \"panelSimbolos\", \"mostrarTodo\", \"regla\"]")
         val r = RibbonConfig.parse(Json.parse(old)).withNewButtons()
         val insertar = r.tabs.first { it.name == "Insertar" }.groups.first { it.name == "Símbolos" }.commands
         assertEquals(listOf("ecuacion", "simbolo", "panelSimbolos"), insertar)
         assertTrue("panelSimbolos" !in r.tabs.first { it.name == "Vista" }.groups.flatMap { it.commands })
+    }
+
+    /** Versión 13 (Ocram, 2026-12-14): gestores de títulos y referencias; un solo Guardar (sin Guardar en OneDrive). */
+    @Test
+    fun cintaVersion12RecibeGestoresYPierdeGuardarEnOneDrive() {
+        val old = Defaults.CINTA.replace("\"version\": 13", "\"version\": 12")
+            .replace("\"guardarComo\", \"guardarComoPlantilla\"", "\"guardarComo\", \"guardarOneDrive\", \"guardarComoPlantilla\"")
+            .replace("\"actualizarCampos\", \"administrarTitulos\", \"administrarReferencias\"]", "\"actualizarCampos\"]")
+        val r = RibbonConfig.parse(Json.parse(old)).withNewButtons()
+        val titulos = r.tabs.first { it.name == "Referencias" }.groups.first { it.name == "Títulos" }.commands
+        assertEquals(listOf("insertarTitulo", "referenciaCruzada", "actualizarCampos", "administrarTitulos", "administrarReferencias"), titulos)
+        assertTrue("guardarOneDrive" !in r.tabs.first { it.name == "Archivo" }.groups.flatMap { it.commands })
     }
 
     @Test

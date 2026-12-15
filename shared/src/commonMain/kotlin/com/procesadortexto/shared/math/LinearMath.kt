@@ -97,7 +97,12 @@ object LinearMath {
         return sb.toString()
     }
 
-    fun write(row: MathRow): String = LinearWriter.row(row)
+    /**
+     * Formato lineal de [row]. Con [grouped], cada hueco de una estructura (exponente, denominador,
+     * argumento de función…) va entre 〖〗, como al escribirla: así, al volver a editar una ecuación,
+     * Tab sale de la estructura igual que mientras se escribía (RF-019).
+     */
+    fun write(row: MathRow, grouped: Boolean = false): String = LinearWriter(grouped).row(row)
 
     /** Texto del editor con su selección (de [start] a [end]). */
     data class Edit(val text: String, val start: Int, val end: Int)
@@ -107,18 +112,29 @@ object LinearMath {
      * un espacio tras `\nombre` con atajo, lo sustituye. Si el resultado es una estructura con
      * huecos (⬚), deja seleccionado el primero para escribir encima, como Word.
      */
-    fun autocorrect(text: String, cursor: Int, shortcuts: Map<String, String>): Edit? {
+    fun autocorrect(text: String, cursor: Int, shortcuts: Map<String, String>, grouped: Boolean = false): Edit? {
         if (cursor <= 0 || cursor > text.length || text[cursor - 1] != ' ') return null
         val end = cursor - 1
         var i = end
         while (i > 0 && text[i - 1].isLetter()) i--
         if (i == end || i == 0 || text[i - 1] != '\\') return null
         val value = shortcuts[text.substring(i - 1, end)] ?: return null
-        return insert(text, i - 1, cursor, value)
+        return insert(text, i - 1, cursor, value, grouped)
     }
 
+    /**
+     * Cada hueco ⬚ de una estructura nueva va entre 〖〗 (grupo invisible): lo que se escriba en él,
+     * también espacios y operadores, se queda dentro hasta pulsar Tab o → (como Word, RF-019).
+     */
+    fun groupSlots(value: String): String = value.replace(PLACEHOLDER, "〖$PLACEHOLDER〗")
+
     /** Pone [value] en lugar de text[from, to) y selecciona su primer hueco (o deja el cursor detrás). */
-    fun insert(text: String, from: Int, to: Int, value: String): Edit {
+    fun insert(text: String, from: Int, to: Int, value: String, grouped: Boolean = false): Edit {
+        val v = if (grouped) groupSlots(value) else value
+        return insertRaw(text, from, to, v)
+    }
+
+    private fun insertRaw(text: String, from: Int, to: Int, value: String): Edit {
         val result = text.substring(0, from) + value + text.substring(to)
         val ph = value.indexOf(PLACEHOLDER)
         return if (ph >= 0) Edit(result, from + ph, from + ph + PLACEHOLDER.length) else Edit(result, from + value.length, from + value.length)
@@ -238,7 +254,7 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
                 }
                 c == '/'.code || c == '¦'.code -> {
                     i++
-                    val num = items.subList(boundary, items.size).toList()
+                    val num = items.subList(boundary, items.size).filter { it !is MMark }
                     repeat(num.size) { items.removeAt(items.size - 1) }
                     val den = ArrayList<MathNode>()
                     if (peek() == '-'.code || peek() == '−'.code) {
@@ -249,6 +265,7 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
                         den += factorWithPostfix() ?: break
                     }
                     items += MFrac(orEmptyHere(unwrap(num), i - 1), orEmptyHere(unwrap(den)), if (c == '¦'.code) "noBar" else "bar")
+                    if (tracked) items += MMark(startOf(i))
                 }
                 isOperator(c) -> {
                     items += textAt(i, if (c == '-'.code) "−" else str(c))
@@ -262,6 +279,8 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
                         i++
                     } else {
                         items += f
+                        // Al editar: el cursor puede ir justo detrás de una estructura (salir de una raíz…).
+                        if (tracked && f !is MText) items += MMark(startOf(i))
                     }
                 }
             }
@@ -311,13 +330,24 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
             // Función: el argumento es el siguiente factor (como "sin x" o "lim┬(n→∞) a_n").
             while (peek() == ' '.code || peek() == FA) i++
             val c = peek()
-            val arg = if (isStop(c) || isOperator(c) || c == '/'.code) emptyHere() else factorWithPostfix()?.let { baseRow(it) } ?: emptyHere()
+            val node = if (isStop(c) || isOperator(c) || c == '/'.code) null else factorWithPostfix()
+            val arg = when {
+                node == null -> emptyHere()
+                // Argumento escrito en el campo de la función con algún operador (sin⁡〖x+1〗): se ve
+                // entre paréntesis, sin(x+1), como pidió Ocram (2026-12-11); el campo se conserva.
+                node is MDelim && node.beg == GROUP_OPEN && node.items.firstOrNull()?.any { isOperatorNode(it) } == true ->
+                    listOf(MDelim("(", ")", "|", node.items, node.begSrc, node.endSrc))
+                else -> baseRow(node)
+            }
             return MFunc(listOf(base), orEmptyHere(arg))
         }
         return base
     }
 
     private fun isFunctionLike(t: MText) = t.upright && t.text in MathChars.FUNCTIONS
+
+    private fun isOperatorNode(n: MathNode) = n is MText && n.text.length == 1 &&
+        (n.text[0] in MathChars.BINARY || n.text[0] in MathChars.RELATIONS || n.text[0] in ",;:-*")
 
     /** Grupo invisible 〖…〗: se deshace al usarlo como argumento. */
     private fun groupOf(row: MathRow) = MDelim(GROUP_OPEN, GROUP_CLOSE, "|", listOf(row))
@@ -371,13 +401,14 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
                 return MText("", src = spanOf(i - 1, i))
             }
             c == '〖'.code -> {
+                val begSrc = startOf(i)
                 i++
                 closers += '〗'.code
                 val at = i
                 val r = row()
                 closers.removeAt(closers.size - 1)
-                if (peek() == '〗'.code) i++
-                return groupOf(orEmptyHere(clean(r), at))
+                val endSrc = if (peek() == '〗'.code) startOf(i++) else -1
+                return MDelim(GROUP_OPEN, GROUP_CLOSE, "|", listOf(orEmptyHere(clean(r), at)), begSrc, endSrc)
             }
             c in OPEN_SET || c == '├'.code || c == '|'.code || c == '‖'.code -> return delimited()
             c == '√'.code || c == '∛'.code || c == '∜'.code -> {
@@ -559,8 +590,8 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
         // Al editar, el hueco solo se queda si la fila no tiene nada más (como al dibujar sin seguimiento).
         if (out.size > 1 && out.any { it is MText && it.text.isEmpty() }) {
             val rest = out.filter { !(it is MText && it.text.isEmpty()) }
-            if (rest.isNotEmpty()) return rest
-            return listOf(out.first())
+            if (rest.any { it !is MMark }) return rest
+            return listOf(out.first { it is MText && it.text.isEmpty() }) + rest
         }
         return out
     }
@@ -588,7 +619,7 @@ private class LinearParser(text: String, spans: LinearMath.Spans? = null) {
     }
 }
 
-private object LinearWriter {
+private class LinearWriter(private val grouped: Boolean) {
     fun row(r: MathRow): String {
         val sb = StringBuilder()
         for ((k, n) in r.withIndex()) {
@@ -631,6 +662,7 @@ private object LinearWriter {
 
     /** Argumento que se lee sin paréntesis (los paréntesis se quitarían al leerlo). */
     private fun arg(r: MathRow?): String {
+        if (grouped) return "〖" + (if (r.isNullOrEmpty()) LinearMath.PLACEHOLDER else row(r)) + "〗"
         if (r == null || r.isEmpty()) return LinearMath.PLACEHOLDER
         val single = r.singleOrNull()
         if (single != null && (isSimpleText(single) || single is MDelim && !(single.beg == "(" && single.end == ")") || single is MRad || single is MMatrix ||
@@ -670,11 +702,12 @@ private object LinearWriter {
         }
         is MMatrix -> "■(" + n.rows.joinToString("@") { r -> r.joinToString("&") { row(it) } } + ")"
         is MEqArr -> "█(" + n.rows.joinToString("@") { row(it) } + ")"
-        is MFunc -> row(n.name) + LinearMath.FUNCTION_APPLY + base(n.base)
+        is MFunc -> row(n.name) + LinearMath.FUNCTION_APPLY + if (grouped) arg(n.base) else base(n.base)
         is MAcc -> base(n.base) + n.chr
         is MBar -> (if (n.top) "‾" else "▁") + arg(n.base)
         is MLim -> base(n.base) + (if (n.lower) "┬" else "┴") + arg(n.lim)
         is MGroupChr -> n.chr + arg(n.base)
         is MBox -> (if (n.border) "▭" else "□") + arg(n.base)
+        is MMark -> ""
     }
 }

@@ -33,6 +33,8 @@ import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.DeadKeyComposer
 import com.procesadortexto.shared.config.Json
 import com.procesadortexto.shared.config.KeyChord
+import com.procesadortexto.shared.config.JsonText
+import com.procesadortexto.shared.config.ShortcutConfig
 import com.procesadortexto.shared.config.UiConfig
 import com.procesadortexto.shared.docx.BlankDocument
 import com.procesadortexto.shared.docx.DocxDocument
@@ -59,6 +61,9 @@ interface TextClipboard {
     fun setText(text: String)
 }
 
+/** Para qué se abre el cuadro de OneDrive. */
+enum class OneDriveMode { OPEN, SAVE }
+
 /** Un documento abierto: su editor, de dónde viene y cómo se guarda encima (RF-003). */
 class OpenDocument(
     var name: String,
@@ -71,7 +76,28 @@ class OpenDocument(
     /** Dónde está el archivo (recientes e historial, RF-040, RF-032); null = documento nuevo. */
     var location: String? = null,
     var place: String = "",
-)
+) {
+    /** Identificador único en el proceso: copia de recuperación propia de cada documento (RF-004, RF-044). */
+    val id: Int = nextId()
+
+    /** Dónde estaba la vista al cambiar a otra pestaña (RF-044). */
+    internal var scrollIndex = 0
+    internal var scrollOffset = 0
+
+    /** Revisión con la última copia de recuperación (para no repetirla). */
+    internal var autosavedRevision = -1
+
+    /** Clave de su copia de recuperación: única aunque la app se vuelva a abrir (RF-004). */
+    val slot: String get() = "${InstanceRegistry.startStamp}-$id"
+
+    /** Documento nuevo sin tocar: al abrir otro, lo sustituye en su pestaña, como Word. */
+    val pristine: Boolean get() = writer == null && location == null && savedBytes == null && !editor.modified && !editor.everEdited
+
+    private companion object {
+        private var counter = 0
+        fun nextId(): Int = ++counter
+    }
+}
 
 /**
  * Estado y lógica de la pantalla principal (Fase 3): documento abierto, comandos de la
@@ -82,8 +108,10 @@ class AppState(
     val files: FileAccess,
     private var storage: ConfigStorage,
     private val scope: CoroutineScope,
-    dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
-) {
+    private val dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
+    /** OneDrive para pruebas; null = el de verdad, con el id de aplicación de Opciones. */
+    private val oneDriveOverride: com.procesadortexto.shared.cloud.OneDriveClient? = null,
+) : ButtonCustomizer {
     /** Autoguardado, recientes e historial de versiones (RF-004, RF-040, RF-032). */
     val documents = com.procesadortexto.shared.storage.DocumentStore(dataStore)
 
@@ -98,8 +126,18 @@ class AppState(
     var messageId by mutableStateOf(0)
         private set
 
-    var doc by mutableStateOf<OpenDocument?>(null)
-        internal set
+    /** Documentos abiertos en esta ventana, en pestañas (RF-044); [doc] es el activo. */
+    val docs = androidx.compose.runtime.mutableStateListOf<OpenDocument>()
+
+    private var activeDoc by mutableStateOf<OpenDocument?>(null)
+
+    /** Documento activo; poner uno que no está en las pestañas lo añade. */
+    var doc: OpenDocument?
+        get() = activeDoc
+        internal set(value) {
+            if (value != null && docs.none { it === value }) docs += value
+            activeDoc = value
+        }
 
     /** Cambia con cada edición o movimiento del cursor (redibuja). */
     var version by mutableIntStateOf(0)
@@ -145,6 +183,11 @@ class AppState(
             cropMode -> endCrop()
             equationEdit != null -> cancelEquation()
             findOpen -> closeFind()
+            // Esc o Atrás dentro del encabezado o pie vuelve al texto, no sale de la app (RF-033).
+            editor?.story != null -> {
+                editor?.exitStory()
+                changed()
+            }
             else -> confirmExit = true
         }
     }
@@ -160,7 +203,7 @@ class AppState(
 
     val editor: DocxEditor? get() = doc?.editor
 
-    val caretMap: CaretMap? get() = editor?.let { e -> cachedMap?.takeIf { cachedRevision == e.revision && cachedEditor === e } ?: CaretMap(e.pages).also {
+    val caretMap: CaretMap? get() = editor?.let { e -> cachedMap?.takeIf { cachedRevision == e.revision && cachedEditor === e } ?: CaretMap(e.caretPages).also {
         cachedMap = it
         cachedRevision = e.revision
         cachedEditor = e
@@ -172,7 +215,29 @@ class AppState(
     fun show(text: String?, error: Boolean = false) {
         message = text
         messageIsError = error
+        messageLink = null
+        messageLinks = emptyList()
         messageId++
+    }
+
+    /** Texto del aviso que es un vínculo y lo que hace al pulsarlo (p. ej. abrir el PDF), o null. */
+    var messageLink by mutableStateOf<Pair<String, () -> Unit>?>(null)
+        private set
+
+    /** Aviso [text] seguido de [link], que se puede pulsar para hacer [action]. */
+    fun showLink(text: String, link: String, action: () -> Unit) {
+        show(text)
+        messageLink = link to action
+    }
+
+    /** Vínculos de un aviso con una lista (p. ej. los errores de Actualizar campos), uno por línea. */
+    var messageLinks by mutableStateOf<List<Pair<String, () -> Unit>>>(emptyList())
+        private set
+
+    /** Aviso de advertencia [text] con una lista de vínculos debajo. */
+    fun showLinks(text: String, links: List<Pair<String, () -> Unit>>) {
+        show(text, error = true)
+        messageLinks = links
     }
 
     private fun changed() {
@@ -196,8 +261,412 @@ class AppState(
         editor?.stylesConfig = config.styles
     }
 
+    /** Panel Archivos de configuración (RF-025). */
+    var configFilesDialog by mutableStateOf(false)
+
+    /** Si el archivo [name] existe en la carpeta de configuración. */
+    fun configFileExists(name: String): Boolean = runCatching { storage.read(name) != null }.getOrDefault(false)
+
+    /** Restaurar valores por defecto (RF-025): todos los .json de fábrica y se vuelven a cargar. */
+    fun restoreConfigDefaults() {
+        val failed = AppConfig.restoreDefaults(storage)
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+        if (failed.isEmpty()) show("Se han restaurado los valores por defecto de todos los archivos de configuración.")
+        else show("No se han podido escribir: ${failed.joinToString()}.", true)
+    }
+
+    /** Edita el archivo de configuración [name] en una ventana nueva (RF-025, RF-051). */
+    fun editConfigFile(name: String) {
+        val open = InstanceRegistry.openWindow ?: return show("Esta plataforma no puede abrir otra ventana.", true)
+        open(name)
+    }
+
+    /** Texto actual del archivo de configuración [name] (o el de fábrica si no existe). */
+    fun configFileText(name: String): String =
+        runCatching { storage.read(name) }.getOrNull() ?: AppConfig.FILES.firstOrNull { it.first == name }?.third ?: ""
+
+    /**
+     * Guarda el archivo de configuración [name] editado a mano (RF-025): solo si es un JSON válido;
+     * luego todas las ventanas lo vuelven a leer. Devuelve el error, o null si ha ido bien.
+     */
+    fun saveConfigFile(name: String, text: String): String? {
+        try {
+            Json.parse(text)
+        } catch (e: Exception) {
+            return "No se ha guardado: ${e.message}"
+        }
+        runCatching { storage.write(name, text) }.onFailure { return "No se ha podido escribir $name: ${it.message}" }
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+        val problems = config.errors.filter { it.startsWith(name) }
+        return if (problems.isEmpty()) null else "Guardado, pero con errores (se usan los valores por omisión): " + problems.joinToString(" ")
+    }
+
+    /** Abre la carpeta de configuración con el explorador del sistema (RF-025). */
+    fun openConfigFolder() {
+        if (!files.openConfigFolder(storage)) {
+            show(
+                if (files.canPickConfigFolder) "La carpeta interna de la app no se puede abrir con el explorador. Elige una carpeta visible en Opciones > Archivos > Cambiar carpeta."
+                else "No se ha podido abrir la carpeta $configLocation.",
+                true,
+            )
+        }
+    }
+
+    // ------------------------------------------------------------ Revisor ortográfico y gramatical (RF-034)
+
+    /** Palabras y fallos omitidos en esta sesión ("Omitir"), en todas las pestañas. */
+    private val ignoredProof = androidx.compose.runtime.mutableStateListOf<String>()
+
+    val proofreader = com.procesadortexto.shared.editing.Proofreader(accepted = { config.userWords + ignoredProof }, personal = { config.userWords })
+
+    /** Diccionario de ortografía; null = sin ortografía (solo gramática). */
+    var spellingDictionary: com.procesadortexto.shared.editing.WordChecker?
+        get() = proofreader.words
+        set(v) {
+            proofreader.words = v
+            proofCache.clear()
+            proofVersion++
+        }
+
+    /** Idioma del diccionario cargado (o cargándose). */
+    private var loadedProofLanguage: String? = null
+
+    /** Carga el diccionario del idioma de revisión en segundo plano (la primera ventana tarda un momento). */
+    fun loadSpellingDictionary() {
+        val code = ui.proofLanguage
+        if (loadedProofLanguage == code) return
+        loadedProofLanguage = code
+        proofreader.grammarRules = com.procesadortexto.shared.editing.ProofLanguages.hasGrammar(code)
+        val from = storage
+        scope.launch {
+            runCatching { SpellingDictionary.load(code, from) }
+                .onSuccess { if (loadedProofLanguage == code) spellingDictionary = it }
+                .onFailure {
+                    if (loadedProofLanguage == code) spellingDictionary = null
+                    show("No se ha podido cargar el diccionario de ${com.procesadortexto.shared.editing.ProofLanguages.name(code)}: ${it.message}", true)
+                }
+        }
+    }
+
+    /** Vista > Revisión > Idioma: cuadro abierto. */
+    var proofLanguageDialog by mutableStateOf(false)
+
+    /** Vista > Revisión > Diccionario personal: cuadro abierto. */
+    var personalDictionaryDialog by mutableStateOf(false)
+
+    /** Idiomas instalados (el español y los de la carpeta diccionarios/). */
+    fun proofLanguages(): List<String> =
+        com.procesadortexto.shared.editing.ProofLanguages.installed(runCatching { storage.list(com.procesadortexto.shared.editing.ProofLanguages.DIR) }.getOrDefault(emptyList()))
+
+    fun setProofLanguage(code: String) {
+        if (code == ui.proofLanguage) return
+        saveUi(ui.copy(proofLanguage = code))
+        loadSpellingDictionary()
+    }
+
+    /** Descarga un diccionario del repositorio de LibreOffice a diccionarios/ y lo pone como idioma. */
+    fun downloadProofLanguage(d: com.procesadortexto.shared.editing.ProofLanguages.Downloadable) {
+        busy = true
+        scope.launch {
+            val r = withContext(Dispatchers.Default) {
+                runCatching {
+                    val (affUrl, dicUrl) = com.procesadortexto.shared.editing.ProofLanguages.urls(d)
+                    val aff = com.procesadortexto.shared.cloud.httpCall("GET", affUrl)
+                    val dic = com.procesadortexto.shared.cloud.httpCall("GET", dicUrl)
+                    if (!aff.ok || !dic.ok) error("el servidor ha respondido ${if (aff.ok) dic.code else aff.code}")
+                    storeProofLanguage(d.code, aff.body, dic.body)
+                }
+            }
+            busy = false
+            r.fold(
+                onSuccess = { setProofLanguage(d.code); show("${d.name}: diccionario descargado.") },
+                onFailure = { show("No se ha podido descargar el diccionario de ${d.name}: ${it.message}. Comprueba la conexión.", true) },
+            )
+        }
+    }
+
+    /** Añade un idioma desde una extensión de LibreOffice (.oxt) o un .zip con su .aff y su .dic. */
+    fun importProofLanguage() {
+        files.pickFile(listOf("application/vnd.openofficeorg.extension", "application/zip", "application/octet-stream")) { picked ->
+            picked ?: return@pickFile
+            scope.launch {
+                val r = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val (base, aff, dic) = com.procesadortexto.shared.editing.ProofLanguages.fromArchive(picked.read())
+                            ?: error("no tiene un .aff y un .dic")
+                        val code = Regex("[a-z]{2,3}(_[A-Z]{2})?").find(base)?.value ?: base
+                        storeProofLanguage(code, aff, dic)
+                        code
+                    }
+                }
+                r.fold(
+                    onSuccess = { setProofLanguage(it); show("Idioma añadido: ${com.procesadortexto.shared.editing.ProofLanguages.name(it)}.") },
+                    onFailure = { show("No se ha podido añadir ${picked.name}: ${it.message}", true) },
+                )
+            }
+        }
+    }
+
+    private fun storeProofLanguage(code: String, aff: ByteArray, dic: ByteArray) {
+        val dir = com.procesadortexto.shared.editing.ProofLanguages.DIR
+        storage.writeBytes("$dir/$code.aff", aff)
+        storage.writeBytes("$dir/$code.dic", dic)
+    }
+
+    /** Palabras del diccionario personal (diccionario.json). */
+    fun personalWords(): List<String> = config.userWords.sorted()
+
+    /** Quita [word] del diccionario personal. */
+    fun removeFromDictionary(word: String) = writeUserWords(config.userWords - word)
+
+    private val proofCache = HashMap<String, List<com.procesadortexto.shared.editing.ProofIssue>>()
+    private var proofCacheKey: Any? = null
+    var proofVersion by mutableIntStateOf(0)
+
+    /** Fallos de todos los párrafos del documento activo: (párrafo, fallo). */
+    fun proofIssues(skipTyping: Boolean = true): List<Pair<Int, com.procesadortexto.shared.editing.ProofIssue>> {
+        val e = editor ?: return emptyList()
+        @Suppress("UNUSED_VARIABLE") val v = version + proofVersion
+        if (e.story != null || (!ui.spellCheck && !ui.grammarCheck)) return emptyList()
+        // El idioma se ha cambiado en otra ventana: se carga el suyo.
+        if (loadedProofLanguage != null && loadedProofLanguage != ui.proofLanguage) loadSpellingDictionary()
+        val key = Triple(config.userWords, ignoredProof.toList(), proofreader.words)
+        if (key != proofCacheKey) {
+            proofCache.clear()
+            proofCacheKey = key
+        }
+        // La barra de estado y los subrayados lo piden en la misma pasada: se calcula una vez.
+        val memo = listOf(e, e.revision, proofVersion, key, e.selection, skipTyping, contextMenuAt != null, ui.spellCheck, ui.grammarCheck)
+        if (memo == proofMemoKey) return proofMemo
+        proofMemoKey = memo
+        // Solo se guardan los textos que siguen en el documento: con miles de párrafos, vaciarla
+        // entera obligaba a revisarlo todo otra vez en cada tecla (RNF-001).
+        val kept = HashMap<String, List<com.procesadortexto.shared.editing.ProofIssue>>()
+        val caret = e.selection.focus
+        val out = ArrayList<Pair<Int, com.procesadortexto.shared.editing.ProofIssue>>()
+        for (i in e.paragraphs.indices) {
+            val text = runCatching { e.source(i).text }.getOrNull() ?: continue
+            val issues = kept[text] ?: (proofCache[text] ?: proofreader.check(text)).also { kept[text] = it }
+            for (x in issues) {
+                if (x.spelling && !ui.spellCheck) continue
+                if (!x.spelling && !ui.grammarCheck) continue
+                if (!x.spelling && proofKey(x) in ignoredProof) continue
+                // La palabra que se está escribiendo no se marca hasta terminarla (como Word).
+                if (skipTyping && contextMenuAt == null && x.spelling && i == caret.paragraph && caret.offset == x.end && e.selection.isCollapsed) continue
+                out += i to x
+            }
+        }
+        proofCache.clear()
+        proofCache.putAll(kept)
+        proofMemo = out
+        return out
+    }
+
+    private var proofMemoKey: Any? = null
+    private var proofMemo: List<Pair<Int, com.procesadortexto.shared.editing.ProofIssue>> = emptyList()
+
+    fun proofMarks(): List<Pair<Selection, Boolean>> =
+        proofIssues().map { (p, x) -> Selection(DocPos(p, x.start), DocPos(p, x.end)) to x.spelling }
+
+    /** Fallo bajo el cursor (o la posición del clic derecho), si hay. */
+    fun proofIssueAtCursor(): Pair<Int, com.procesadortexto.shared.editing.ProofIssue>? {
+        val e = editor ?: return null
+        val f = e.selection.focus
+        return proofIssues(skipTyping = false).firstOrNull { (p, x) -> p == f.paragraph && f.offset >= x.start && f.offset <= x.end }
+    }
+
+    /** Selecciona el siguiente fallo tras el cursor (dando la vuelta al documento). */
+    fun nextProofIssue() {
+        val e = editor ?: return
+        val all = proofIssues(skipTyping = false)
+        if (all.isEmpty()) return
+        val f = e.selection.end
+        val next = all.firstOrNull { (p, x) -> DocPos(p, x.start) > f } ?: all.first()
+        e.select(Selection(DocPos(next.first, next.second.start), DocPos(next.first, next.second.end)))
+        changed()
+    }
+
+    private fun proofKey(x: com.procesadortexto.shared.editing.ProofIssue) = "${x.message}|${x.word}"
+
+    fun applyProofFix(paragraph: Int, fix: com.procesadortexto.shared.editing.ProofFix) {
+        contextMenuAt = null
+        val e = editor ?: return
+        if (e.replaceText(paragraph, fix.start, fix.end, fix.text)) changed()
+    }
+
+    /** Omitir: no se vuelve a marcar en esta sesión (en ningún documento). */
+    fun ignoreProof(x: com.procesadortexto.shared.editing.ProofIssue) {
+        contextMenuAt = null
+        ignoredProof += if (x.spelling) x.word else proofKey(x)
+        proofVersion++
+    }
+
+    /** Agregar al diccionario (diccionario.json en la carpeta de configuración), en todas las ventanas. */
+    fun addToDictionary(word: String) {
+        contextMenuAt = null
+        writeUserWords(config.userWords + word.trim())
+    }
+
+    private fun writeUserWords(set: Set<String>) {
+        val words = set.filter { it.isNotBlank() }.sorted()
+        runCatching { storage.write(AppConfig.DICCIONARIO, Json.write(linkedMapOf("palabras" to words))) }
+            .onFailure { return show("No se ha podido guardar ${AppConfig.DICCIONARIO}: ${it.message}", true) }
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+        proofVersion++
+    }
+
+    // ------------------------------------------------------------ Iconos y atajos de cada herramienta (RF-061)
+
+    /** Herramienta cuyo icono se está eligiendo (cuadro Cambiar icono) o null. */
+    var iconPickerFor by mutableStateOf<String?>(null)
+
+    /** Herramienta cuyo atajo se está cambiando (cuadro Cambiar atajo) o null. */
+    var shortcutDialogFor by mutableStateOf<String?>(null)
+
+    private val defaultShortcuts by lazy { ShortcutConfig.parse(Json.parse(com.procesadortexto.shared.config.Defaults.ATAJOS)) }
+
+    override fun iconIsCustom(command: String): Boolean = CommandIcons.isCustom(command, config.ribbon.icons, config.iconFiles.keys)
+
+    override fun shortcutIsDefault(command: String): Boolean =
+        config.shortcuts.bindings[command].orEmpty() == defaultShortcuts.bindings[command].orEmpty()
+
+    override fun customize(command: String, action: ButtonAction) {
+        when (action) {
+            ButtonAction.CHANGE_ICON -> iconPickerFor = command
+            ButtonAction.RESTORE_ICON -> restoreCommandIcon(command)
+            ButtonAction.CHANGE_SHORTCUT -> shortcutDialogFor = command
+            ButtonAction.REMOVE_SHORTCUT -> setShortcuts(command, emptyList())
+            ButtonAction.RESTORE_SHORTCUT -> restoreShortcut(command)
+        }
+    }
+
+    /** Cambia un archivo de configuración con [change] sobre su texto y lo aplica en todas las ventanas. */
+    private fun editConfigText(name: String, change: (String) -> String): Boolean {
+        val text = runCatching { storage.read(name) }.getOrNull() ?: AppConfig.FILES.first { it.first == name }.third
+        return try {
+            storage.write(name, change(text))
+            loadConfig()
+            InstanceRegistry.configChanged(this)
+            true
+        } catch (e: Exception) {
+            show("No se ha podido cambiar $name: ${e.message}", true)
+            false
+        }
+    }
+
+    /** Pone el icono [source] a [command] en la sección "iconos" de cinta.json (RF-061). */
+    fun setCommandIcon(command: String, source: IconSource) {
+        iconPickerFor = null
+        val value = CommandIcons.encode(source)
+        // Un archivo iconos/<comando>.* propio se quita, para que mande lo elegido.
+        if (source !is IconSource.File) deleteCommandIconFiles(command)
+        editConfigText(AppConfig.CINTA) { JsonText.setMember(it, listOf("iconos", command), value) }
+    }
+
+    /** Copia una imagen del dispositivo a iconos/<comando>.<ext> y la pone como icono (RF-061). */
+    fun importCommandIcon(command: String) {
+        files.pickImage { f ->
+            if (f == null) return@pickImage
+            val ext = f.name.substringAfterLast('.', "").lowercase().let { if (it == "jpeg") "jpg" else it }
+            if (ext !in com.procesadortexto.shared.config.IconFiles.EXTENSIONS) {
+                show("El icono debe ser una imagen SVG, PNG o JPG.", true)
+                return@pickImage
+            }
+            val bytes = runCatching { f.read() }.getOrElse { show("No se ha podido leer ${f.name}: ${it.message}", true); return@pickImage }
+            if (ext == "svg" && runCatching { SvgReader.read(bytes) }.isFailure) {
+                show("No se puede leer ${f.name} como SVG.", true)
+                return@pickImage
+            }
+            deleteCommandIconFiles(command)
+            val name = "$command.$ext"
+            runCatching { storage.writeBytes("${AppConfig.ICONOS}/$name", bytes) }.onFailure {
+                show("No se ha podido copiar el icono a la carpeta de configuración: ${it.message}", true)
+                return@pickImage
+            }
+            setCommandIcon(command, IconSource.File(name))
+        }
+    }
+
+    private fun deleteCommandIconFiles(command: String) {
+        for (f in config.iconFiles.keys) {
+            if (f.substringBeforeLast('.').equals(command, ignoreCase = true)) runCatching { storage.delete("${AppConfig.ICONOS}/$f") }
+        }
+    }
+
+    fun restoreCommandIcon(command: String) {
+        iconPickerFor = null
+        deleteCommandIconFiles(command)
+        editConfigText(AppConfig.CINTA) { JsonText.setMember(it, listOf("iconos", command), null) }
+    }
+
+    /** Combinación de teclas de [event] tal como se escribe en atajos.json, o null si no sirve de atajo. */
+    fun chordOf(event: KeyEvent): KeyChord? {
+        val key = chordKey(event.key) ?: return null
+        val altGr = event.isAltGr()
+        val alt = event.isAltPressed && !altGr
+        val ctrl = event.isCtrlPressed || event.isMetaPressed
+        // Como en onShortcut: hace falta Ctrl o Alt, salvo las teclas F.
+        if (!ctrl && !alt && !key.startsWith("F")) return null
+        return KeyChord(ctrl, event.isShiftPressed, alt, key)
+    }
+
+    /** Herramienta que ya usa [chord], si no es [command]. */
+    fun shortcutOwner(chord: KeyChord, command: String): String? = config.shortcuts.commandFor(chord)?.takeIf { it != command }
+
+    /** Nombre de la tecla [key] en los atajos ("K", "F5", "Intro"…), o null si no sirve. */
+    fun keyName(key: Key): String? = chordKey(key)
+
+    /**
+     * Asigna [chord] a [command] (sustituye su atajo) y se lo quita a la herramienta que lo tuviera
+     * (Eliminar); con [swap] (Sustituir), esa herramienta pasa a usar el atajo que tenía [command].
+     */
+    fun assignShortcut(command: String, chord: KeyChord, swap: Boolean = false) {
+        shortcutDialogFor = null
+        val other = shortcutOwner(chord, command)
+        val mine = config.shortcuts.bindings[command].orEmpty().filter { it != chord }
+        editConfigText(AppConfig.ATAJOS) { t ->
+            var text = t
+            if (other != null) {
+                val rest = config.shortcuts.bindings[other].orEmpty().filter { it != chord }
+                val given = if (swap) (mine.take(1) + rest).distinct() else rest
+                text = JsonText.setMember(text, listOf("atajos", other), given.map { it.toString() })
+            }
+            JsonText.setMember(text, listOf("atajos", command), listOf(chord.toString()))
+        }
+        val name = CommandCatalog.info(command)?.label ?: command
+        val otherName = other?.let { CommandCatalog.info(it)?.label ?: it }
+        show(
+            "$chord: $name" + when {
+                other == null -> ""
+                swap && mine.isNotEmpty() -> "; ${mine.first()}: $otherName"
+                else -> "; se le ha quitado a $otherName"
+            } + ".",
+        )
+    }
+
+    private fun setShortcuts(command: String, chords: List<KeyChord>) {
+        editConfigText(AppConfig.ATAJOS) { JsonText.setMember(it, listOf("atajos", command), chords.map { c -> c.toString() }) }
+    }
+
+    /** Vuelve a poner el atajo de fábrica de [command], quitándoselo a quien lo use ahora. */
+    fun restoreShortcut(command: String) {
+        val chords = defaultShortcuts.bindings[command].orEmpty()
+        editConfigText(AppConfig.ATAJOS) { t ->
+            var text = t
+            for (c in chords) {
+                val other = shortcutOwner(c, command) ?: continue
+                text = JsonText.setMember(text, listOf("atajos", other), config.shortcuts.bindings[other].orEmpty().filter { it != c }.map { it.toString() })
+            }
+            JsonText.setMember(text, listOf("atajos", command), chords.map { it.toString() })
+        }
+    }
+
     fun reloadConfig() {
         loadConfig()
+        InstanceRegistry.configChanged(this)
         show(if (config.errors.isEmpty()) "Configuración recargada desde ${config.location}." else "Configuración recargada con ${config.errors.size} error(es).", config.errors.isNotEmpty())
     }
 
@@ -206,6 +675,19 @@ class AppState(
         runCatching { storage.write(AppConfig.INTERFAZ, newUi.toJson()) }.onFailure {
             show("No se ha podido guardar interfaz.json: ${it.message}", true)
         }
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+    }
+
+    /** Vista previa de Opciones, también en las demás ventanas (RF-051). */
+    fun previewUi(new: UiConfig?) {
+        uiPreview = new
+        InstanceRegistry.preview(this, new)
+    }
+
+    /** Otra ventana ha elegido otra carpeta de configuración (RF-051). */
+    internal fun adoptStorage(s: ConfigStorage) {
+        storage = s
         loadConfig()
     }
 
@@ -217,6 +699,7 @@ class AppState(
             val json = Json.parse(text) as MutableMap<String, Any?>
             json["distribucionActiva"] = id
             storage.write(AppConfig.TECLADO, Json.write(json))
+            InstanceRegistry.configChanged(this)
         } catch (e: Exception) {
             show("No se ha podido cambiar teclado.json: ${e.message}", true)
         }
@@ -228,6 +711,7 @@ class AppState(
             if (picked != null) {
                 storage = picked
                 loadConfig()
+                InstanceRegistry.storageChanged(this, picked)
                 show("Configuración en ${picked.location}.")
             }
         }
@@ -241,11 +725,16 @@ class AppState(
         if (doc?.editor?.modified == true) confirmDiscard = then else then()
     }
 
-    fun open(picked: PickedFile, ask: Boolean = true) {
-        if (ask) {
-            guardUnsaved { open(picked, ask = false) }
-            return
-        }
+    /**
+     * Abre un documento. Una plantilla (.dotx), o cualquier archivo con [asTemplate] (Nuevo desde
+     * plantilla), se abre como documento nuevo sin título con su contenido y sus estilos, como en
+     * Word (RF-041): Guardar pide dónde y no toca la plantilla.
+     */
+    fun open(picked: PickedFile, @Suppress("UNUSED_PARAMETER") ask: Boolean = true, asTemplate: Boolean = false) {
+        // Ya abierto (en esta ventana u otra): se trae al frente, sin una segunda copia (RF-044, RF-051).
+        // Una plantilla no: abrirla crea siempre un documento nuevo (RF-041).
+        val template = asTemplate || picked.name.lowercase().let { it.endsWith(".dotx") || it.endsWith(".dotm") }
+        if (!template && picked.location != null && activateOpen(picked.location)) return
         busy = true
         show("Abriendo ${picked.name}…")
         scope.launch {
@@ -255,12 +744,17 @@ class AppState(
                     val bytes = picked.read()
                     val document = DocxDocument.open(bytes)
                     val editor = DocxEditor(document, fonts).also { it.stylesConfig = config.styles }
-                    OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices, picked.location, picked.place)
+                    if (asTemplate || document.isTemplate) {
+                        editor.setTemplate(false)
+                        OpenDocument(untitledName(), null, editor, null, document.inventory.warnings + editor.model.notices)
+                    } else {
+                        OpenDocument(picked.name, bytes, editor, picked.write, document.inventory.warnings + editor.model.notices, picked.location, picked.place)
+                    }
                 }
                 setDocument(result)
-                // Lo que quedara del autoguardado era del documento anterior, que ya se ha cerrado.
-                documents.clearAutosave()
-                picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
+                if (result.writer != null) picked.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(picked.name, it, picked.place, com.procesadortexto.shared.nowMillis())) }
+                // Su historial sigue vivo mientras se abra (se borra a los 90 días sin abrirlo, RF-032).
+                picked.location?.let { loc -> runCatching { documents.touchHistory(loc, com.procesadortexto.shared.nowMillis()) } }
                 recentsVersion++
                 show(if (result.editor.readOnly) "Este documento no se puede editar todavía: solo se muestra." else null, result.editor.readOnly)
             } catch (e: DocxException) {
@@ -273,36 +767,149 @@ class AppState(
         }
     }
 
-    private suspend fun setDocument(d: OpenDocument) {
+    /**
+     * Pone [d] en una pestaña y lo activa (RF-044): en una nueva, salvo que el activo sea un
+     * documento nuevo sin tocar (o [replace]), que se sustituye, como Word.
+     */
+    private suspend fun setDocument(d: OpenDocument, replace: Boolean = false) {
+        val current = doc
+        val at = current?.let { docs.indexOf(it) } ?: -1
+        if (at >= 0 && (replace || current!!.pristine)) {
+            documents.clearAutosave(current!!.slot)
+            docs[at] = d
+        } else {
+            docs += d
+        }
+        InstanceRegistry.changed()
+        activate(d)
+    }
+
+    /** Pasa a la pestaña [d] (RF-044), guardando dónde estaba la vista de la anterior. */
+    private fun activate(d: OpenDocument) {
+        val previous = doc
+        if (previous === d) {
+            changed()
+            return
+        }
+        if (equationEdit != null) cancelEquation()
+        if (previous != null) {
+            previous.scrollIndex = listState.firstVisibleItemIndex
+            previous.scrollOffset = listState.firstVisibleItemScrollOffset
+        }
+        contextMenuAt = null
+        if (cropMode) endCrop()
+        brushArmed = false
+        styleBrushArmed = false
+        paragraphDialog = null
         composer.reset()
         desiredX = null
         doc = d
         // Aparte: sin la vista compuesta (pruebas) el desplazamiento espera a una maquetación que no llega.
-        scope.launch { listState.scrollToItem(0) }
-        fitWidthPending = true
+        val (index, offset) = d.scrollIndex to d.scrollOffset
+        scope.launch { listState.scrollToItem(index, offset) }
+        if (index == 0 && offset == 0) fitWidthPending = true
         focusRequests++
         changed()
     }
 
-    /** Documento nuevo en blanco (RF-001). */
-    fun newDocument(ask: Boolean = true) {
-        if (ask) {
-            guardUnsaved { newDocument(ask = false) }
+    /** Cambia a la pestaña [index] (RF-044). */
+    fun switchTo(index: Int) {
+        docs.getOrNull(index)?.let(::activate)
+    }
+
+    /** Ctrl+Tab: la pestaña siguiente (o la anterior con [back]), en círculo (RF-044). */
+    fun nextDocument(back: Boolean = false) {
+        if (docs.size < 2) return
+        val i = docs.indexOf(doc).coerceAtLeast(0)
+        switchTo((i + (if (back) -1 else 1) + docs.size) % docs.size)
+    }
+
+    /**
+     * Cierra la pestaña [d] (RF-044): si tiene cambios, pregunta antes.
+     */
+    fun closeDocument(d: OpenDocument? = doc, ask: Boolean = true) {
+        d ?: return
+        if (ask && d.editor.modified) {
+            activate(d)
+            confirmDiscard = { closeDocument(d, ask = false) }
             return
         }
+        val i = docs.indexOf(d)
+        if (i < 0) return
+        documents.clearAutosave(d.slot)
+        if (docs.size == 1) {
+            // La última: la ventana se queda sin documento, como al arrancar.
+            docs.removeAt(0)
+            doc = null
+            show(null)
+            InstanceRegistry.changed()
+            changed()
+            return
+        }
+        val wasActive = doc === d
+        docs.removeAt(i)
+        if (wasActive) {
+            doc = null
+            activate(docs[minOf(i, docs.size - 1)])
+        }
+        InstanceRegistry.changed()
+        changed()
+    }
+
+    /** Documentos con cambios sin guardar (para salir de la app, RF-044). */
+    val modifiedDocs: List<OpenDocument> get() = docs.filter { it.editor.modified }
+
+    /** Guarda uno a uno todos los documentos con cambios y después hace [then] (Guardar y salir). */
+    fun saveAll(then: () -> Unit) {
+        val next = modifiedDocs.firstOrNull() ?: return then()
+        activate(next)
+        save { if (!next.editor.modified) saveAll(then) }
+    }
+
+    /** Si el documento de [location] ya está abierto, en esta ventana o en otra, lo activa y la trae al frente. */
+    private fun activateOpen(location: String): Boolean {
+        docs.firstOrNull { it.location == location }?.let {
+            activate(it)
+            show("${it.name} ya estaba abierto.")
+            return true
+        }
+        return InstanceRegistry.bringToFront(location, except = this)
+    }
+
+    /** Lo pide otra ventana: este documento ya está abierto aquí (RF-051). */
+    internal fun showOpen(location: String): Boolean {
+        val d = docs.firstOrNull { it.location == location } ?: return false
+        activate(d)
+        show("${d.name} ya estaba abierto en esta ventana.")
+        return true
+    }
+
+    /** Documento nuevo en blanco (RF-001). */
+    fun newDocument(@Suppress("UNUSED_PARAMETER") ask: Boolean = true) {
         scope.launch {
             val fonts = DocumentFonts.catalog()
             val editor = DocxEditor(DocxDocument.open(BlankDocument.create(config.styles)), fonts).also { it.stylesConfig = config.styles }
-            setDocument(OpenDocument("Documento1.docx", null, editor, null, emptyList()))
-            documents.clearAutosave()
+            setDocument(OpenDocument(untitledName(), null, editor, null, emptyList()))
             show(null)
         }
+    }
+
+    /** Documento1, Documento2…: el primer número que no usa otra pestaña de ninguna ventana, como Word. */
+    private fun untitledName(): String {
+        val used = InstanceRegistry.allDocuments().map { it.name } + docs.map { it.name }
+        var n = 1
+        while ("Documento$n.docx" in used) n++
+        return "Documento$n.docx"
     }
 
     /** Guardar (Ctrl+S): encima del archivo de origen; si no se puede, Guardar como (RF-003). */
     fun save(then: (() -> Unit)? = null) {
         val d = doc ?: return
         val writer = d.writer
+        if (writer == null && isOneDrive(d)) {
+            oneDriveSend = OneDriveSend(d, pdf = false)
+            return
+        }
         if (writer == null) {
             saveAs(then)
             return
@@ -313,7 +920,25 @@ class AppState(
     fun saveAs(then: (() -> Unit)? = null) {
         val d = doc ?: return
         files.pickSaveTarget(d.name) { target: SaveTarget? ->
-            if (target != null) write(d, target.name, target.write, then, newWriter = target.write, newLocation = target.location, newPlace = target.place)
+            if (target != null) {
+                // Guardar como .docx una plantilla abierta la vuelve documento (y .dotx al revés), RF-041.
+                val ext = target.name.substringAfterLast('.', "").lowercase()
+                if (ext == "dotx" || ext == "dotm") d.editor.setTemplate(true)
+                if (ext == "docx" || ext == "docm") d.editor.setTemplate(false)
+                write(d, target.name, target.write, then, newWriter = target.write, newLocation = target.location, newPlace = target.place)
+            }
+        }
+    }
+
+    /** Guardar como plantilla (RF-041): el mismo contenido como .dotx, que luego sirve para Nuevo desde plantilla. */
+    fun saveAsTemplate() {
+        val d = doc ?: return
+        val base = d.name.substringBeforeLast('.')
+        files.pickTemplateTarget("$base.dotx") { target: SaveTarget? ->
+            if (target != null) {
+                d.editor.setTemplate(true)
+                write(d, target.name, target.write, null, newWriter = target.write, newLocation = target.location, newPlace = target.place)
+            }
         }
     }
 
@@ -349,11 +974,21 @@ class AppState(
                     } catch (e: Exception) {
                         return@withContext "No se ha guardado: el resultado no se podría volver a abrir (${e.message})."
                     }
-                    writer(bytes)
+                    try {
+                        writer(bytes)
+                    } catch (e: Exception) {
+                        // No se puede escribir el archivo (OneDrive, solo lectura…): queda una copia local en
+                        // el historial hasta que se guarde de verdad (Ocram, 2026-12-15).
+                        d.location?.let { loc -> runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, LOCAL_COPY_NOTE) } }
+                        throw e
+                    }
                     d.savedBytes = bytes
                     // Historial (RF-032): cada guardado deja una copia en el almacenamiento de la app.
                     (newLocation ?: d.location)?.let { loc ->
+                        // Guardado de verdad: fuera las copias locales de cuando no se podía.
+                        runCatching { documents.removeVersions(loc) { it.note == LOCAL_COPY_NOTE } }
                         runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions) }
+                        cleanHistory()
                     }
                     null
                 }
@@ -366,15 +1001,26 @@ class AppState(
                     d.location?.let { documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(name, it, d.place, com.procesadortexto.shared.nowMillis())) }
                     recentsVersion++
                     // Guardado: la copia de recuperación ya no hace falta (RF-004).
-                    documents.clearAutosave()
-                    autosavedRevision = d.editor.revision
+                    documents.clearAutosave(d.slot)
+                    d.autosavedRevision = d.editor.revision
                     d.editor.modified = false
                     changed()
                     show("Guardado: $name.")
                     then?.invoke()
                 }
+            } catch (e: com.procesadortexto.shared.ReadOnlyLocationException) {
+                busy = false
+                if (isOneDrive(d)) {
+                    // OneDrive no deja que otras apps lo sobrescriban: se envía una copia a su app (Ocram, 2026-12-14).
+                    oneDriveSend = OneDriveSend(d, pdf = false)
+                } else {
+                    // Último recurso (revisión 23 de la 0.29.0): se abre Guardar como directamente.
+                    show("No se puede guardar en ${d.name}: ${e.message}. Elige dónde guardarlo.", true)
+                    saveAs()
+                }
             } catch (e: Exception) {
-                show("No se ha podido guardar en ${d.name}: ${e.message}. Prueba con Guardar como.", true)
+                if (isOneDrive(d)) { busy = false; oneDriveSend = OneDriveSend(d, pdf = false) }
+                else show("No se ha podido guardar en ${d.name}: ${e.message}. Prueba con Guardar como.", true)
             } finally {
                 busy = false
             }
@@ -383,21 +1029,21 @@ class AppState(
 
     // ------------------------------------------------------------ Autoguardado (RF-004)
 
-    /** Revisión del documento que tiene la última copia de recuperación (para no repetirla). */
-    private var autosavedRevision = -1
-
     /**
-     * Copia de recuperación del documento con cambios sin guardar, en el almacenamiento privado de
-     * la app (no toca el archivo, como el Autorrecuperar de Word). La app la hace cada 30 s.
+     * Copia de recuperación de cada documento con cambios sin guardar, en el almacenamiento privado
+     * de la app (no toca el archivo, como el Autorrecuperar de Word). La app la hace cada 30 s,
+     * para todas las pestañas (RF-044).
      */
     fun autosave() {
-        val d = doc ?: return
-        val e = d.editor
-        if (!e.modified || e.readOnly || e.revision == autosavedRevision || equationEdit != null) return
-        val bytes = try { e.document.save() } catch (_: Exception) { return }
-        autosavedRevision = e.revision
-        val time = com.procesadortexto.shared.nowMillis()
-        scope.launch(Dispatchers.Default) { runCatching { documents.writeAutosave(d.name, d.location, time, bytes) } }
+        for (d in docs.toList()) {
+            val e = d.editor
+            if (!e.modified || e.readOnly || e.revision == d.autosavedRevision || (d === doc && equationEdit != null)) continue
+            val bytes = try { e.document.save() } catch (_: Exception) { continue }
+            d.autosavedRevision = e.revision
+            val time = com.procesadortexto.shared.nowMillis()
+            val slot = d.slot
+            scope.launch(Dispatchers.Default) { runCatching { documents.writeAutosave(d.name, d.location, time, bytes, slot) } }
+        }
     }
 
     /** Documento que se puede recuperar al arrancar (la app se cerró con cambios sin guardar). */
@@ -405,7 +1051,9 @@ class AppState(
 
     /** Al arrancar: si quedó una copia de recuperación, se ofrece recuperarla. */
     fun checkRecovery() {
-        recovery = runCatching { documents.readAutosave() }.getOrNull()
+        // Las copias de documentos abiertos en otra ventana de la app no son para recuperar (RF-051).
+        val open = InstanceRegistry.allDocuments().map { it.slot }.toSet()
+        recovery = runCatching { documents.readAutosaves().firstOrNull { it.slot !in open } }.getOrNull()
     }
 
     /** Recuperar: abre la copia con sus cambios sin guardar; Guardar la escribe en su archivo si se puede. */
@@ -425,6 +1073,10 @@ class AppState(
                 }
                 d.editor.modified = true
                 setDocument(d)
+                // La copia pasa a ser la de su pestaña; luego se ofrece la siguiente, si hay más.
+                documents.writeAutosave(d.name, d.location, r.time, r.bytes, d.slot)
+                documents.clearAutosave(r.slot)
+                checkRecovery()
                 show("Recuperado ${r.name} (copia del ${com.procesadortexto.shared.formatDateTime(r.time)}). Guárdalo para no perder los cambios.")
             } catch (e: Exception) {
                 show("No se ha podido recuperar el documento: ${e.message}", true)
@@ -433,8 +1085,10 @@ class AppState(
     }
 
     fun discardRecovery() {
+        val r = recovery ?: return
         recovery = null
-        documents.clearAutosave()
+        documents.clearAutosave(r.slot)
+        checkRecovery()
     }
 
     // ------------------------------------------------------------ Recientes (RF-040)
@@ -457,6 +1111,172 @@ class AppState(
     /** Papelera: vacía la lista de recientes (tras confirmarlo; los archivos no se tocan). */
     var confirmClearRecents by mutableStateOf(false)
 
+    // ------------------------------------------------------------ PDF e impresión (RF-026, RF-049)
+
+    /** Exportar encontró un PDF con el mismo nombre: se pregunta si reemplazarlo. */
+    var confirmReplacePdf by mutableStateOf<com.procesadortexto.shared.SiblingFile?>(null)
+
+    /** La carpeta del documento no admite crear archivos (o es nuevo): se ofrece elegir carpeta. */
+    var pdfNeedsFolder by mutableStateOf(false)
+
+    /** Nota de las versiones que son solo copia local: el archivo no se pudo guardar. */
+    private val LOCAL_COPY_NOTE = "Copia local (el archivo no se pudo guardar)"
+
+    // ------------------------------------------- Limpieza del historial (RF-032, Ocram 2026-12-14)
+
+    /** Tope de 500 MB y fuera los historiales de documentos sin abrir en 90 días; una vez por sesión y tras guardar. */
+    fun cleanHistory() {
+        runCatching { documents.cleanHistory(com.procesadortexto.shared.nowMillis()) }
+    }
+
+    /** Espacio que ocupa el historial, en bytes (Opciones > Archivos). */
+    fun historySize(): Long = runCatching { documents.historySize() }.getOrDefault(0L)
+
+    fun clearHistory() {
+        runCatching { documents.clearHistory() }
+        show("Historial vaciado.")
+    }
+
+    // ------------------------------------------- Enviar a OneDrive (RF-003, Ocram 2026-12-14)
+
+    /** Documento abierto desde OneDrive con el selector del sistema (no por Microsoft Graph). */
+    fun isOneDrive(d: OpenDocument): Boolean =
+        d.place == "OneDrive" && d.location?.startsWith(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME) != true
+
+    /** Cuadro Guardar en OneDrive abierto: el documento y si se envía el PDF en vez del .docx. */
+    class OneDriveSend(val doc: OpenDocument, val pdf: Boolean)
+
+    var oneDriveSend by mutableStateOf<OneDriveSend?>(null)
+
+    private val oneDriveFoldersPath = "onedrive/carpetas.json"
+
+    /** Carpeta de OneDrive que se usó la última vez para el documento de [location] ("" si ninguna). */
+    fun oneDriveFolder(location: String?): String {
+        if (location == null) return ""
+        val map = runCatching { dataStore.read(oneDriveFoldersPath)?.decodeToString()?.let { Json.parse(it) } as? Map<*, *> }.getOrNull()
+        return (map?.get(location) as? String) ?: (map?.get("") as? String).orEmpty()
+    }
+
+    private fun rememberOneDriveFolder(location: String?, folder: String) {
+        val map = LinkedHashMap<String, Any?>()
+        runCatching { (dataStore.read(oneDriveFoldersPath)?.decodeToString()?.let { Json.parse(it) } as? Map<*, *>)?.forEach { (k, v) -> map[k.toString()] = v } }
+        if (location != null) map[location] = folder
+        map[""] = folder // la última, para documentos nuevos
+        runCatching { dataStore.write(oneDriveFoldersPath, Json.write(map).encodeToByteArray()) }
+    }
+
+    /**
+     * Envía la copia a la app de OneDrive: recuerda la carpeta, la copia al portapapeles (para
+     * pegarla en el buscador de OneDrive) y lo dice en el aviso. El .docx queda como guardado.
+     */
+    fun sendToOneDrive(send: OneDriveSend, folder: String) {
+        oneDriveSend = null
+        val d = send.doc
+        rememberOneDriveFolder(d.location, folder.trim())
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    if (send.pdf) com.procesadortexto.shared.export.PdfExport.create(d.editor.pages, d.name.substringBeforeLast('.'))
+                    else d.editor.document.save()
+                }
+            }
+            busy = false
+            val bytes = result.getOrElse { return@launch show("No se ha podido preparar el archivo: ${it.message}", true) }
+            val name = if (send.pdf) com.procesadortexto.shared.export.PdfExport.pdfName(d.name) else d.name
+            val mime = if (send.pdf) "application/pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            if (!files.sendToOneDrive(name, mime, bytes)) return@launch show("No se ha podido abrir la app de OneDrive.", true)
+            if (folder.isNotBlank()) runCatching { clipboard?.setText(folder.trim()) }
+            if (!send.pdf) {
+                d.savedBytes = bytes
+                d.location?.let { loc ->
+                    runCatching { documents.removeVersions(loc) { it.note == LOCAL_COPY_NOTE } }
+                    runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, "Enviada a OneDrive") }
+                }
+                documents.clearAutosave(d.slot)
+                d.autosavedRevision = d.editor.revision
+                d.editor.modified = false
+                changed()
+            }
+            show(
+                "Enviado a OneDrive: $name. " + if (folder.isNotBlank()) "Elige la carpeta ${folder.trim()} (copiada al portapapeles) y sustituye el archivo." else "Elige su carpeta y sustituye el archivo.",
+            )
+        }
+    }
+
+    /** Imprimir a PDF: el usuario elige carpeta y nombre. */
+    fun printToPdf() {
+        val d = doc ?: return
+        pdfNeedsFolder = false
+        files.pickPdfTarget(com.procesadortexto.shared.export.PdfExport.pdfName(d.name)) { t -> t?.let(::writePdf) }
+    }
+
+    /** Exportar: el PDF con el mismo nombre que el .docx y en su carpeta, sin preguntar (salvo si ya existe). */
+    fun exportPdf() {
+        val d = doc ?: return
+        val location = d.location
+        if (location == null) {
+            pdfNeedsFolder = true
+            return
+        }
+        if (location.startsWith(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME)) {
+            oneDrivePdfSibling(location.removePrefix(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME), com.procesadortexto.shared.export.PdfExport.pdfName(d.name))
+            return
+        }
+        files.siblingFile(location, com.procesadortexto.shared.export.PdfExport.pdfName(d.name)) { s ->
+            when {
+                // OneDrive no deja crear archivos: el PDF también se envía a su app.
+                s == null && isOneDrive(d) -> oneDriveSend = OneDriveSend(d, pdf = true)
+                s == null -> pdfNeedsFolder = true
+                s.exists -> confirmReplacePdf = s
+                else -> writePdf(s.target)
+            }
+        }
+    }
+
+    fun replacePdf() {
+        val s = confirmReplacePdf ?: return
+        confirmReplacePdf = null
+        writePdf(s.target)
+    }
+
+    private fun writePdf(target: SaveTarget) {
+        val d = doc ?: return
+        val pages = d.editor.pages
+        val title = d.name.substringBeforeLast('.')
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching { target.write(com.procesadortexto.shared.export.PdfExport.create(pages, title)) }
+            }
+            busy = false
+            result.fold(
+                onSuccess = {
+                    // El nombre es un vínculo que abre el PDF con la app predeterminada (Ocram, 2026-12-13).
+                    val at = target.location
+                    if (at != null && files.canOpenFile(at)) {
+                        showLink("PDF guardado: ", target.name) { if (!files.openFile(at, "application/pdf")) show("No hay ninguna app para abrir ${target.name}.", true) }
+                    } else show("PDF guardado: ${target.name}")
+                },
+                onFailure = { show("No se ha podido crear el PDF: ${it.message ?: it::class.simpleName}", error = true) },
+            )
+        }
+    }
+
+    /** Imprimir: el mismo PDF, al sistema de impresión. */
+    fun printDocument() {
+        val d = doc ?: return
+        val pages = d.editor.pages
+        val name = d.name.substringBeforeLast('.')
+        busy = true
+        scope.launch {
+            val bytes = withContext(Dispatchers.Default) { runCatching { com.procesadortexto.shared.export.PdfExport.create(pages, name) } }
+            busy = false
+            val pdf = bytes.getOrNull()
+            if (pdf == null || !files.print(name, pdf)) show("No se puede imprimir en este dispositivo.", error = true)
+        }
+    }
+
     fun clearRecents() {
         runCatching { documents.clearRecents() }
         recentsVersion++
@@ -464,6 +1284,10 @@ class AppState(
     }
 
     fun openRecent(r: com.procesadortexto.shared.storage.RecentDocument) {
+        if (r.location.startsWith(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME)) {
+            openFromOneDrive(r.location.removePrefix(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME), r.name)
+            return
+        }
         val picked = runCatching { files.reopen(r.location) }.getOrNull()
         if (picked == null) {
             documents.removeRecent(r.location)
@@ -472,6 +1296,143 @@ class AppState(
             return
         }
         open(picked)
+    }
+
+    // ------------------------------------------------------------ OneDrive (Microsoft Graph)
+
+    private var oneDriveCache: com.procesadortexto.shared.cloud.OneDriveClient? = null
+
+    /** OneDrive, si Opciones tiene el id de la aplicación registrada en Microsoft; null si no. */
+    val oneDrive: com.procesadortexto.shared.cloud.OneDriveClient?
+        get() {
+            oneDriveOverride?.let { return it }
+            val id = config.ui.oneDriveClientId.ifBlank { return null }
+            oneDriveCache?.takeIf { it.clientIdIs(id) }?.let { return it }
+            return com.procesadortexto.shared.cloud.OneDriveClient(id, dataStore).also { oneDriveCache = it }
+        }
+
+    /** Cuadro de OneDrive abierto: para abrir o para guardar (o null). */
+    var oneDriveMode by mutableStateOf<OneDriveMode?>(null)
+
+    /** Inicio de sesión en curso: el código que hay que escribir en la página de Microsoft. */
+    var oneDriveLogin by mutableStateOf<com.procesadortexto.shared.cloud.DeviceLogin?>(null)
+
+    /** Cambia al entrar o salir de OneDrive (redibuja el cuadro). */
+    var oneDriveVersion by mutableIntStateOf(0)
+
+    fun openOneDriveDialog(mode: OneDriveMode) {
+        if (oneDrive == null) {
+            show("Para usar OneDrive, pon el id de la aplicación de Microsoft en Opciones > Archivos.", true)
+            return
+        }
+        oneDriveMode = mode
+    }
+
+    /** Entrar en OneDrive: muestra el código y espera a que se escriba en la página de Microsoft. */
+    fun signInOneDrive() {
+        val client = oneDrive ?: return
+        scope.launch {
+            try {
+                val login = withContext(Dispatchers.Default) { client.startLogin() }
+                oneDriveLogin = login
+                uriOpener?.invoke(login.url)
+                while (oneDriveLogin === login) {
+                    kotlinx.coroutines.delay(login.interval * 1000L)
+                    if (oneDriveLogin !== login) break
+                    if (withContext(Dispatchers.Default) { client.pollLogin(login) }) {
+                        oneDriveLogin = null
+                        oneDriveVersion++
+                        show("Has entrado en OneDrive${client.account?.let { " como $it" } ?: ""}.")
+                    }
+                }
+            } catch (e: Exception) {
+                oneDriveLogin = null
+                show("No se ha podido entrar en OneDrive: ${e.message}", true)
+            }
+        }
+    }
+
+    fun cancelOneDriveLogin() {
+        oneDriveLogin = null
+    }
+
+    fun signOutOneDrive() {
+        oneDrive?.signOut()
+        oneDriveVersion++
+        show("Has salido de OneDrive.")
+    }
+
+    /** Contenido de una carpeta de OneDrive, fuera del hilo de la interfaz. */
+    suspend fun oneDriveList(folderId: String?): List<com.procesadortexto.shared.cloud.DriveItem> {
+        val client = oneDrive ?: return emptyList()
+        return withContext(Dispatchers.Default) { client.list(folderId) }
+    }
+
+    /** Un archivo de OneDrive como archivo abierto: Guardar lo sobrescribe en OneDrive. */
+    private fun oneDriveFile(client: com.procesadortexto.shared.cloud.OneDriveClient, id: String, name: String, bytes: ByteArray) = PickedFile(
+        name,
+        write = { b -> client.overwrite(id, b) },
+        location = com.procesadortexto.shared.cloud.OneDriveClient.SCHEME + id,
+        place = "OneDrive",
+    ) { bytes }
+
+    /** Abre el archivo [id] de OneDrive en una pestaña (o lo trae al frente si ya está abierto). */
+    fun openFromOneDrive(id: String, name: String) {
+        val client = oneDrive ?: return show("Para usar OneDrive, pon el id de la aplicación de Microsoft en Opciones > Archivos.", true)
+        oneDriveMode = null
+        val location = com.procesadortexto.shared.cloud.OneDriveClient.SCHEME + id
+        if (activateOpen(location)) return
+        busy = true
+        show("Descargando $name de OneDrive…")
+        scope.launch {
+            val bytes = withContext(Dispatchers.Default) { runCatching { client.download(id) } }
+            busy = false
+            bytes.fold(
+                onSuccess = { open(oneDriveFile(client, id, name, it)) },
+                onFailure = { show("No se ha podido abrir $name de OneDrive: ${it.message}", true) },
+            )
+        }
+    }
+
+    /**
+     * Guardar como en OneDrive: el documento activo con el nombre [name] en la carpeta [folderId]
+     * (null = raíz). Luego Guardar lo sobrescribe allí y Exportar a PDF lo deja a su lado.
+     */
+    fun saveToOneDrive(folderId: String?, name: String) {
+        val client = oneDrive ?: return
+        val d = doc ?: return
+        oneDriveMode = null
+        val fileName = if (name.lowercase().endsWith(".docx") || name.lowercase().endsWith(".dotx")) name else "$name.docx"
+        var id: String? = null
+        val writer: (ByteArray) -> Unit = { b -> id = (id?.let { client.overwrite(it, b) } ?: client.upload(folderId, fileName, b)).id }
+        write(d, fileName, writer, then = {
+            id?.let {
+                d.location = com.procesadortexto.shared.cloud.OneDriveClient.SCHEME + it
+                d.place = "OneDrive"
+                documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(fileName, d.location!!, "OneDrive", com.procesadortexto.shared.nowMillis()))
+                recentsVersion++
+            }
+        }, newWriter = writer)
+    }
+
+    /** Exportar a PDF junto a un documento de OneDrive: en su misma carpeta, preguntando si ya existe. */
+    private fun oneDrivePdfSibling(id: String, pdfName: String) {
+        val client = oneDrive ?: return show("Para usar OneDrive, pon el id de la aplicación de Microsoft en Opciones > Archivos.", true)
+        busy = true
+        scope.launch {
+            val r = withContext(Dispatchers.Default) {
+                runCatching {
+                    val parent = client.item(id).parentId
+                    val exists = client.find(parent, pdfName) != null
+                    com.procesadortexto.shared.SiblingFile(exists, SaveTarget(pdfName, null, "OneDrive") { b -> client.upload(parent, pdfName, b) })
+                }
+            }
+            busy = false
+            r.fold(
+                onSuccess = { s -> if (s.exists) confirmReplacePdf = s else writePdf(s.target) },
+                onFailure = { show("No se ha podido preparar el PDF en OneDrive: ${it.message}", true) },
+            )
+        }
     }
 
     // ------------------------------------------------------------ Historial de versiones (RF-032)
@@ -587,6 +1548,89 @@ class AppState(
 
     private fun canEdit(): Boolean = editor?.readOnly == false
 
+    /** Página del cursor (o la del encabezado o pie que se edita). */
+    private fun cursorPage(): Int {
+        val e = editor ?: return 0
+        if (e.story != null) return e.storyPage
+        return caretMap?.find(e.selection.focus)?.page ?: 0
+    }
+
+    /**
+     * Encabezados y pies con el ratón o el dedo (RF-033), como Word: doble clic en la zona del
+     * encabezado o del pie lo abre; mientras se edita, el cuerpo no responde salvo con doble clic,
+     * que lo cierra, y un clic en otro encabezado o pie pasa a él.
+     */
+    private fun storyPointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        if (e.readOnly) return false
+        val press = p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP
+        val (page, y) = pageOf(p)
+        val pg = e.pages.getOrNull(page) ?: return false
+        val zone: Boolean? = when {
+            y < pg.bodyTop -> true
+            y > pg.bodyBottom -> false
+            else -> null
+        }
+        // Notas al pie (RF-038), como Word: un clic en una nota la abre y coloca el cursor; un doble
+        // clic en el texto vuelve a él.
+        val inFootnotes = pg.notes?.let { y >= it.top && y <= it.bottom } == true
+        // Notas al final (RF-038): su zona, detrás del último párrafo.
+        val inEndnotes = !inFootnotes && pg.endnotes?.let { y >= it.top && y <= it.bottom } == true
+        val inNotes = if (e.editingEndnotes) inEndnotes else if (e.editingNotes) inFootnotes else inFootnotes || inEndnotes
+        if (e.editingNotes && !inNotes && (inFootnotes || inEndnotes) && press) {
+            // De las notas al pie a las del final (o al revés).
+            composer.reset()
+            e.exitStory()
+            e.enterNotes(endnote = inEndnotes)
+            caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+            changed()
+            return true
+        }
+        if (e.story == null && inNotes) {
+            if (!press) return false
+            composer.reset()
+            e.enterNotes(endnote = inEndnotes)
+            caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+            changed()
+            return true
+        }
+        if (e.editingNotes) {
+            if (inNotes) return false
+            if (press && p.clicks >= 2) {
+                composer.reset()
+                if (zone == null) {
+                    e.exitStory()
+                    caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+                } else e.enterStory(page, zone)
+                changed()
+            }
+            return p.kind != PagePointer.Kind.HOVER
+        }
+        if (e.story == null) {
+            if (!press || p.clicks < 2 || zone == null) return false
+            composer.reset()
+            e.enterStory(page, zone)
+            e.caretPages.getOrNull(page)?.let { _ -> caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) } }
+            changed()
+            return true
+        }
+        val current = e.storyIsHeader
+        if (zone == null) {
+            if (press && p.clicks >= 2) {
+                e.exitStory()
+                caretMap?.hit(page, p.x, y)?.let { e.select(Selection(it)) }
+                changed()
+            }
+            return p.kind != PagePointer.Kind.HOVER
+        }
+        if (press && (zone != current || page != e.storyPage)) {
+            composer.reset()
+            e.enterStory(page, zone)
+            changed()
+        }
+        return false
+    }
+
     // ---------------------------------------------------------- Ecuaciones (RF-019 a RF-022)
 
     /** Ecuación que se está editando en la barra de ecuación: su texto lineal al abrirla y si es nueva. */
@@ -607,9 +1651,78 @@ class AppState(
         get() = equationState
         private set(v) {
             val old = equationState
+            // Deshacer dentro de la ecuación (RF-019): cada cambio del texto se puede deshacer con Ctrl+Z.
+            if (v.text != old.text && equationEdit != null && !replayingEquation) {
+                equationUndo.addLast(old)
+                if (equationUndo.size > 500) equationUndo.removeFirst()
+                equationRedo.clear()
+            }
             equationState = snapToPlaceholder(v)
             if (v.text != old.text && equationEdit != null) previewEquation(v.text) else if (v != old) changed()
         }
+
+    private val equationUndo = ArrayDeque<androidx.compose.ui.text.input.TextFieldValue>()
+    private val equationRedo = ArrayDeque<androidx.compose.ui.text.input.TextFieldValue>()
+    private var replayingEquation = false
+
+    /** Ctrl+Z / Ctrl+Y dentro de la ecuación: el paso anterior o siguiente de lo escrito en ella. */
+    fun undoInEquation(redo: Boolean = false): Boolean {
+        val from = if (redo) equationRedo else equationUndo
+        val to = if (redo) equationUndo else equationRedo
+        val v = from.removeLastOrNull() ?: return false
+        to.addLast(equationState)
+        replayingEquation = true
+        try {
+            equationValue = v
+        } finally {
+            replayingEquation = false
+        }
+        return true
+    }
+
+    private fun clearEquationHistory() {
+        equationUndo.clear()
+        equationRedo.clear()
+    }
+
+    /**
+     * Tab dentro de una ecuación (RF-019): sale de la estructura en la que está el cursor (raíz,
+     * índice, fracción, función…) y lo deja detrás de ella, nunca en la estructura siguiente.
+     * Devuelve la posición, o null si el cursor no está dentro de ninguna.
+     */
+    internal fun exitStructure(text: String, caret: Int): Int? {
+        // Grupo 〖…〗 sin cerrar a la izquierda del cursor: el hueco de la estructura donde está.
+        var depth = 0
+        var start = -1
+        for (k in caret - 1 downTo 0) {
+            when (text[k]) {
+                '〗' -> depth++
+                '〖' -> if (depth == 0) { start = k; break } else depth--
+            }
+        }
+        if (start < 0) return null
+        fun closeOf(at: Int): Int {
+            var d = 0
+            for (k in at until text.length) {
+                when (text[k]) {
+                    '〖' -> d++
+                    '〗' -> { d--; if (d == 0) return k }
+                }
+            }
+            return text.length - 1
+        }
+        var end = closeOf(start)
+        // La estructura sigue si detrás va otra de sus partes: denominador, índice, superíndice, cuerpo…
+        while (end + 2 < text.length && text[end + 1] in STRUCTURE_JOINERS && text[end + 2] == '〖') end = closeOf(end + 2)
+        return (end + 1).coerceAtMost(text.length)
+    }
+
+    /** Tab en la ecuación: sale de la estructura actual (también si llega por el teclado en pantalla). */
+    private fun equationTab() {
+        composer.reset()
+        val v = equationValue
+        exitStructure(v.text, v.selection.min)?.let { setEquationCaret(it) }
+    }
 
     /** Un cursor que cae justo en un hueco ⬚ lo selecciona, para escribir encima (como Word). */
     private fun snapToPlaceholder(v: androidx.compose.ui.text.input.TextFieldValue): androidx.compose.ui.text.input.TextFieldValue {
@@ -628,7 +1741,7 @@ class AppState(
     fun editEquationValue(v: androidx.compose.ui.text.input.TextFieldValue) {
         val old = equationValue
         val grew = v.text.length == old.text.length + 1 && v.selection.collapsed
-        val fixed = if (grew) com.procesadortexto.shared.math.LinearMath.autocorrect(v.text, v.selection.start, equationShortcuts) else null
+        val fixed = if (grew) com.procesadortexto.shared.math.LinearMath.autocorrect(v.text, v.selection.start, equationShortcuts, grouped = true) else null
         equationValue = if (fixed != null) androidx.compose.ui.text.input.TextFieldValue(fixed.text, androidx.compose.ui.text.TextRange(fixed.start, fixed.end)) else v
     }
 
@@ -637,13 +1750,137 @@ class AppState(
         val v = equationValue
         val a = v.selection.min
         val b = v.selection.max
+        // Índice, subíndice, fracción o raíz escritos a mano: su hueco va en un grupo, y lo que se
+        // escriba después se queda dentro hasta pulsar Tab o → (como Word, RF-019).
+        if (text in STRUCTURE_KEYS) {
+            val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, a, b, text + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER, grouped = true)
+            equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
+            return
+        }
+        val ph = com.procesadortexto.shared.math.LinearMath.PLACEHOLDER
+        val emptyArg = functionArgStart(v.text, a)?.takeIf { v.text.substring(a, b) == ph }
+        if (emptyArg != null) {
+            // Argumento de función aún vacío (sin⁡〖⬚〗): una letra que completa otro nombre lo cambia
+            // (sin → sinh); el espacio no hace nada (como "sin x" en Word); "(" abre paréntesis dentro.
+            val nameStart = emptyArg - 1
+            var n = nameStart
+            while (n > 0 && v.text[n - 1].isLetter()) n--
+            val longer = v.text.substring(n, nameStart) + text
+            if (text.length == 1 && text[0].isLetter() && longer in com.procesadortexto.shared.math.MathChars.FUNCTIONS) {
+                val t = v.text.substring(0, nameStart) + text + v.text.substring(nameStart)
+                equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(a + 1, b + 1))
+                return
+            }
+            if (text == " ") return
+            if (text == "(") {
+                val t = v.text.substring(0, a) + "(" + ph + ")" + v.text.substring(b)
+                equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(a + 1, a + 1 + ph.length))
+                return
+            }
+        }
+        // Espacio dentro del argumento de una función: sale de él, como Tab o → (Ocram, 2026-12-11).
+        // El grupo se queda, por si luego se escribe algo más dentro.
+        if (text == " " && a == b && functionArgStart(v.text, a) != null) {
+            exitStructure(v.text, a)?.let { setEquationCaret(it); return }
+        }
+        // Nombre de función (sin, cos, log…) seguido de espacio o paréntesis: se convierte en la
+        // estructura de función, con el argumento en un hueco del que se sale con Tab (RF-019).
+        if ((text == " " || text == "(") && a == b) {
+            var i = a
+            while (i > 0 && v.text[i - 1].isLetter()) i--
+            val name = v.text.substring(i, a)
+            val free = i == 0 || !v.text[i - 1].isLetter() && v.text[i - 1] != '\\'
+            if (free && name in com.procesadortexto.shared.math.MathChars.FUNCTIONS) {
+                val apply = com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY
+                val slot = if (text == "(") "〖(⬚)〗" else "〖⬚〗"
+                val t = v.text.substring(0, a) + apply + slot + v.text.substring(a)
+                val hole = a + apply.length + slot.indexOf('⬚')
+                equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(hole, hole + 1))
+                return
+            }
+        }
+        // ")" escrito justo antes de un ")" que ya estaba: se pasa por encima, como al cerrar el argumento.
+        if (text == ")" && a == b && v.text.getOrNull(a) == ')') {
+            equationValue = v.copy(selection = androidx.compose.ui.text.TextRange(a + 1))
+            return
+        }
         editEquationValue(androidx.compose.ui.text.input.TextFieldValue(v.text.substring(0, a) + text + v.text.substring(b), androidx.compose.ui.text.TextRange(a + text.length)))
+        // Al acabar de escribir el nombre de una función (sin, log…), el cursor entra en su argumento
+        // (Ocram, 2026-12-11): sin⁡〖⬚〗 con el hueco seleccionado.
+        if (text.length == 1 && text[0].isLetter()) functionAfterName()
+    }
+
+    /** Retroceso con el argumento de una función vacío: quita el argumento y deja el nombre como texto. */
+    private fun removeEmptyFunctionArg(): Boolean {
+        val v = equationValue
+        val ph = com.procesadortexto.shared.math.LinearMath.PLACEHOLDER
+        val a = v.selection.min
+        val open = functionArgStart(v.text, a) ?: return false
+        val empty = v.text.substring(a, v.selection.max) == ph && open == a - 1 && v.text.startsWith("〗", v.selection.max) ||
+            v.selection.collapsed && open == a - 1 && v.text.startsWith("〗", a)
+        if (!empty) return false
+        val from = open - com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY.length
+        val to = v.text.indexOf('〗', a) + 1
+        // El nombre se queda como texto con todas sus letras (Ocram, 2026-12-11): un separador
+        // invisible detrás evita que se vuelva a leer como función.
+        val t = v.text.substring(0, from) + NAME_END + v.text.substring(to)
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(from + 1))
+        return true
+    }
+
+    /** Retroceso justo detrás de un nombre dejado como texto: borra su última letra (y el separador invisible). */
+    private fun backspaceAfterName(): Boolean {
+        val v = equationValue
+        val a = v.selection.start
+        if (!v.selection.collapsed || a < 2 || v.text[a - 1] != NAME_END || !v.text[a - 2].isLetter()) return false
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(v.text.removeRange(a - 2, a), androidx.compose.ui.text.TextRange(a - 2))
+        return true
+    }
+
+    /** Funciones que no se convierten solas al escribir su nombre (llevan límite debajo, o son operadores). */
+    private val manualFunctions = setOf("lim", "max", "min", "sup", "inf", "mod")
+
+    /** Si justo antes del cursor hay un nombre de función completo, abre su argumento. */
+    private fun functionAfterName() {
+        val v = equationValue
+        if (!v.selection.collapsed) return
+        val a = v.selection.start
+        if (a < v.text.length && v.text[a].isLetter()) return
+        var i = a
+        while (i > 0 && v.text[i - 1].isLetter()) i--
+        val name = v.text.substring(i, a)
+        if (i > 0 && v.text[i - 1] == '\\') return
+        if (name !in com.procesadortexto.shared.math.MathChars.FUNCTIONS || name in manualFunctions) return
+        // Dentro de un texto entre comillas no es una función.
+        if (v.text.substring(0, i).count { it == '"' } % 2 == 1) return
+        if (v.text.startsWith(com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY, a)) return
+        val slot = com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY + "〖" + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER + "〗"
+        val t = v.text.substring(0, a) + slot + v.text.substring(a)
+        val hole = a + slot.indexOf(com.procesadortexto.shared.math.LinearMath.PLACEHOLDER)
+        equationValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(hole, hole + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
+    }
+
+    /**
+     * Si el cursor está directamente dentro del argumento de una función (name⁡〖…〗), devuelve la
+     * posición del '〖' de ese argumento; si no, null.
+     */
+    internal fun functionArgStart(text: String, caret: Int): Int? {
+        var depth = 0
+        for (k in caret - 1 downTo 0) {
+            when (text[k]) {
+                '〗' -> depth++
+                '〖' -> if (depth == 0) {
+                    return k.takeIf { k > 0 && text.startsWith(com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY, k - com.procesadortexto.shared.math.LinearMath.FUNCTION_APPLY.length) }
+                } else depth--
+            }
+        }
+        return null
     }
 
     /** Inserta lo que manda el panel de ecuaciones (puede llevar huecos ⬚, que quedan seleccionados). */
     private fun insertInEquation(text: String) {
         val v = equationValue
-        val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, v.selection.min, v.selection.max, text)
+        val r = com.procesadortexto.shared.math.LinearMath.insert(v.text, v.selection.min, v.selection.max, text, grouped = true)
         equationValue = androidx.compose.ui.text.input.TextFieldValue(r.text, androidx.compose.ui.text.TextRange(r.start, r.end))
     }
 
@@ -667,7 +1904,8 @@ class AppState(
         }
         val ref = e.selectedEquation()
         if (ref != null) {
-            equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row), ref, isNew = false)
+            clearEquationHistory()
+            equationEdit = EquationEdit(com.procesadortexto.shared.math.LinearMath.write(ref.equation.row, grouped = true), ref, isNew = false)
             val t = equationEdit!!.initial
             equationState = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(if (caretAtStart) 0 else t.length))
             previewEquation(t)
@@ -676,6 +1914,7 @@ class AppState(
             editing { insertEquation(emptyList()) }
             val created = e.selectedEquation() ?: return
             equationSteps = if (e.undoDepth > before) 1 else 0
+            clearEquationHistory()
             equationEdit = EquationEdit("", created, isNew = true)
             // Los símbolos de ecuación empiezan cerrados al crear una (se abren con su botón).
             if (ui.equationPane) saveUi(ui.copy(equationPane = false))
@@ -846,12 +2085,16 @@ class AppState(
         val row = com.procesadortexto.shared.math.LinearMath.parse(text, equationShortcuts)
         // Una ecuación que se queda vacía al salir de ella desaparece (como en Word).
         val empty = row.isEmpty() || text.isBlank()
-        if (d.isNew) {
-            if (!empty) e.insertEquation(row)
-        } else if (empty) {
-            e.equationSelection(d.ref.paragraph, d.ref.offset)?.let { e.select(it); e.deleteSelection() }
-        } else if (text != d.initial) {
-            e.replaceEquation(d.ref, row)
+        if (empty) {
+            if (!d.isNew) e.equationSelection(d.ref.paragraph, d.ref.offset)?.let { e.select(it); e.deleteSelection() }
+        } else {
+            // Cada cambio hecho dentro de la ecuación queda como un paso de deshacer, para poder
+            // deshacerlos uno a uno también después de salir de ella (RF-019, Ocram 2026-12-10).
+            val steps = equationPath(d, text)
+            if (d.isNew) e.insertEquation(com.procesadortexto.shared.math.LinearMath.parse(steps.first(), equationShortcuts))
+            e.batch {
+                for (t in steps.drop(if (d.isNew) 1 else 0)) e.replaceEquation(d.ref, com.procesadortexto.shared.math.LinearMath.parse(t, equationShortcuts))
+            }
         }
         // El cursor queda detrás de la ecuación, para seguir escribiendo (o donde estaba, si se ha quitado).
         if (!empty) e.select(Selection(DocPos(d.ref.paragraph, d.ref.offset + 1)))
@@ -860,6 +2103,21 @@ class AppState(
         keepView = true
         changed()
         focusRequests++
+    }
+
+    /**
+     * Textos por los que ha pasado la ecuación hasta [final], en orden y sin repetir, quitando el
+     * de partida (y los vacíos del principio de una nueva): cada uno será un paso de deshacer.
+     */
+    private fun equationPath(d: EquationEdit, final: String): List<String> {
+        val out = ArrayList<String>()
+        for (t in equationUndo.map { it.text } + final) {
+            if (out.isEmpty() && (if (d.isNew) t.isBlank() else t == d.initial)) continue
+            if (out.lastOrNull() != t) out += t
+        }
+        // Sin cambios: una nueva se inserta tal cual; una que ya estaba no deja ningún paso.
+        if (out.isEmpty() && d.isNew) out += final
+        return out.takeLast(MAX_EQUATION_STEPS)
     }
 
     /** Cancelar (Esc): el documento queda como estaba antes de abrir la barra. */
@@ -945,6 +2203,213 @@ class AppState(
         }
         findFocusRequests++
         ownFocus = true
+    }
+
+    // ---------------------------------------------------------- Cuadro Estilos (RF-062)
+
+    /** Cuadro Estilos abierto. */
+    var stylesDialog by mutableStateOf(false)
+
+    /** Cuadros Título y Referencia cruzada (RF-043). */
+    var captionDialog by mutableStateOf(false)
+    var crossRefDialog by mutableStateOf(false)
+
+    /** Gestores de títulos y de referencias cruzadas (Referencias > Títulos) y los cuadros Modificar. */
+    var captionManager by mutableStateOf(false)
+    var crossRefManager by mutableStateOf(false)
+    var captionEdit by mutableStateOf<DocxEditor.CaptionEntry?>(null)
+    var crossRefEdit by mutableStateOf<DocxEditor.RefEntry?>(null)
+
+    /** Lleva el cursor a [offset] del párrafo [paragraph] y lo muestra. */
+    fun goToField(paragraph: Int, offset: Int) {
+        val e = editor ?: return
+        if (paragraph !in e.paragraphs.indices) return
+        e.select(Selection(com.procesadortexto.shared.editing.DocPos(paragraph, offset.coerceAtMost(e.paragraphLength(paragraph)))))
+        desiredX = null
+        keepView = false
+        changed()
+    }
+
+    fun editCaption(c: DocxEditor.CaptionEntry, label: String, text: String) {
+        captionEdit = null
+        editing { editCaption(c, label, text) }
+    }
+
+    fun deleteCaption(c: DocxEditor.CaptionEntry) { editing { deleteCaption(c) } }
+
+    fun deleteCrossReference(r: DocxEditor.RefEntry) { editing { deleteCrossReference(r) } }
+
+    fun replaceCrossReference(r: DocxEditor.RefEntry, kind: String, target: DocxEditor.RefTarget, content: DocxEditor.RefContent) {
+        crossRefEdit = null
+        editing { replaceCrossReference(r, kind, target, content) }
+    }
+
+    fun insertCaption(label: String, extra: String, above: Boolean) {
+        captionDialog = false
+        editing { insertCaption(label, extra, above) }
+    }
+
+    /**
+     * Rótulos de esta sesión (RF-043): los nuevos que se crean en el cuadro Título y los
+     * cambios de nombre, que se suman a los del documento (como la lista de rótulos de Word).
+     */
+    private val extraCaptionLabels = mutableListOf<String>()
+    private val renamedCaptionLabels = mutableMapOf<String, String>()
+
+    fun captionLabels(): List<String> {
+        val e = editor ?: return emptyList()
+        val all = (e.captionLabels() + extraCaptionLabels).map { l -> renamedCaptionLabels[l.lowercase()] ?: l }
+        return all.distinctBy { it.lowercase() }
+    }
+
+    /** Problema con el nombre de rótulo [name], o null si vale (el campo SEQ no admite espacios). */
+    fun captionLabelProblem(name: String, except: String? = null, allowExisting: Boolean = false): String? {
+        val n = name.trim()
+        return when {
+            n.isEmpty() -> "Escribe un nombre."
+            n.any { it.isWhitespace() || it == '"' || it == '\\' } -> "El rótulo no puede tener espacios, comillas ni barras invertidas."
+            allowExisting -> null
+            captionLabels().any { it.equals(n, ignoreCase = true) && !it.equals(except, ignoreCase = true) } -> "Ya existe un rótulo con ese nombre."
+            else -> null
+        }
+    }
+
+    /** Nuevo rótulo (botón "Nuevo rótulo…" de Word). */
+    fun addCaptionLabel(name: String): Boolean {
+        if (captionLabelProblem(name) != null) return false
+        extraCaptionLabels += name.trim()
+        return true
+    }
+
+    /**
+     * Cambiar el nombre de un rótulo (Ilustración → Figura, RF-043): en todo el documento
+     * (campos SEQ y texto delante del número) y en la lista del cuadro.
+     */
+    fun renameCaptionLabel(old: String, new: String): Boolean {
+        val name = new.trim()
+        // Se puede renombrar a un rótulo que ya existe: los títulos se unen y se renumeran.
+        if (captionLabelProblem(name, except = old, allowExisting = true) != null || name == old) return false
+        if (editor?.captionLabels()?.any { it.equals(old, ignoreCase = true) } == true) editing { renameCaptionLabel(old, name) }
+        for ((k, v) in renamedCaptionLabels.toMap()) if (v.equals(old, ignoreCase = true)) renamedCaptionLabels[k] = name
+        renamedCaptionLabels[old.lowercase()] = name
+        extraCaptionLabels.replaceAll { if (it.equals(old, ignoreCase = true)) name else it }
+        return true
+    }
+
+    fun insertCrossReference(kind: String, target: DocxEditor.RefTarget, content: DocxEditor.RefContent) {
+        editing { insertCrossReference(kind, target, content) }
+    }
+
+    /** Modificar estilo (o Nuevo estilo si [id] es null) abierto con [form]. */
+    data class StyleEdit(val id: String?, val form: com.procesadortexto.shared.editing.StyleForm)
+
+    var styleEdit by mutableStateOf<StyleEdit?>(null)
+
+    /** Estilos de la lista del cuadro (se recalculan al cambiar el documento). */
+    fun styleEntries(): List<com.procesadortexto.shared.editing.StyleEntry> = version.let { editor?.styleList() }.orEmpty()
+
+    /** Estilo del cursor, para marcarlo en la lista. */
+    fun currentStyleId(): String? = version.let { editor?.currentStyleId() }
+
+    fun applyStyleEntry(id: String) {
+        editing { resolveStyleId(id)?.let { applyStyleById(it) } ?: false }
+    }
+
+    fun modifyStyle(id: String) {
+        val e = editor ?: return
+        val real = e.resolveStyleId(id) ?: return
+        changed()
+        styleEdit = StyleEdit(real, e.styleForm(real) ?: return)
+    }
+
+    fun newStyle(character: Boolean = false) {
+        styleEdit = StyleEdit(null, editor?.newStyleForm(character) ?: return)
+    }
+
+    /** Aceptar en Modificar estilo: cambia el estilo (y, con [forNewDocuments], también estilos.json). */
+    /** Nombre repetido al crear o modificar un estilo: se pregunta si sobrescribir el que ya existe. */
+    data class StyleOverwrite(val form: com.procesadortexto.shared.editing.StyleForm, val forNewDocuments: Boolean, val existing: com.procesadortexto.shared.editing.StyleEntry)
+
+    var styleOverwrite by mutableStateOf<StyleOverwrite?>(null)
+
+    fun acceptStyle(form: com.procesadortexto.shared.editing.StyleForm, forNewDocuments: Boolean): Boolean {
+        val edit = styleEdit ?: return false
+        val e = editor ?: return false
+        // Ya hay un estilo con ese nombre: preguntar si sobrescribirlo o cancelar (Ocram, 2026-12-11).
+        e.styleNamed(form.name, edit.id)?.let { clash ->
+            styleOverwrite = StyleOverwrite(form, forNewDocuments, clash)
+            return false
+        }
+        var id: String? = null
+        editing { saveStyle(edit.id, form).also { id = it } != null }
+        val saved = id ?: return false
+        styleEdit = null
+        if (forNewDocuments) saveStyleForNewDocuments(saved)
+        return true
+    }
+
+    fun cancelStyle() {
+        styleEdit = null
+    }
+
+    /** Sobrescribir: el formulario se guarda en el estilo que ya tenía ese nombre. */
+    fun overwriteStyle() {
+        val o = styleOverwrite ?: return
+        styleOverwrite = null
+        val e = editor ?: return
+        var id: String? = null
+        if (o.existing.character != o.form.character) {
+            // De otro tipo: se borra el anterior y se crea el nuevo con ese nombre (Ocram, 2026-12-11).
+            val editId = styleEdit?.id
+            editing { replaceStyle(o.existing.id, editId, o.form).also { id = it } != null }
+        } else {
+            editing { resolveStyleId(o.existing.id)?.let { real -> saveStyle(real, o.form.copy(name = o.existing.name)).also { id = it } } != null }
+        }
+        val saved = id ?: return
+        styleEdit = null
+        if (o.forNewDocuments) saveStyleForNewDocuments(saved)
+        changed()
+    }
+
+    /** Cancelar la sobrescritura: se vuelve al cuadro del estilo para cambiar el nombre. */
+    fun cancelOverwrite() {
+        styleOverwrite = null
+    }
+
+    /** Duplicar estilo (RF-062). */
+    fun duplicateStyleEntry(id: String): String? {
+        var created: String? = null
+        editing { duplicateStyle(id).also { created = it } != null }
+        return created
+    }
+
+    /** Fuentes y colores que ofrece Modificar estilo (los mismos que la cinta). */
+    val styleFonts: List<String> get() = Menus.FONT_MENU
+    val styleColors: List<Pair<String, String>> get() = Menus.FONT_COLORS
+
+    /** "Documentos nuevos basados en esta plantilla": el estilo pasa también a estilos.json (RF-062). */
+    private fun saveStyleForNewDocuments(id: String) {
+        val spec = editor?.styleSpecOf(id) ?: return
+        try {
+            val text = storage.read(AppConfig.ESTILOS) ?: com.procesadortexto.shared.config.Defaults.ESTILOS
+            val updated = com.procesadortexto.shared.config.StylesConfig.upsertStyle(text, spec)
+            // Solo se guarda si el archivo sigue siendo válido.
+            com.procesadortexto.shared.config.StylesConfig.parse(Json.parse(updated))
+            storage.write(AppConfig.ESTILOS, updated)
+            loadConfig()
+            InstanceRegistry.configChanged(this)
+            show("Estilo ${spec.name} guardado también en estilos.json para documentos nuevos.")
+        } catch (e: Exception) {
+            show("No se ha podido guardar el estilo en estilos.json: ${e.message}", true)
+        }
+    }
+
+    fun deleteStyleEntry(id: String) {
+        editing { deleteStyle(id) }
+    }
+
+    fun updateStyleFromSelection(id: String) {
+        editing { resolveStyleId(id)?.let { updateStyleToMatchSelection(it) } ?: false }
     }
 
     // ---------------------------------------------------------- Cuadro Párrafo y brocha (RF-008, RF-039)
@@ -1100,6 +2565,8 @@ class AppState(
             }
             e.select(Selection(pos))
             desiredX = null
+            // Ir al destino sí mueve la vista (aunque haya sido con un clic).
+            keepView = false
             changed()
             return
         }
@@ -1275,9 +2742,17 @@ class AppState(
             m[id] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.currentAlignment() == al } }) { editing { align(a) } }
         }
         m["nuevo"] = CommandHandler { newDocument() }
-        m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let(::open) } }
+        // Cada documento abierto va a su pestaña (RF-044): el actual no se cierra ni se pierde.
+        m["abrir"] = CommandHandler { files.pickFileToOpen { it?.let { f -> open(f, ask = false) } } }
         m["guardar"] = CommandHandler(enabled = hasDoc) { save() }
         m["guardarComo"] = CommandHandler(enabled = hasDoc) { saveAs() }
+        // Plantillas (RF-041).
+        m["nuevoDesdePlantilla"] = CommandHandler { files.pickFileToOpen { it?.let { f -> open(f, ask = false, asTemplate = true) } } }
+        m["guardarComoPlantilla"] = CommandHandler(enabled = hasDoc) { saveAsTemplate() }
+        // PDF (RF-026, RF-049): las mismas páginas que se ven, sin marcas ni cursor.
+        m["imprimirPdf"] = CommandHandler(enabled = hasDoc) { printToPdf() }
+        m["exportarPdf"] = CommandHandler(enabled = hasDoc) { exportPdf() }
+        m["imprimir"] = CommandHandler(enabled = hasDoc) { printDocument() }
         m["historialVersiones"] = CommandHandler(enabled = hasDoc) { openHistory() }
         // Documentos recientes (RF-040): menú con los últimos abiertos o guardados.
         m["recientes"] = CommandHandler(menu = {
@@ -1288,11 +2763,41 @@ class AppState(
         })
         m["opciones"] = CommandHandler { optionsOpen = true }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
-        m["deshacer"] = CommandHandler(enabled = { version.let { editor?.canUndo == true } }) { editing { undo() } }
-        m["rehacer"] = CommandHandler(enabled = { version.let { editor?.canRedo == true } }) { editing { redo() } }
+        m["archivosConfiguracion"] = CommandHandler { configFilesDialog = true }
+        // Documentos en pestañas (RF-044) y ventanas (RF-051).
+        m["cambiarDocumento"] = CommandHandler(enabled = { docs.size > 1 }) { nextDocument() }
+        m["documentosAbiertos"] = CommandHandler(
+            menu = {
+                docs.mapIndexed { i, d ->
+                    MenuOption((if (d.editor.modified) "• " else "") + d.name, checked = d === doc, remove = { closeDocument(d) }) { switchTo(i) }
+                }
+            },
+        )
+        m["cerrarDocumento"] = CommandHandler(enabled = { doc != null }) { closeDocument() }
+        m["abrirOneDrive"] = CommandHandler { openOneDriveDialog(OneDriveMode.OPEN) }
+        m["guardarOneDrive"] = CommandHandler(enabled = hasDoc) { openOneDriveDialog(OneDriveMode.SAVE) }
+        m["nuevaVentana"] = CommandHandler(enabled = { InstanceRegistry.openWindow != null }) { InstanceRegistry.openWindow?.invoke(null) }
+        // Dentro de una ecuación, deshacer y rehacer van paso a paso por lo escrito en ella (RF-019).
+        m["deshacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canUndo == true } }) {
+            if (equationEdit != null) undoInEquation() else editing { undo() }
+        }
+        m["rehacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canRedo == true } }) {
+            if (equationEdit != null) undoInEquation(redo = true) else editing { redo() }
+        }
         m["copiar"] = CommandHandler(enabled = hasDoc) { copy() }
         m["cortar"] = CommandHandler(enabled = ::canEdit) { cut() }
         m["pegar"] = CommandHandler(enabled = ::canEdit) { paste() }
+        // Pegado especial (RF-039): las tres opciones de pegar de Word.
+        m["pegadoEspecial"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                listOf(
+                    MenuOption("Mantener formato de origen") { paste(PasteMode.KEEP_SOURCE) },
+                    MenuOption("Combinar formato") { paste(PasteMode.MERGE) },
+                    MenuOption("Mantener solo texto") { paste(PasteMode.TEXT_ONLY) },
+                )
+            },
+        )
         m["seleccionarTodo"] = CommandHandler(enabled = hasDoc) { editor?.let { it.select(it.selectAll()); changed() } }
         // Buscar y reemplazar (RF-013).
         m["buscar"] = CommandHandler(enabled = hasDoc, checked = { findOpen && !findReplace }) { openFind(replace = false) }
@@ -1394,6 +2899,38 @@ class AppState(
         )
         // Tablas (RF-011): insertar con filas y columnas, y la pestaña Tabla.
         m["tabla"] = CommandHandler(enabled = ::canEdit) { insertTableOpen = true }
+        // Encabezados y pies (RF-033): se escriben en su sitio, como con el doble clic de Word.
+        m["encabezado"] = CommandHandler(enabled = ::canEdit) { editing { enterStory(cursorPage(), header = true) } }
+        m["piePagina"] = CommandHandler(enabled = ::canEdit) { editing { enterStory(cursorPage(), header = false) } }
+        m["numeroPagina"] = CommandHandler(
+            enabled = ::canEdit,
+            menu = {
+                // Solo hay un número de página: elegir otra posición lo mueve y volver a pulsar la marcada lo quita.
+                val pos = editor?.pageNumberPosition()
+                listOfNotNull(
+                    MenuOption("Principio de página", checked = pos == true) {
+                        editing { if (pos == true) removePageNumbers() else addPageNumber(cursorPage(), top = true) }
+                    },
+                    MenuOption("Final de página", checked = pos == false) {
+                        editing { if (pos == false) removePageNumbers() else addPageNumber(cursorPage(), top = false) }
+                    },
+                    // Como Word: "Posición actual" solo dentro del encabezado o pie.
+                    MenuOption("Posición actual") { editing { pageNumberAtCursor() } }.takeIf { editor?.story != null },
+                    MenuOption("Quitar números de página") { editing { removePageNumbers() } }.takeIf { pos != null },
+                )
+            },
+        )
+        val inStory = { canEdit() && version.let { editor?.story != null } }
+        m["primeraPaginaDiferente"] = CommandHandler(enabled = inStory, checked = { version.let { editor?.differentFirstPage() } }) {
+            editing { setDifferentFirstPage(!differentFirstPage()) }
+        }
+        m["paresImparesDiferentes"] = CommandHandler(enabled = inStory, checked = { version.let { editor?.differentOddEven() } }) {
+            editing { setDifferentOddEven(!differentOddEven()) }
+        }
+        m["cerrarEncabezado"] = CommandHandler(enabled = inStory) {
+            editor?.exitStory()
+            changed()
+        }
         m["imagen"] = CommandHandler(enabled = ::canEdit) { files.pickImage { it?.let { f -> insertImages(listOf(f)) } } }
         val onImage = { canEdit() && version.let { editor?.selectedImage() != null } }
         m["ajusteTexto"] = CommandHandler(
@@ -1427,11 +2964,51 @@ class AppState(
             },
             menu = {
                 val current = version.let { editor?.currentStyleWordName() }
-                config.styles.styles.map { st ->
+                val fromConfig = config.styles.styles.filter { !it.character }.map { st ->
                     MenuOption(st.name, checked = current.equals(st.wordName, ignoreCase = true)) { editing { applyStyle(st.wordName) } }
                 }
+                // Los estilos de párrafo propios del documento (creados en el cuadro Estilos) también salen.
+                val known = config.styles.styles.map { it.wordName.lowercase() }.toSet()
+                val own = version.let { editor?.styleList() }.orEmpty().filter { !it.character && !it.builtIn && it.wordName.lowercase() !in known }.map { st ->
+                    MenuOption(st.name, checked = current.equals(st.wordName, ignoreCase = true)) { editing { applyStyleById(st.id) } }
+                }
+                // Estilos de carácter al final, tras una línea (Ocram, 2026-12-11).
+                val charId = version.let { editor?.currentCharacterStyleId() }
+                val chars = version.let { editor?.styleList() }.orEmpty().filter { it.character }.mapIndexed { k, st ->
+                    MenuOption(st.name, checked = charId != null && charId == st.id, separatorBefore = k == 0) { applyStyleEntry(st.id) }
+                }
+                fromConfig + own + chars
             },
         )
+        // Notas al pie (RF-038).
+        m["notaPie"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { editing { insertFootnote() } }
+        m["notaFinal"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { editing { insertEndnote() } }
+        // Títulos (pies de figura y tabla) y referencias cruzadas (RF-043).
+        // Actualizar campos (F9): numeración de títulos y referencias cruzadas (RF-043).
+        m["actualizarCampos"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) {
+            val changed = editing { updateFields() }
+            // Lo que no se puede arreglar al actualizar, con un vínculo a cada sitio (Ocram, 2026-12-14).
+            val problems = editor?.fieldProblems().orEmpty()
+            when {
+                problems.isNotEmpty() -> showLinks(
+                    (if (problems.size == 1) "Hay un problema" else "Hay ${problems.size} problemas") + " con los campos:",
+                    problems.map { pr -> "${pr.message}, párrafo ${pr.paragraph + 1}" to { goToField(pr.paragraph, pr.offset) } },
+                )
+                !changed -> show("Los títulos y las referencias ya estaban al día.")
+            }
+        }
+        m["administrarTitulos"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { captionManager = true }
+        m["administrarReferencias"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { crossRefManager = true }
+        m["modificarTitulo"] = CommandHandler(enabled = { canEdit() && version.let { editor?.let { it.story == null && it.captionAt() != null } } == true }) {
+            captionEdit = editor?.captionAt()
+        }
+        m["modificarReferencia"] = CommandHandler(enabled = { canEdit() && version.let { editor?.let { it.story == null && it.crossRefAt() != null } } == true }) {
+            crossRefEdit = editor?.crossRefAt()
+        }
+        m["insertarTitulo"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { captionDialog = true }
+        m["referenciaCruzada"] = CommandHandler(enabled = { canEdit() && version.let { editor?.story == null } }) { crossRefDialog = true }
+        // Cuadro Estilos (RF-062): crear, modificar y eliminar estilos.
+        m["cuadroEstilos"] = CommandHandler(enabled = ::canEdit) { stylesDialog = true }
         m["vinetas"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = true) } }) { editing { toggleList(bullet = true) } }
         m["listaNumerada"] = CommandHandler(enabled = ::canEdit, checked = { version.let { editor?.isList(bullet = false) } }) { editing { toggleList(bullet = false) } }
         m["mostrarTodo"] = CommandHandler(checked = { showMarks }) { showMarks = !showMarks }
@@ -1445,6 +3022,11 @@ class AppState(
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
         m["regla"] = CommandHandler(checked = { ui.ruler }) { saveUi(ui.copy(ruler = !ui.ruler)) }
+        // Vista > Revisión (RF-034, Ocram 2026-12-13): rojo, azul, diccionario personal e idioma.
+        m["revisarOrtografia"] = CommandHandler(checked = { ui.spellCheck }) { saveUi(ui.copy(spellCheck = !ui.spellCheck)) }
+        m["revisarGramatica"] = CommandHandler(checked = { ui.grammarCheck }) { saveUi(ui.copy(grammarCheck = !ui.grammarCheck)) }
+        m["diccionarioPersonal"] = CommandHandler { personalDictionaryDialog = true }
+        m["idiomaRevision"] = CommandHandler { proofLanguageDialog = true }
         // Botón a la derecha de las pestañas (RF-060): pantalla completa o con las barras del sistema.
         m["pantallaCompleta"] = CommandHandler(checked = { ui.fullScreen }) { saveUi(ui.copy(fullScreen = !ui.fullScreen)) }
         // Panel de navegación (RF-017) e Insertar símbolo (RF-042).
@@ -1569,11 +3151,38 @@ class AppState(
             return
         }
         val text = e.selectedText()
-        if (text.isNotEmpty()) clipboard?.setText(text)
-        else if (copiedImage != null) clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it })
+        // Con su formato, para pegarlo igual dentro de la app (RF-005, RF-039).
+        copiedRich = if (text.isNotEmpty()) e.copyRich()?.let { it to text } else null
+        if (text.length > SYSTEM_CLIP_LIMIT) {
+            // Android pasa el portapapeles entre apps en bloques de 1 MB como mucho: con más, copiar
+            // se atasca y pegar cierra la app (revisión 34 de la 0.29.0). Se queda solo en la app.
+            val mark = "[${e.selectedParagraphCount()} párrafos copiados en el procesador de texto: demasiado texto para el portapapeles del sistema; se pegan solo dentro de la app]"
+            copiedRich = copiedRich?.let { it.first to mark }
+            bigTextClip = text.takeIf { copiedRich == null }?.let { mark to it }
+            runCatching { clipboard?.setText(mark) }
+            show("Hay mucho texto copiado: se puede pegar dentro de la app, pero no en otras apps.")
+            return
+        }
+        bigTextClip = null
+        if (text.isNotEmpty()) runCatching { clipboard?.setText(text) }
+        else if (copiedImage != null) runCatching { clipboard?.setText(IMAGE_MARK.also { copiedImageMark = it }) }
     }
 
+    /** Texto muy largo copiado sin formato (marca que se puso en el portapapeles y el texto). */
+    private var bigTextClip: Pair<String, String>? = null
+
+    /** Lo último copiado con formato y su texto (si el portapapeles ya tiene otro texto, no se usa). */
+    private var copiedRich: Pair<DocxEditor.RichClip, String>? = null
+
+    /** Cómo pegar (Pegado especial, RF-039). */
+    enum class PasteMode { KEEP_SOURCE, MERGE, TEXT_ONLY }
+
+    /** Lo copiado con formato, si el portapapeles sigue teniendo ese mismo texto. */
+    private fun richClip(text: String?): DocxEditor.RichClip? =
+        copiedRich?.takeIf { text != null && it.second.replace("\r\n", "\n") == text.replace("\r\n", "\n") }?.first
+
     private var copiedImage: ByteArray? = null
+    private val SYSTEM_CLIP_LIMIT = 200_000
     private var copiedDrawing: Pair<com.procesadortexto.shared.docx.xml.XmlElement, DocxEditor>? = null
     private var copiedImageMark: String? = null
 
@@ -1582,9 +3191,22 @@ class AppState(
         editing { deleteSelection() }
     }
 
-    fun paste() {
+    fun paste(mode: PasteMode = PasteMode.KEEP_SOURCE) {
         if (!canEdit()) return
-        val text = clipboard?.getText()
+        // Leer un portapapeles enorme de otra app puede fallar: mejor un aviso que un cierre.
+        val read = runCatching { clipboard?.getText() }
+        if (read.isFailure) {
+            show("No se puede leer el portapapeles (¿demasiado texto?): ${read.exceptionOrNull()?.let { it::class.simpleName }}", true)
+            return
+        }
+        var text = read.getOrNull()
+        bigTextClip?.let { (mark, big) -> if (text == mark) text = big }
+        // Texto copiado en la app: con su formato (Ctrl+V = mantener formato de origen, como Word).
+        val rich = richClip(text)
+        if (rich != null && mode != PasteMode.TEXT_ONLY) {
+            withMemoryGuard { editing { pasteRich(rich, keepSource = mode == PasteMode.KEEP_SOURCE) } }
+            return
+        }
         // Lo copiado aquí mismo manda; si no, una imagen copiada en otra app (RF-012).
         val own = copiedImage
         if (own != null && text == copiedImageMark) {
@@ -1605,7 +3227,23 @@ class AppState(
             files.clipboardImage()?.let { insertImages(listOf(it)); return }
             return
         }
-        editing { type(text) }
+        withMemoryGuard { editing { type(text) } }
+    }
+
+    /**
+     * Pegar muchísimo texto puede agotar la memoria: en vez de cerrarse, la app deshace el pegado
+     * y lo avisa (revisión 34 de la 0.29.0).
+     */
+    private fun withMemoryGuard(block: () -> Unit) {
+        val before = editor?.revision
+        try {
+            block()
+        } catch (e: OutOfMemoryError) {
+            val ed = editor
+            if (ed != null && ed.revision != before) runCatching { ed.undo() }
+            changed()
+            show("No hay memoria suficiente para pegar tanto texto de una vez. Pégalo en partes más pequeñas.", true)
+        }
     }
 
     // ------------------------------------------------------------ Imágenes (RF-012, RF-027)
@@ -1817,6 +3455,11 @@ class AppState(
 
     /** El dedo empieza sobre un tirador: el arrastre cambia el tamaño en vez de desplazar. */
     fun capturesTouch(p: PagePointer): Boolean {
+        // Modo táctil (RF-048): la pulsación larga selecciona y los tiradores de la selección se arrastran.
+        if (ui.touchMode && editor != null) {
+            if (p.kind == PagePointer.Kind.LONG_PRESS) return true
+            if (touchHandleAt(p) != null) return true
+        }
         if (!canEdit()) return false
         val (page, y) = pageOf(p)
         if (imageHandleAt(page, p.x, y, touch = true) != null) return true
@@ -1912,6 +3555,14 @@ class AppState(
                 contextMenuAt = null
                 dragAnchor = null
                 e.select(sel)
+                // Doble clic en el título agrupado con la imagen (fuera de la imagen): Modificar título (RF-043).
+                val pic = item.picture
+                if (p.clicks >= 2 && pic != null && canEdit() && (y < pic[1] || y > pic[1] + pic[3])) e.captionAt()?.let {
+                    captionEdit = it
+                    imageDrag = null
+                }
+                // Seleccionar una imagen no mueve la vista (Ocram, 2026-12-11).
+                keepView = true
                 imagePressed = p.kind == PagePointer.Kind.PRESS && imageDrag == null
                 changed()
                 return true
@@ -2107,6 +3758,12 @@ class AppState(
                     findOpen = false
                     return true
                 }
+                // Esc cierra el encabezado o pie y vuelve al cuerpo, como en Word (RF-033).
+                if (e.story != null) {
+                    e.exitStory()
+                    changed()
+                    return true
+                }
                 if (!e.selection.isCollapsed) move(focus)
                 return true
             }
@@ -2173,10 +3830,9 @@ class AppState(
             Key.Enter, Key.NumPadEnter -> { composer.reset(); acceptEquation(text); return true }
             Key.Escape -> { composer.reset(); cancelEquation(); return true }
             Key.Tab -> {
-                val from = if (shift) 0 else sel.max
-                com.procesadortexto.shared.math.LinearMath.nextPlaceholder(text, from)?.let { k ->
-                    equationValue = v.copy(selection = TextRange(k, k + com.procesadortexto.shared.math.LinearMath.PLACEHOLDER.length))
-                }
+                // Tab: sale de la estructura en la que está el cursor (raíz, fracción, índice, función…),
+                // igual en todas; fuera de cualquier estructura no hace nada (Ocram, 2026-12-10).
+                equationTab()
                 return true
             }
             // Las flechas recorren la ecuación ya construida (numerador, índices, huecos…), como Word;
@@ -2207,6 +3863,7 @@ class AppState(
                     acceptEquation("")
                     return true
                 }
+                if (removeEmptyFunctionArg() || backspaceAfterName()) return true
                 if (!sel.collapsed) typeInEquation("")
                 else if (sel.start > 0) equationValue = TextFieldValue(text.removeRange(sel.start - 1, sel.start), TextRange(sel.start - 1))
                 return true
@@ -2220,6 +3877,9 @@ class AppState(
         }
         if (ctrl && !event.isAltGr()) {
             if (event.key == Key.A) equationValue = v.copy(selection = TextRange(0, text.length))
+            // Ctrl+Z / Ctrl+Y: deshacen y rehacen lo escrito en la ecuación, paso a paso (RF-019).
+            if (event.key == Key.Z) undoInEquation(redo = shift)
+            if (event.key == Key.Y) undoInEquation(redo = true)
             // El resto de atajos con Ctrl no se aplican dentro de la ecuación.
             return true
         }
@@ -2285,7 +3945,10 @@ class AppState(
         override fun commitText(raw: String) {
             // El sistema puede mandar ˆ (tecla muerta de Android): se escribe ^ (teclado.json).
             val text = config.keyboard.current?.normalize(raw) ?: raw
-            if (equationEdit != null) typeInEquation(text) else editing { type(text) }
+            if (equationEdit != null) {
+                // El sistema puede mandar la tecla Tab como texto: en la ecuación sale de la estructura.
+                if (text == "\t") equationTab() else typeInEquation(text)
+            } else editing { type(text) }
         }
 
         override fun deleteBefore(count: Int) {
@@ -2295,6 +3958,7 @@ class AppState(
                     acceptEquation("")
                     return
                 }
+                if (removeEmptyFunctionArg() || backspaceAfterName()) return
                 if (!v.selection.collapsed) typeInEquation("") else {
                     val k = (v.selection.start - count).coerceAtLeast(0)
                     equationValue = TextFieldValue(v.text.removeRange(k, v.selection.start), TextRange(k))
@@ -2353,6 +4017,86 @@ class AppState(
     private var tableDrag: TableZone? = null
 
     /** Página y y del puntero, siguiendo a otras páginas si se sale de la suya. */
+    // ------------------------------------------------ Selección táctil (RF-048)
+
+    /** Tirador que se arrastra (0 = inicio, 1 = final) y el extremo que se queda quieto. */
+    private var touchHandleDrag: Int? = null
+    private var touchHandleFixed: DocPos? = null
+
+    /** Radio de los tiradores en puntos del documento con el zoom actual. */
+    private fun touchHandleRadiusPt(): Float = TOUCH_HANDLE_DP / (zoom * PT_TO_DP)
+
+    /** Tirador de la selección (0 = inicio, 1 = final) bajo el dedo, o null. */
+    private fun touchHandleAt(p: PagePointer): Int? {
+        val e = editor ?: return null
+        val sel = e.selection
+        if (sel.isCollapsed || e.selectedCellParagraphs() != null) return null
+        val map = caretMap ?: return null
+        val (page, y) = pageOf(p)
+        val r = touchHandleRadiusPt()
+        var best: Int? = null
+        var bestD = Float.MAX_VALUE
+        for ((k, pos) in listOf(sel.start, sel.end).withIndex()) {
+            val placed = map.find(pos) ?: continue
+            if (placed.page != page) continue
+            val l = placed.line
+            val cx = l.xOf(pos.offset) + if (k == 0) -r else r
+            val cy = l.baseline + l.descent + r
+            val d = kotlin.math.hypot(p.x - cx, y - cy)
+            if (d < r * 2.4f && d < bestD) { best = k; bestD = d }
+        }
+        return best
+    }
+
+    /** Pulsación larga, arrastre tras ella y tiradores, solo en modo táctil. true = atendido. */
+    private fun touchPointer(p: PagePointer): Boolean {
+        val e = editor ?: return false
+        if (!ui.touchMode) return false
+        when (p.kind) {
+            PagePointer.Kind.LONG_PRESS -> {
+                val pos = hit(p) ?: return true
+                composer.reset()
+                desiredX = null
+                contextMenuAt = null
+                touchHandleDrag = null
+                val sel = e.wordSelection(pos)
+                // Arrastrar sin levantar el dedo amplía por palabras (DRAG normal con dragMode 2).
+                dragMode = 2
+                dragAnchor = sel
+                e.select(sel)
+                keepView = true
+                changed()
+                return true
+            }
+            PagePointer.Kind.PRESS -> {
+                if (!p.touch) return false
+                val h = touchHandleAt(p) ?: return false
+                touchHandleDrag = h
+                touchHandleFixed = if (h == 0) e.selection.end else e.selection.start
+                return true
+            }
+            PagePointer.Kind.DRAG -> {
+                if (touchHandleDrag == null) return false
+                val fixed = touchHandleFixed ?: return true
+                // El dedo tapa el tirador, que cuelga bajo la línea: se mira un poco más arriba.
+                val up = (TOUCH_HANDLE_DP + 10f) / (zoom * PT_TO_DP)
+                val shifted = PagePointer(p.page, p.x, p.y - up, p.kind, p.clicks, false, false, p.gapPt, p.viewX, p.viewY, touch = true)
+                val pos = hit(shifted) ?: return true
+                if (pos != fixed) e.select(Selection(fixed, pos))
+                keepView = true
+                changed()
+                return true
+            }
+            PagePointer.Kind.RELEASE -> {
+                if (touchHandleDrag == null) return false
+                touchHandleDrag = null
+                touchHandleFixed = null
+                return true
+            }
+            else -> return false
+        }
+    }
+
     private fun pageOf(p: PagePointer): Pair<Int, Float> {
         val e = editor ?: return p.page to p.y
         var page = p.page
@@ -2420,8 +4164,10 @@ class AppState(
             hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
             return
         }
-        if (imagePointer(p)) return
-        if (equationPointer(p)) return
+        if (touchPointer(p)) return
+        if (storyPointer(p)) return
+        if (editor?.story == null && imagePointer(p)) return
+        if (editor?.story == null && equationPointer(p)) return
         if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.TAP) {
             tableDrag = null
             val (page, y) = pageOf(p)
@@ -2453,14 +4199,23 @@ class AppState(
         when (p.kind) {
             PagePointer.Kind.TAP -> {
                 e.select(Selection(pos))
+                // Un clic o un toque no mueve la vista, como en Word (también en tablas e imágenes).
+                keepView = true
                 applyBrush()
             }
             PagePointer.Kind.PRESS -> {
+                keepView = true
                 contextMenuAt = null
                 // Ctrl+clic en un vínculo lo sigue, como en Word (RF-037).
                 if (p.ctrl && !p.shift && p.clicks == 1) e.hyperlinkAt(pos)?.let { link ->
                     dragAnchor = null
                     followHyperlink(link)
+                    return
+                }
+                // Ctrl+clic en una referencia cruzada (REF/PAGEREF \h) va a su destino, como en Word (RF-043).
+                if (p.ctrl && !p.shift && p.clicks == 1) e.fieldBookmarkAt(pos)?.let { name ->
+                    dragAnchor = null
+                    followHyperlink(DocxEditor.HyperlinkInfo("", "#$name", Selection(pos)))
                     return
                 }
                 dragMode = p.clicks
@@ -2487,10 +4242,12 @@ class AppState(
                 e.select(if (unit.start < a.start) Selection(a.end, unit.start) else Selection(a.start, maxOf(unit.end, a.end)))
             }
             PagePointer.Kind.RELEASE -> applyBrush()
+            PagePointer.Kind.LONG_PRESS, PagePointer.Kind.HOVER -> {}
             PagePointer.Kind.SECONDARY -> {
                 // Clic derecho fuera de la selección coloca el cursor (como Word) y abre el menú.
                 val s = e.selection
                 if (s.isCollapsed || pos < s.start || pos > s.end) e.select(Selection(pos))
+                keepView = true
                 contextMenuAt = p.viewX to p.viewY
             }
         }
@@ -2561,6 +4318,11 @@ class AppState(
     private companion object {
         /** Texto que se deja en el portapapeles al copiar solo una imagen (para reconocerla al pegar). */
         const val IMAGE_MARK = "\uFFFC"
+        /** Nombre de un documento nuevo, sin guardar todavía (RF-001). */
+        const val UNTITLED = "Documento1.docx"
+
+        /** Separador invisible del formato lineal: detrás de un nombre de función lo deja como texto. */
+        const val NAME_END = '\u200B'
 
         /** Opciones de "Ajustar texto", en el orden de Word. */
         val WRAP_OPTIONS = listOf(
@@ -2572,6 +4334,14 @@ class AppState(
             com.procesadortexto.shared.model.ImageWrap.IN_FRONT to "Delante del texto",
         )
         val ARROWS = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
+
+        /** Teclas que abren una estructura con hueco al escribir una ecuación. */
+        /** Lo que une las partes de una estructura en el formato lineal: fracción, índices, n-aria, límites. */
+        private val STRUCTURE_JOINERS = setOf('/', '^', '_', '▒', '┬', '┴', '¦')
+
+        /** Pasos de deshacer que deja una ecuación al salir de ella (los más recientes). */
+        const val MAX_EQUATION_STEPS = 200
+        val STRUCTURE_KEYS = setOf("^", "_", "/", "√")
         val LETTERS: Map<Key, String> = mapOf(
             Key.A to "A", Key.B to "B", Key.C to "C", Key.D to "D", Key.E to "E", Key.F to "F", Key.G to "G",
             Key.H to "H", Key.I to "I", Key.J to "J", Key.K to "K", Key.L to "L", Key.M to "M", Key.N to "N",

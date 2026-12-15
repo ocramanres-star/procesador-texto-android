@@ -6,6 +6,11 @@ import com.procesadortexto.shared.model.Block
 import com.procesadortexto.shared.model.Border
 import com.procesadortexto.shared.model.DocumentModel
 import com.procesadortexto.shared.model.FloatingImage
+import com.procesadortexto.shared.model.HeaderFooter
+import com.procesadortexto.shared.model.Numbering
+import com.procesadortexto.shared.model.PageField
+import com.procesadortexto.shared.model.TableRow
+import com.procesadortexto.shared.model.TextRun
 import com.procesadortexto.shared.model.ImageWrap
 import com.procesadortexto.shared.model.Paragraph
 import com.procesadortexto.shared.model.SectionSetup
@@ -29,9 +34,151 @@ import com.procesadortexto.shared.model.VerticalMerge
  * Todo se mide en puntos con las medidas de las fuentes ([com.procesadortexto.shared.fonts.TrueTypeFont]),
  * así que el resultado no depende del dispositivo ni del zoom (RF-036).
  */
-class LayoutEngine(private val fonts: FontCatalog) {
+/**
+ * Párrafos ya partidos en líneas en la maquetación anterior, para no volver a medirlos (RNF-001:
+ * con documentos de cientos de páginas, medir todo en cada tecla es lo que más tarda). Se usa un
+ * párrafo guardado solo si es el mismo w:p y su contenido, formato y ancho son iguales.
+ */
+class MeasureCache(
+    /**
+     * Piezas colocadas (palabras y espacios) que puede guardar como mucho: cada una ocupa unos
+     * 200 bytes. Por omisión, una sexta parte de la memoria de la app, para que un documento
+     * enorme no la agote (revisión 34 de la 0.29.0); lo que no cabe se mide cada vez.
+     */
+    private val budget: Long = maxOf(100_000L, com.procesadortexto.shared.maxMemoryBytes() / 6 / 200),
+) {
+    internal class Entry(val key: List<Any?>, val width: Float, val lines: List<LineBox>) {
+        val size: Int = lines.sumOf { it.items.size } + lines.size
+    }
+
+    internal var settings: Any? = null
+    internal var entries = HashMap<Any, Entry>()
+    internal var next = HashMap<Any, Entry>()
+    internal var nextSize = 0L
+
+    /** Guarda [e] para la próxima maquetación si cabe en el presupuesto. */
+    internal fun keep(key: Any, e: Entry) {
+        if (nextSize + e.size > budget) return
+        next[key] = e
+        nextSize += e.size
+    }
+    var hits = 0
+        internal set
+}
+
+class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCache? = null) {
 
     fun layout(model: DocumentModel): List<PageLayout> = Run(model).execute()
+
+    // ------------------------------------------------------------ Encabezados y pies (RF-033)
+
+    /** Datos de una página para elegir y rellenar su encabezado y pie. */
+    private class PageInfo(val setup: SectionSetup, val number: Int, val firstOfSection: Boolean, val section: Int) {
+        fun kind(evenAndOdd: Boolean): String = when {
+            firstOfSection && setup.titlePage -> "first"
+            evenAndOdd && number % 2 == 0 -> "even"
+            else -> "default"
+        }
+    }
+
+    private class StoryLayout(val items: List<PageItem>, val top: Float, val bottom: Float)
+
+    private val storyLayouts = HashMap<String, StoryLayout>()
+    private val storyFields = HashMap<String, Boolean>()
+
+    private fun storyFor(model: DocumentModel, info: PageInfo, header: Boolean): HeaderFooter? {
+        val set = if (header) info.setup.headers else info.setup.footers
+        return when (info.kind(model.evenAndOddHeaders)) {
+            "first" -> set.first
+            "even" -> set.even
+            else -> set.default
+        }
+    }
+
+    private fun hasPageFields(hf: HeaderFooter): Boolean = storyFields.getOrPut(hf.partName) {
+        fun any(blocks: List<Block>): Boolean = blocks.any { b ->
+            when (b) {
+                is Paragraph -> b.inlines.any { it is TextRun && it.pageField != null }
+                is Table -> b.rows.any { r -> r.cells.any { any(it.blocks) } }
+            }
+        }
+        any(hf.blocks)
+    }
+
+    /** Copia de los bloques con el texto de los campos de página ya puesto. */
+    private fun withFields(blocks: List<Block>, text: (PageField) -> String): List<Block> = blocks.map { b ->
+        when (b) {
+            is Paragraph -> Paragraph(
+                b.props,
+                b.inlines.map { if (it is TextRun && it.pageField != null) TextRun(text(it.pageField), it.props, it.pageField) else it },
+                b.markProps, b.listLabel, null, b.source,
+            )
+            is Table -> Table(
+                b.rows.map { r -> TableRow(r.cells.map { c -> TableCell(withFields(c.blocks, text), c.gridSpan, c.verticalMerge, c.borders, c.fill, c.verticalAlign) }, r.height, r.heightExact, r.header) },
+                b.gridColumns, b.props,
+            )
+        }
+    }
+
+    /**
+     * Maqueta un encabezado (desde w:pgMar w:header hacia abajo) o un pie (que acaba en
+     * w:pgMar w:footer desde abajo), como Word. [numbers] = página, total y páginas de la sección.
+     */
+    private fun layoutStory(model: DocumentModel, hf: HeaderFooter, setup: SectionSetup, header: Boolean, numbers: Triple<String, String, String>): StoryLayout {
+        val fields = hasPageFields(hf)
+        val key = buildString {
+            append(hf.partName).append('|').append(header).append('|').append(setup.pageWidth).append('x').append(setup.pageHeight)
+            append('|').append(setup.marginLeft).append(',').append(setup.marginRight).append(',').append(setup.gutter)
+            append('|').append(setup.headerDistance).append(',').append(setup.footerDistance)
+            append('|').append(setup.marginTop).append(',').append(setup.marginBottom)
+            if (fields) append('|').append(numbers)
+        }
+        return storyLayouts.getOrPut(key) {
+            val blocks = if (fields) withFields(hf.blocks) {
+                when (it) {
+                    PageField.PAGE -> numbers.first
+                    PageField.NUMPAGES -> numbers.second
+                    PageField.SECTIONPAGES -> numbers.third
+                }
+            } else hf.blocks
+            val frame = setup.copy(
+                headers = com.procesadortexto.shared.model.HeaderFooterSet(),
+                footers = com.procesadortexto.shared.model.HeaderFooterSet(),
+                columns = 1, start = SectionStart.NEXT_PAGE, titlePage = false,
+            )
+            val sub = DocumentModel(blocks, frame, emptyList(), model.defaultTabStop, model.fontGenerics, model.compatibilityMode)
+            fun run(top: Float): Pair<List<PageItem>, Float> {
+                val r = Run(sub, top, setup.pageHeight)
+                val pages = r.execute()
+                return (pages.firstOrNull()?.items ?: emptyList()) to r.endY
+            }
+            if (header) {
+                val top = setup.headerDistance
+                val (items, end) = run(top)
+                StoryLayout(items, top, end)
+            } else {
+                val (_, end0) = run(0f)
+                val top = (setup.pageHeight - setup.footerDistance - end0).coerceAtLeast(0f)
+                val (items, end) = run(top)
+                StoryLayout(items, top, end)
+            }
+        }
+    }
+
+    /** Una nota al pie (RF-038) a lo ancho de la columna, desde [top]: lo dibujado y dónde acaba. */
+    private fun layoutNote(model: DocumentModel, blocks: List<Block>, setup: SectionSetup, top: Float): Pair<List<PageItem>, Float> {
+        val frame = setup.copy(
+            headers = com.procesadortexto.shared.model.HeaderFooterSet(),
+            footers = com.procesadortexto.shared.model.HeaderFooterSet(),
+            columns = 1, start = SectionStart.NEXT_PAGE, titlePage = false,
+        )
+        val sub = DocumentModel(blocks, frame, emptyList(), model.defaultTabStop, model.fontGenerics, model.compatibilityMode)
+        val r = Run(sub, top, 1_000_000f)
+        val pages = r.execute()
+        return (pages.firstOrNull()?.items ?: emptyList()) to r.endY
+    }
+
+    private fun pageNumberText(info: PageInfo): String = Numbering.format(info.number, info.setup.pageNumberFormat)
 
     /**
      * Anchos de un párrafo en puntos, para "Ajustar al contenido" (RF-011): el de la palabra más
@@ -141,7 +288,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
         val height: Float get() = rows.sumOf { it.height.toDouble() }.toFloat()
     }
 
-    private inner class Run(private val model: DocumentModel) {
+    /**
+     * Una maquetación. [storyTop] y [storyBottom] solo en encabezados y pies: dónde empieza y
+     * hasta dónde puede llegar su texto (sin encabezados propios).
+     */
+    private inner class Run(private val model: DocumentModel, private val storyTop: Float? = null, private val storyBottom: Float? = null) {
         private val breaker = LineBreaker(fonts, model.defaultTabStop, model.fontGenerics)
 
         // Estado de la paginación.
@@ -167,20 +318,178 @@ class LayoutEngine(private val fonts: FontCatalog) {
         private var floats = ArrayList<FloatBox>()
         private var front = ArrayList<PageItem>()
 
+        // Encabezados y pies (RF-033): número de la página actual, zona del cuerpo que dejan libre y datos de cada página.
+        private var pageNumber = 0
+        private var sectionIndex = 0
+        private var bodyTop = 0f
+        private var bodyBottom = 0f
+        private var info: PageInfo? = null
+        private val infos = ArrayList<PageInfo>()
+
+        /** Dónde ha acabado el texto (para medir un encabezado o pie). */
+        val endY: Float get() = y
+
+        // Notas al pie (RF-038): las de la página y lo que ocupan (sin la raya de separación).
+        private val notes = if (storyTop == null) model.footnotes else null
+        private var pageNotes = ArrayList<String>()
+        private var notesHeight = 0f
+        private val noteHeights = HashMap<String, Float>()
+
+        /** Notas al pie con referencia en cada párrafo del cuerpo: posición en su texto y w:id. */
+        private val noteRefs: Map<Int, List<Pair<Int, String>>> by lazy {
+            val out = HashMap<Int, List<Pair<Int, String>>>()
+            if (notes == null) return@lazy out
+            fun visit(blocks: List<Block>) {
+                for (b in blocks) when (b) {
+                    is Paragraph -> b.source?.let { src ->
+                        val refs = src.pieces.filter { it.node.localName == "footnoteReference" }.mapNotNull { pc ->
+                            pc.node.attributes.firstOrNull { it.localName == "id" }?.value?.takeIf { it in notes.notes }?.let { pc.start to it }
+                        }
+                        if (refs.isNotEmpty()) out[src.index] = refs
+                    }
+                    is Table -> b.rows.forEach { r -> r.cells.forEach { c -> visit(c.blocks) } }
+                }
+            }
+            visit(model.blocks)
+            out
+        }
+
+        // Notas al final (RF-038): van detrás del último párrafo, con la raya de separación de Word,
+        // y siguen en páginas nuevas si no caben. Sus líneas forman una zona aparte en cada página.
+        private val endnotes = if (storyTop == null) model.endnotes?.takeIf { it.notes.isNotEmpty() } else null
+        private var inEndnotes = false
+        private var endnoteFrom = 0
+        private var endnoteTop = 0f
+
+        private fun placeEndnotes(all: com.procesadortexto.shared.model.NotesStory) {
+            colMaxY = maxOf(colMaxY, y)
+            if (colIndex > 0) y = colMaxY
+            var top = y + pendingAfter
+            if (top + NOTE_SEPARATOR > bodyBottom - notesReserve()) {
+                newPage(forced = false)
+                top = y
+            }
+            inEndnotes = true
+            endnoteFrom = items.size
+            endnoteTop = top
+            val x = setup.marginLeft + setup.gutter
+            val lineY = top + NOTE_SEPARATOR / 2
+            items += LineItem(x, lineY, x + minOf(NOTE_SEPARATOR_WIDTH, setup.columnWidth), lineY, 0.5f, 0xFF000000)
+            y = top + NOTE_SEPARATOR
+            colTop = y
+            colMaxY = y
+            colIndex = 0
+            fresh = false
+            forcedTop = true
+            pendingAfter = 0f
+            previous = null
+            val width = setup.columnWidth
+            placeAll(all.blocks.map { measure(it, width) })
+        }
+
+        /** Saca de la página las líneas de las notas al final, que forman su propia zona. */
+        private fun takeEndnotes(): StoryArea? {
+            val all = endnotes ?: return null
+            if (!inEndnotes) return null
+            val from = endnoteFrom.coerceIn(0, items.size)
+            val taken = items.subList(from, items.size).toList()
+            while (items.size > from) items.removeAt(items.size - 1)
+            val area = StoryArea(all.partName, false, endnoteTop, bodyBottom, taken)
+            endnoteFrom = 0
+            endnoteTop = bodyTop
+            return area
+        }
+
+        private fun notesIn(paragraph: Int, from: Int, to: Int): List<String> =
+            if (inEndnotes) emptyList() else noteRefs[paragraph]?.filter { it.first in from until to }?.map { it.second } ?: emptyList()
+
+        private fun noteHeight(id: String): Float = noteHeights.getOrPut("$id|${setup.columnWidth}") {
+            layoutNote(model, notes!!.notes[id]!!, setup, 0f).second
+        }
+
+        /** Lo que ocupan las notas de la página más [extra] (con la raya), o 0 si no hay ninguna. */
+        private fun notesReserve(extra: List<String> = emptyList()): Float {
+            val more = extra.filter { it !in pageNotes }.distinct()
+            if (pageNotes.isEmpty() && more.isEmpty()) return 0f
+            return notesHeight + more.sumOf { noteHeight(it).toDouble() }.toFloat() + NOTE_SEPARATOR
+        }
+
+        private fun addNotes(ids: List<String>) {
+            for (id in ids) if (id !in pageNotes) {
+                pageNotes += id
+                notesHeight += noteHeight(id)
+            }
+        }
+
         private val left get() = setup.marginLeft + setup.gutter + colIndex * (setup.columnWidth + setup.columnSpace)
-        private val bottom get() = limit ?: (setup.pageHeight - setup.marginBottom)
-        private val pageContentHeight get() = setup.pageHeight - setup.marginTop - setup.marginBottom
+        private val bottom get() = (limit ?: bodyBottom) - notesReserve()
+        private val pageContentHeight get() = bodyBottom - bodyTop
+
+        /**
+         * Empieza una página: su número, y la zona del cuerpo, que el encabezado y el pie empujan
+         * si no caben en los márgenes (como Word).
+         */
+        private fun preparePage(firstOfSection: Boolean) {
+            val start = setup.pageNumberStart
+            pageNumber = if (firstOfSection && start != null) start else pageNumber + 1
+            val pi = PageInfo(setup, pageNumber, firstOfSection, sectionIndex)
+            info = pi
+            if (storyTop != null) {
+                bodyTop = storyTop
+                bodyBottom = storyBottom ?: (setup.pageHeight - setup.marginBottom)
+                return
+            }
+            bodyTop = setup.marginTop
+            bodyBottom = setup.pageHeight - setup.marginBottom
+            // Para medir, NUMPAGES aún no se sabe: se usa un número de la misma anchura aproximada.
+            val guess = Triple(pageNumberText(pi), (pages.size + 1).toString(), "1")
+            storyFor(model, pi, true)?.let { hf ->
+                bodyTop = maxOf(bodyTop, layoutStory(model, hf, setup, true, guess).bottom)
+            }
+            storyFor(model, pi, false)?.let { hf ->
+                bodyBottom = minOf(bodyBottom, layoutStory(model, hf, setup, false, guess).top)
+            }
+        }
+
+        /** Pone en cada página su encabezado y su pie, ya con el número total de páginas. */
+        private fun addStories() {
+            if (storyTop != null) return
+            val total = pages.size.toString()
+            val perSection = infos.groupingBy { it.section }.eachCount()
+            for (i in pages.indices) {
+                val pi = infos.getOrNull(i) ?: continue
+                val numbers = Triple(pageNumberText(pi), total, (perSection[pi.section] ?: 1).toString())
+                val areas = ArrayList<StoryArea>()
+                for (header in listOf(true, false)) {
+                    val hf = storyFor(model, pi, header) ?: continue
+                    val l = layoutStory(model, hf, pi.setup, header, numbers)
+                    areas += StoryArea(hf.partName, header, l.top, l.bottom, l.items)
+                }
+                if (areas.isEmpty()) continue
+                pages[i] = pages[i].withStories(areas)
+            }
+        }
 
         fun execute(): List<PageLayout> {
+            // Lo guardado solo vale con los mismos ajustes del documento (tabulaciones, fuentes, modo).
+            cache?.takeIf { storyTop == null }?.let { c ->
+                val settings = listOf(model.defaultTabStop, model.fontGenerics, model.compatibilityMode, fonts)
+                if (c.settings != settings) { c.entries.clear(); c.settings = settings }
+                c.next = HashMap()
+                c.nextSize = 0
+                c.hits = 0
+            }
             val groups = sections()
             for ((index, group) in groups.withIndex()) {
                 val (section, blocks) = group
                 if (index == 0) {
                     setup = section
-                    y = section.marginTop
+                    preparePage(firstOfSection = true)
+                    y = bodyTop
                     colTop = y
                     colMaxY = y
                 } else {
+                    sectionIndex = index
                     startSection(section)
                 }
                 val measured = blocks.map { measure(it, section.columnWidth) }
@@ -190,7 +499,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     next.pageWidth == section.pageWidth && next.pageHeight == section.pageHeight
                 ) placeBalanced(measured) else placeAll(measured)
             }
+            endnotes?.let(::placeEndnotes)
             closePage()
+            addStories()
+            // Para la próxima vez, solo los párrafos que siguen en el documento.
+            cache?.let { c -> if (storyTop == null) c.entries = c.next }
             return pages
         }
 
@@ -217,7 +530,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     else -> 0.0
                 }
             }.toFloat()
-            val pageBottom = setup.pageHeight - setup.marginBottom
+            val pageBottom = bodyBottom
             val start = State()
             // Intenta repartir con columnas de alto [h]; deja el estado como estaba si no cabe.
             fun attempt(h: Float, keep: Boolean): Boolean {
@@ -258,8 +571,22 @@ class LayoutEngine(private val fonts: FontCatalog) {
             private val colMaxY = this@Run.colMaxY
             private val floats = ArrayList(this@Run.floats)
             private val front = ArrayList(this@Run.front)
+            private val pageNumber = this@Run.pageNumber
+            private val bodyTop = this@Run.bodyTop
+            private val bodyBottom = this@Run.bodyBottom
+            private val info = this@Run.info
+            private val infos = this@Run.infos.size
+            private val pageNotes = ArrayList(this@Run.pageNotes)
+            private val notesHeight = this@Run.notesHeight
 
             fun restore() {
+                this@Run.pageNotes = ArrayList(pageNotes)
+                this@Run.notesHeight = notesHeight
+                this@Run.pageNumber = pageNumber
+                this@Run.bodyTop = bodyTop
+                this@Run.bodyBottom = bodyBottom
+                this@Run.info = info
+                while (this@Run.infos.size > infos) this@Run.infos.removeAt(this@Run.infos.size - 1)
                 this@Run.floats = ArrayList(floats)
                 this@Run.front = ArrayList(front)
                 while (this@Run.pages.size > pages) this@Run.pages.removeAt(this@Run.pages.size - 1)
@@ -308,26 +635,60 @@ class LayoutEngine(private val fonts: FontCatalog) {
             }
             closePage()
             setup = section
-            startPage(forced = true)
-            val number = pages.size + 1
+            startPage(forced = true, firstOfSection = true)
+            val number = pageNumber
             val wrongParity = (section.start == SectionStart.EVEN_PAGE && number % 2 == 1) ||
                 (section.start == SectionStart.ODD_PAGE && number % 2 == 0)
             if (wrongParity) {
                 closePage()
-                startPage(forced = true)
+                startPage(forced = true, firstOfSection = true)
             }
         }
 
         private fun closePage() {
+            val endArea = takeEndnotes()
             items.addAll(front)
-            pages += PageLayout(setup.pageWidth, setup.pageHeight, items, setup.marginLeft + setup.gutter, setup.pageWidth - setup.marginRight)
+            info?.let { infos += it }
+            // Notas de párrafos que no reservan sitio al colocarse (en tablas): también van a esta página.
+            if (notes != null) for (line in items) if (line is CaretLine) addNotes(notesIn(line.paragraph, line.start, line.end + if (line.lastOfParagraph) 1 else 0))
+            pages += PageLayout(
+                setup.pageWidth, setup.pageHeight, items, setup.marginLeft + setup.gutter, setup.pageWidth - setup.marginRight,
+                emptyList(), info?.section ?: 0, info?.kind(model.evenAndOddHeaders) ?: "default", bodyTop, bodyBottom, notesArea(), endArea,
+            )
             items = ArrayList()
             floats = ArrayList()
             front = ArrayList()
+            pageNotes = ArrayList()
+            notesHeight = 0f
         }
 
-        private fun startPage(forced: Boolean) {
-            y = setup.marginTop
+        /**
+         * Las notas de la página, al pie del cuerpo (encima del margen inferior o del pie), en el
+         * orden de su número, con la raya de separación de Word encima (RF-038, DOCX-011).
+         */
+        private fun notesArea(): StoryArea? {
+            val all = notes ?: return null
+            if (pageNotes.isEmpty()) return null
+            // En el orden de sus llamadas en la página, que es el de su número.
+            val ordered = pageNotes.filter { it in all.notes }
+            val out = ArrayList<PageItem>()
+            var y = bodyBottom - notesHeight
+            val top = y - NOTE_SEPARATOR
+            val x = setup.marginLeft + setup.gutter
+            val lineY = top + NOTE_SEPARATOR / 2
+            out += LineItem(x, lineY, x + minOf(NOTE_SEPARATOR_WIDTH, setup.columnWidth), lineY, 0.5f, 0xFF000000)
+            for (id in ordered) {
+                val (placed, end) = layoutNote(model, all.notes[id]!!, setup, y)
+                out += placed
+                y = end
+            }
+            return StoryArea(all.partName, false, top, bodyBottom, out)
+        }
+
+        private fun startPage(forced: Boolean, firstOfSection: Boolean = false) {
+            preparePage(firstOfSection)
+            y = bodyTop
+            if (inEndnotes) { endnoteTop = bodyTop; endnoteFrom = 0 }
             colIndex = 0
             colTop = y
             colMaxY = y
@@ -359,8 +720,51 @@ class LayoutEngine(private val fonts: FontCatalog) {
         // -------------------------------------------------------- Medir
 
         private fun measure(block: Block, width: Float): Measured = when (block) {
-            is Paragraph -> MParagraph(block, withBorders(block, breaker.lines(block, breaker.tokens(block), width)))
+            is Paragraph -> cachedLines(block, width)?.let { MParagraph(block, it) }
+                ?: MParagraph(block, withBorders(block, breaker.lines(block, breaker.tokens(block), width))).also { remember(block, width, it.lines) }
             is Table -> measureTable(block, width)
+        }
+
+        /** Lo que hace falta para que un párrafo se parta igual: texto, formato, número de lista. null = no se guarda. */
+        private fun fingerprint(p: Paragraph): List<Any?>? {
+            val out = ArrayList<Any?>(p.inlines.size * 2 + 4)
+            out += p.props
+            out += p.markProps
+            out += p.listLabel?.let { listOf(it.text, it.props, it.suffix) }
+            for (i in p.inlines) {
+                when (i) {
+                    is TextRun -> { out += i.text; out += i.props; out += i.pageField; out += i.single }
+                    is com.procesadortexto.shared.model.TabChar -> { out += '\t'; out += i.props }
+                    is com.procesadortexto.shared.model.LineBreak -> { out += '\n'; out += i.props }
+                    is com.procesadortexto.shared.model.PageBreak -> { out += '\u000C'; out += i.props }
+                    is com.procesadortexto.shared.model.ColumnBreak -> { out += '\u000B'; out += i.props }
+                    else -> return null // imágenes, ecuaciones…: se miden siempre
+                }
+            }
+            return out
+        }
+
+        private fun cachedLines(p: Paragraph, width: Float): List<LineBox>? {
+            val c = cache?.takeIf { storyTop == null } ?: return null
+            val src = p.source ?: return null
+            if (src.story != null) return null
+            val e = c.entries[src.element] ?: return null
+            if (e.width != width) return null
+            val key = fingerprint(p) ?: return null
+            if (key != e.key) return null
+            c.keep(src.element, e)
+            c.hits++
+            val idx = src.index
+            return if (e.lines.all { it.paragraph == idx || it.paragraph < 0 }) e.lines
+            else e.lines.map { l -> if (l.paragraph < 0) l else LineBox(l.items, l.height, l.baseline, l.end, idx, l.srcFrom, l.srcTo, l.ascent, l.descent, l.emptyX) }
+        }
+
+        private fun remember(p: Paragraph, width: Float, lines: List<LineBox>) {
+            val c = cache?.takeIf { storyTop == null } ?: return
+            val src = p.source ?: return
+            if (src.story != null) return
+            val key = fingerprint(p) ?: return
+            c.keep(src.element, MeasureCache.Entry(key, width, lines))
         }
 
         /** Los bordes superior e inferior del párrafo añaden su grosor y su separación al alto. */
@@ -544,12 +948,21 @@ class LayoutEngine(private val fonts: FontCatalog) {
             val floated = withFloats(m, y + gap, y + if (fresh) 0f else minOf(pendingAfter, gap))
             val lines = floated.lines
             var idx = 0
+            val src = m.para.source?.index
+            fun lineNotes(line: LineBox): List<String> =
+                if (src == null || notes == null) emptyList() else notesIn(src, line.srcFrom, line.srcTo + if (line.end == LineEnd.PARAGRAPH_END) 1 else 0)
             while (idx < lines.size) {
                 val top = if (idx == 0) y + gap else y
                 var k = 0
                 var h = 0f
                 var forcedBreak = false
-                while (idx + k < lines.size && top + h + lines[idx + k].height <= bottom + EPS) {
+                // Cada línea con referencias a notas al pie necesita también el sitio de sus notas (RF-038).
+                val chunkNotes = ArrayList<String>()
+                while (idx + k < lines.size) {
+                    val more = lineNotes(lines[idx + k])
+                    val room = (limit ?: bodyBottom) - notesReserve(chunkNotes + more)
+                    if (top + h + lines[idx + k].height > room + EPS) break
+                    chunkNotes += more
                     h += lines[idx + k].height
                     k++
                     if (lines[idx + k - 1].end == LineEnd.PAGE_BREAK || lines[idx + k - 1].end == LineEnd.COLUMN_BREAK) {
@@ -574,6 +987,7 @@ class LayoutEngine(private val fonts: FontCatalog) {
                     if (k == 0) k = 1
                 }
                 if (idx == 0) y += gap
+                for (n in 0 until k) addNotes(lineNotes(lines[idx + n]))
                 emitParagraphLines(floated, idx, k, left, y)
                 for (n in 0 until k) y += lines[idx + n].height
                 fresh = false
@@ -662,12 +1076,29 @@ class LayoutEngine(private val fonts: FontCatalog) {
                 "bottom", "outside" -> v1 - f.height
                 else -> v0 + f.vOffset
             }
-            val item = ImageItem(x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true, anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border)
+            val picture = f.pictureRect?.let { r -> floatArrayOf(x + r[0] * f.width, y + r[1] * f.height, r[2] * f.width, r[3] * f.height) }
+            val item = ImageItem(x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true, anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border, picture = picture)
+            // Cuadros de texto del grupo (el título de la imagen, RF-043): se dibujan encima de ella.
+            val boxItems = ArrayList<PageItem>()
+            for (b in f.textBoxes) {
+                val bx = x + b.x * f.width + b.insets[0]
+                val bw = (b.width * f.width - b.insets[0] - b.insets[2]).coerceAtLeast(1f)
+                var by = y + b.y * f.height + b.insets[1]
+                for ((k, p) in b.paragraphs.withIndex()) {
+                    if (k > 0) by += p.props.spaceBefore
+                    for (l in breaker.lines(p, breaker.tokens(p), bw)) {
+                        emitLine(l, bx, by, boxItems)
+                        by += l.height
+                    }
+                    by += p.props.spaceAfter
+                }
+            }
             when (f.wrap) {
-                ImageWrap.BEHIND -> items.add(0, item)
-                ImageWrap.IN_FRONT -> front += item
+                ImageWrap.BEHIND -> { items.add(0, item); items.addAll(1, boxItems) }
+                ImageWrap.IN_FRONT -> { front += item; front += boxItems }
                 else -> {
                     front += item
+                    front += boxItems
                     val polygon = f.wrapPolygon?.takeIf { f.wrap == ImageWrap.TIGHT }?.map { (px, py) -> x + px * f.width to y + py * f.height }
                     floats += FloatBox(
                         x - f.distLeft, y - f.distTop, x + f.width + f.distRight, y + f.height + f.distBottom, f.wrap,
@@ -1095,6 +1526,11 @@ class LayoutEngine(private val fonts: FontCatalog) {
     }
 
     private companion object {
+        /** Alto de la línea de la raya que separa las notas al pie del texto (un párrafo de 11 pt sencillo, como Word). */
+        const val NOTE_SEPARATOR = 13.4f
+
+        /** Largo de la raya de separación de las notas al pie: 2 pulgadas, como Word. */
+        const val NOTE_SEPARATOR_WIDTH = 144f
         val DECORATED_KINDS = setOf(TokenKind.TEXT, TokenKind.SPACE, TokenKind.TAB)
     }
 }

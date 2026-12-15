@@ -114,4 +114,21 @@ class CaretMap(val pages: List<PageLayout>) {
         }
         return out
     }
+
+    /** Tramos [x1, x2, y] bajo el texto de [s] en la página [page], para subrayar los fallos del revisor (RF-034). */
+    fun underlines(page: Int, s: Selection): List<FloatArray> {
+        val out = ArrayList<FloatArray>()
+        val a = s.start
+        val b = s.end
+        for (l in pages.getOrNull(page)?.lines ?: return out) {
+            if (l.paragraph < a.paragraph || l.paragraph > b.paragraph) continue
+            val from = if (l.paragraph == a.paragraph) maxOf(a.offset, l.start) else l.start
+            val to = if (l.paragraph == b.paragraph) minOf(b.offset, l.end) else l.end
+            if (to <= from) continue
+            val x1 = l.xOf(from)
+            val x2 = l.xOf(to)
+            if (x2 - x1 > 0.5f) out += floatArrayOf(x1, x2, l.baseline + l.descent * 0.55f)
+        }
+        return out
+    }
 }

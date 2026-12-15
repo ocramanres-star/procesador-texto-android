@@ -28,6 +28,8 @@ class MenuOption(
     val remove: (() -> Unit)? = null,
     /** Pide confirmación antes de [action], con este texto. */
     val confirm: String? = null,
+    /** Línea de separación encima de la opción (p. ej. antes de los estilos de carácter). */
+    val separatorBefore: Boolean = false,
     val action: () -> Unit,
 )
 
@@ -85,6 +87,7 @@ object CommandCatalog {
         CommandInfo("mostrarTodo", "Mostrar todo", "¶", "RF-031"),
         CommandInfo("parrafo", "Párrafo…", null, "RF-008"),
         CommandInfo("estilos", "Estilos", null, "RF-009"),
+        CommandInfo("cuadroEstilos", "Administrar estilos…", null, "RF-062"),
         // Edición
         CommandInfo("buscar", "Buscar", "🔍", "RF-013"),
         CommandInfo("reemplazar", "Reemplazar", null, "RF-013"),
@@ -110,6 +113,9 @@ object CommandCatalog {
         CommandInfo("encabezado", "Encabezado", null, "RF-033"),
         CommandInfo("piePagina", "Pie de página", null, "RF-033"),
         CommandInfo("numeroPagina", "Número de página", "#", "RF-033"),
+        CommandInfo("primeraPaginaDiferente", "Primera página diferente", null, "RF-033"),
+        CommandInfo("paresImparesDiferentes", "Páginas pares e impares diferentes", null, "RF-033"),
+        CommandInfo("cerrarEncabezado", "Cerrar encabezado y pie de página", "✕", "RF-033"),
         CommandInfo("simbolo", "Símbolo", "Ω", "RF-042"),
         // Disposición
         CommandInfo("unaColumna", "Una columna", null, "RF-030"),
@@ -121,7 +127,14 @@ object CommandCatalog {
         // Referencias
         CommandInfo("notaPie", "Insertar nota al pie", null, "RF-038"),
         CommandInfo("insertarTitulo", "Insertar título", null, "RF-043"),
+        CommandInfo("actualizarCampos", "Actualizar campos", null, "RF-043"),
+        CommandInfo("notaFinal", "Insertar nota al final", null, "RF-038"),
+        CommandInfo("archivosConfiguracion", "Archivos de configuración…", null, "RF-025"),
         CommandInfo("referenciaCruzada", "Referencia cruzada", null, "RF-043"),
+        CommandInfo("administrarTitulos", "Administrar títulos", null, "RF-043"),
+        CommandInfo("administrarReferencias", "Administrar referencias", null, "RF-043"),
+        CommandInfo("modificarTitulo", "Modificar título…", null, "RF-043"),
+        CommandInfo("modificarReferencia", "Modificar referencia cruzada…", null, "RF-043"),
         // Vista
         CommandInfo("panelNavegacion", "Panel de navegación", null, "RF-017"),
         CommandInfo("panelSimbolos", "Símbolos de ecuación", null, "RF-021"),
@@ -130,8 +143,17 @@ object CommandCatalog {
         CommandInfo("paginaCompleta", "Página completa", null, "RF-036"),
         CommandInfo("documentosAbiertos", "Documentos abiertos", null, "RF-044"),
         CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
+        CommandInfo("cerrarDocumento", "Cerrar documento", "✕", "RF-044"),
+        CommandInfo("nuevaVentana", "Nueva ventana", null, "RF-051"),
+        CommandInfo("abrirOneDrive", "Abrir desde OneDrive", null, "RF-002"),
+        CommandInfo("guardarOneDrive", "Guardar en OneDrive", null, "RF-003"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
+        // Vista > Revisión (RF-034).
+        CommandInfo("revisarOrtografia", "Ortografía", null, "RF-034"),
+        CommandInfo("revisarGramatica", "Gramática", null, "RF-034"),
+        CommandInfo("diccionarioPersonal", "Diccionario personal", null, "RF-034"),
+        CommandInfo("idiomaRevision", "Idioma", null, "RF-034"),
         // Pestaña Tabla (RF-011): aparece con el cursor en una tabla.
         CommandInfo("insertarFilaArriba", "Insertar arriba", null, "RF-011"),
         CommandInfo("insertarFilaAbajo", "Insertar abajo", null, "RF-011"),

@@ -1,5 +1,7 @@
 package com.procesadortexto.shared
 
+import com.procesadortexto.shared.ui.InstanceRegistry
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.sp
@@ -31,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
@@ -106,6 +109,7 @@ import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
 import com.procesadortexto.shared.ui.PT_TO_DP
 import com.procesadortexto.shared.ui.Ribbon
+import com.procesadortexto.shared.ui.mouseScroll
 import com.procesadortexto.shared.ui.TextClipboard
 import com.procesadortexto.shared.ui.fitWidthZoom
 import com.procesadortexto.shared.ui.softKeyboardInput
@@ -134,10 +138,25 @@ fun App(
     lastCrash: String? = null,
     /** Almacenamiento privado: autoguardado, recientes e historial (RF-004, RF-040, RF-032). */
     dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
+    /** Trae esta ventana al frente (otra ventana quiere enseñar un documento abierto aquí, RF-051). */
+    bringToFront: () -> Unit = {},
+    /** Ventana para editar este archivo de configuración en lugar de documentos (RF-025, RF-051). */
+    editConfigFile: String? = null,
+    /** Cierra esta ventana (la de editar configuración); null si no se puede. */
+    closeWindow: (() -> Unit)? = null,
 ) {
     var crashReport by remember { mutableStateOf(lastCrash) }
     val scope = rememberCoroutineScope()
     val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); it.checkRecovery() } }
+    // Ventanas de la app (RF-051): cada una se apunta mientras existe.
+    androidx.compose.runtime.DisposableEffect(state) {
+        InstanceRegistry.register(state, bringToFront)
+        onDispose { InstanceRegistry.unregister(state) }
+    }
+    // Revisor ortográfico (RF-034): el diccionario se carga en segundo plano.
+    LaunchedEffect(state) { state.loadSpellingDictionary() }
+    // Historial (RF-032): tope de 500 MB y fuera lo de documentos sin abrir en 90 días, al empezar.
+    LaunchedEffect(state) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.cleanHistory() } }
     // Autoguardado (RF-004): cada 30 s, una copia de recuperación si hay cambios sin guardar.
     LaunchedEffect(state) {
         while (true) {
@@ -168,6 +187,12 @@ fun App(
 
     val ui = state.ui
     val uiFont = rememberUiFont(ui.font)
+    if (editConfigFile != null) {
+        MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
+            com.procesadortexto.shared.ui.ConfigFileEditor(state, editConfigFile, closeWindow)
+        }
+        return
+    }
     MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
         Surface(
             modifier = Modifier.fillMaxSize().onKeyEvent { state.onShortcut(it) },
@@ -193,12 +218,15 @@ fun App(
                     version = state.version,
                     title = title,
                     onCommand = state::run,
+                    iconFiles = state.config.iconFiles,
+                    customizer = state,
                     contexts = state.version.let {
-                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null })
+                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null }, "encabezado".takeIf { state.editor?.story != null && state.editor?.editingNotes == false })
                     },
                 )
                 }
                 if (state.findOpen) FindBar(state)
+                DocumentTabs(state)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
@@ -215,6 +243,10 @@ fun App(
                 }
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
+            state.iconPickerFor?.let { com.procesadortexto.shared.ui.IconPickerDialog(state, it) }
+            if (state.proofLanguageDialog) com.procesadortexto.shared.ui.ProofLanguageDialog(state)
+            if (state.personalDictionaryDialog) com.procesadortexto.shared.ui.PersonalDictionaryDialog(state)
+            state.shortcutDialogFor?.let { com.procesadortexto.shared.ui.ShortcutDialog(state, it) }
             if (state.confirmClearRecents) {
                 AlertDialog(
                     onDismissRequest = { state.confirmClearRecents = false },
@@ -222,6 +254,24 @@ fun App(
                     text = { Text("Se quitan todos los documentos de la lista. Los archivos no se borran.") },
                     confirmButton = { TextButton(onClick = { state.clearRecents() }) { Text("Borrar") } },
                     dismissButton = { TextButton(onClick = { state.confirmClearRecents = false }) { Text("Cancelar") } },
+                )
+            }
+            state.confirmReplacePdf?.let { s ->
+                AlertDialog(
+                    onDismissRequest = { state.confirmReplacePdf = null },
+                    title = { Text("Exportar a PDF") },
+                    text = { Text("Ya existe ${s.target.name} en la carpeta del documento. ¿Quieres reemplazarlo?") },
+                    confirmButton = { TextButton(onClick = state::replacePdf) { Text("Reemplazar") } },
+                    dismissButton = { TextButton(onClick = { state.confirmReplacePdf = null }) { Text("Cancelar") } },
+                )
+            }
+            if (state.pdfNeedsFolder) {
+                AlertDialog(
+                    onDismissRequest = { state.pdfNeedsFolder = false },
+                    title = { Text("Exportar a PDF") },
+                    text = { Text(if (state.doc?.location == null) "El documento aún no está guardado en ninguna carpeta. Elige dónde guardar el PDF." else "No se puede crear el PDF junto al documento en esta ubicación. Elige otra carpeta.") },
+                    confirmButton = { TextButton(onClick = state::printToPdf) { Text("Elegir carpeta") } },
+                    dismissButton = { TextButton(onClick = { state.pdfNeedsFolder = false }) { Text("Cancelar") } },
                 )
             }
             if (state.insertTableOpen) InsertTableDialog(state) { state.insertTableOpen = false }
@@ -242,6 +292,18 @@ fun App(
             state.imageBorderDialog?.let {
                 ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
             }
+            if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
+            if (state.configFilesDialog) com.procesadortexto.shared.ui.ConfigFilesDialog(state)
+            state.oneDriveMode?.let { com.procesadortexto.shared.ui.OneDriveDialog(state, it) }
+            if (state.captionDialog) com.procesadortexto.shared.ui.CaptionDialog(state)
+            if (state.crossRefDialog) com.procesadortexto.shared.ui.CrossReferenceDialog(state)
+            state.oneDriveSend?.let { com.procesadortexto.shared.ui.OneDriveSendDialog(state, it) }
+            if (state.captionManager) com.procesadortexto.shared.ui.CaptionManagerDialog(state)
+            if (state.crossRefManager) com.procesadortexto.shared.ui.CrossRefManagerDialog(state)
+            state.captionEdit?.let { com.procesadortexto.shared.ui.CaptionEditDialog(state, it) }
+            state.crossRefEdit?.let { com.procesadortexto.shared.ui.CrossReferenceDialog(state, replacing = it) }
+            state.styleEdit?.let { com.procesadortexto.shared.ui.StyleFormDialog(state, it) }
+            state.styleOverwrite?.let { com.procesadortexto.shared.ui.StyleOverwriteDialog(state, it) }
             state.paragraphDialog?.let {
                 ParagraphDialog(it, onPreview = state::previewParagraphFormat, onAccept = state::acceptParagraphFormat, onCancel = state::cancelParagraphFormat)
             }
@@ -281,21 +343,22 @@ fun App(
             val exitApp = rememberExitApp()
             if (exitApp != null) PlatformBackHandler { state.onBack() }
             if (state.confirmExit && exitApp != null) {
-                val modified = state.doc?.editor?.modified == true
+                val changedDocs = state.modifiedDocs
+                val modified = changedDocs.isNotEmpty()
                 MovableDialog(
                     title = "¿Salir de la app?",
                     onDismiss = { state.confirmExit = false },
                     // Intro = el botón principal: guardar y salir si hay cambios; si no, salir.
                     onConfirm = {
                         state.confirmExit = false
-                        if (modified) state.save(then = exitApp) else exitApp()
+                        if (modified) state.saveAll(exitApp) else exitApp()
                     },
                     buttons = {
                         TextButton(onClick = { state.confirmExit = false }) { Text("Cancelar") }
                         if (modified) {
                             TextButton(onClick = {
                                 state.confirmExit = false
-                                state.save(then = exitApp)
+                                state.saveAll(exitApp)
                             }) { Text("Guardar y salir") }
                         }
                         TextButton(onClick = {
@@ -306,7 +369,8 @@ fun App(
                     maxWidth = 480,
                 ) {
                     Text(
-                        if (modified) "${state.doc?.name} tiene cambios sin guardar. Si sales sin guardar, se perderán."
+                        if (changedDocs.size == 1) "${changedDocs[0].name} tiene cambios sin guardar. Si sales sin guardar, se perderán."
+                        else if (modified) "${changedDocs.size} documentos tienen cambios sin guardar: ${changedDocs.joinToString { it.name }}. Si sales sin guardar, se perderán."
                         else "Se cerrará la app.",
                     )
                 }
@@ -337,6 +401,41 @@ fun App(
     }
 }
 
+/**
+ * Pestañas de los documentos abiertos en esta ventana (RF-044): un clic cambia de documento, ✕ lo
+ * cierra (preguntando si tiene cambios) y • marca los que tienen cambios sin guardar. Solo se ven
+ * con dos documentos o más, para no quitar sitio a las páginas.
+ */
+@Composable
+private fun DocumentTabs(state: AppState) {
+    if (state.docs.size < 2) return
+    @Suppress("UNUSED_VARIABLE") val v = state.version
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for ((i, d) in state.docs.withIndex()) {
+            val active = d === state.doc
+            Row(
+                Modifier
+                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                    .clickable { state.switchTo(i) }
+                    .padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    (if (d.editor.modified) "• " else "") + d.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                TextButton(onClick = { state.closeDocument(d) }) { Text("✕", maxLines = 1) }
+            }
+        }
+    }
+}
+
 /** Mensajes, errores de configuración y avisos del documento: plegables, para no quitar sitio a las páginas. */
 @Composable
 private fun Banners(state: AppState) {
@@ -354,14 +453,42 @@ private fun Banners(state: AppState) {
     }
     state.message?.let {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                it,
-                color = if (state.messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            // Un aviso largo se ve entero desplazándolo con el dedo o la rueda, y se puede seleccionar para copiarlo.
+            Box(
+                Modifier.weight(1f)
+                    .heightIn(max = 110.dp)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            ) {
+                val link = state.messageLink
+                val links = state.messageLinks
+                if (links.isNotEmpty()) {
+                    Column {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        for ((label, action) in links) Text(
+                            label,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                            modifier = Modifier.clickable { action() },
+                        )
+                    }
+                } else if (link != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            link.first,
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                            modifier = Modifier.clickable { link.second() },
+                        )
+                    }
+                } else androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        it,
+                        color = if (state.messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
             if (timed) {
                 val color = MaterialTheme.colorScheme.primary
                 androidx.compose.foundation.Canvas(Modifier.size(16.dp)) {
@@ -373,23 +500,27 @@ private fun Banners(state: AppState) {
             TextButton(onClick = { state.show(null) }) { Text("✕", maxLines = 1) }
         }
     }
+    // Errores de configuración y avisos del documento: se pueden cerrar con ✕ (vuelven si cambian).
     val errors = state.config.errors
-    if (errors.isNotEmpty()) {
+    var errorsClosed by remember(state.config) { mutableStateOf(false) }
+    if (errors.isNotEmpty() && !errorsClosed) {
         Fold(
             summary = "⚠ ${errors.size} error(es) en la configuración: ${errors.first()}",
             lines = errors + "Carpeta: ${state.config.location}",
             open = state.configErrorsOpen,
             onToggle = { state.configErrorsOpen = !state.configErrorsOpen },
+            onClose = { errorsClosed = true },
         )
     }
     var warningsOpen by remember(state.doc) { mutableStateOf(false) }
-    state.doc?.warnings?.takeIf { it.isNotEmpty() }?.let { warnings ->
-        Fold("⚠ ${warnings.size} aviso(s): ${warnings.first()}", warnings, warningsOpen) { warningsOpen = !warningsOpen }
+    var warningsClosed by remember(state.doc) { mutableStateOf(false) }
+    state.doc?.warnings?.takeIf { it.isNotEmpty() && !warningsClosed }?.let { warnings ->
+        Fold("⚠ ${warnings.size} aviso(s): ${warnings.first()}", warnings, warningsOpen, { warningsOpen = !warningsOpen }) { warningsClosed = true }
     }
 }
 
 @Composable
-private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: () -> Unit) {
+private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: () -> Unit, onClose: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(Color(0xFFFFF8E1)).padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -402,6 +533,7 @@ private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: 
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = onToggle) { Text(if (open) "Ocultar" else "Ver", maxLines = 1, softWrap = false) }
+            TextButton(onClick = onClose) { Text("✕", maxLines = 1) }
         }
         if (open) for (l in lines) Text("• $l", style = MaterialTheme.typography.bodySmall, color = Color(0xFF5D4037))
     }
@@ -474,7 +606,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         // Papelera: borra toda la lista (con confirmación).
                         HintBox("Borrar la lista de recientes") {
                             TextButton(onClick = { state.confirmClearRecents = true }) {
-                                com.procesadortexto.shared.ui.FlatIcon("papelera", 20.dp, MaterialTheme.colorScheme.onSurfaceVariant)
+                                com.procesadortexto.shared.ui.FlatIcon("papelera", 20.dp)
                             }
                         }
                     }
@@ -552,15 +684,20 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 overlay = Overlay(
                     // Mientras se escribe una ecuación, el cursor es el de dentro de la ecuación.
                     state.caretMap, if (state.equationEdit != null) null else e.selection, caretOn && focused && state.equationEdit == null,
-                    marks = if (state.showMarks) { page -> FormattingMarks.forPage(e, page) } else null,
+                    marks = if (state.showMarks && e.story == null) { page -> FormattingMarks.forPage(e, page) } else null,
                     cellSelection = e.selectedCellParagraphs(),
                     tableHandle = state.handleTable(),
                     highlights = state.findMatches(),
-                    imageFrame = state.selectedImageItem()?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
+                    proofMarks = state.proofMarks(),
+                    story = e.story,
+                    notesStory = e.editingNotes,
+                    storyPage = e.storyPage,
+                    imageFrame = state.selectedImageItem()?.takeIf { e.story == null }?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
                     imagePreview = state.imageResizePreview,
                     dropCaret = state.imageDropCaret,
                     equationFrame = state.editingEquationFrame(),
                     equationCaret = state.equationCaret()?.let { (c, sel) -> EquationCaret(c, sel, caretOn && focused) },
+                    touchHandles = state.ui.touchMode && state.equationEdit == null,
                     cropFull = if (state.cropMode) state.selectedImageItem()?.let { (p, it) -> state.uncroppedFrame(p, it) } else null,
                     pointerIcon = state.hoverImage?.let { (hx, hy) -> com.procesadortexto.shared.imagePointerIcon(hx, hy) }
                         ?: PointerIcon.Default.takeIf { state.hoverOnImage } ?: when (state.hoverZone) {
@@ -574,29 +711,65 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     state.onPointer(it)
                 },
                 capturesTouch = state::capturesTouch,
+                pinchZoom = state.ui.touchMode,
                 dark = state.ui.dark,
                 hScroll = hScroll,
+                verticalScrollbar = state.ui.verticalScrollbar,
+                horizontalScrollbar = state.ui.horizontalScrollbar,
             )
             }
             // Menú contextual (clic derecho), como en Word.
             state.contextMenuAt?.let { (x, y) ->
                 Box(Modifier.offset(x.dp, (y + rulerShift).dp).size(1.dp)) {
                     DropdownMenu(expanded = true, onDismissRequest = { state.contextMenuAt = null }) {
+                        // Revisor (RF-034): sugerencias del fallo bajo el cursor, arriba del todo como en Word.
+                        state.proofIssueAtCursor()?.let { (para, issue) ->
+                            Text(issue.message, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                            val fixes = remember(issue) { state.proofreader.fixesFor(issue) }
+                            if (fixes.isEmpty() && issue.spelling) {
+                                DropdownMenuItem(text = { Text("(sin sugerencias)") }, enabled = false, onClick = {})
+                            }
+                            for (fix in fixes) {
+                                DropdownMenuItem(
+                                    text = { Text(fix.label, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, softWrap = false) },
+                                    // Las del diccionario personal llevan su marca (Ocram, 2026-12-13).
+                                    trailingIcon = if (fix.personal) {
+                                        { Text("diccionario personal", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary) }
+                                    } else null,
+                                    onClick = { state.applyProofFix(para, fix) },
+                                )
+                            }
+                            DropdownMenuItem(text = { Text("Omitir") }, onClick = { state.ignoreProof(issue) })
+                            if (issue.spelling) DropdownMenuItem(text = { Text("Agregar al diccionario") }, onClick = { state.addToDictionary(issue.word) })
+                            HorizontalDivider()
+                        }
                         val onLink = state.handlers["abrirVinculo"]?.enabled?.invoke() == true
-                        val items = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar") +
-                            if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo")
-                            else listOf("hipervinculo" to "Vínculo…")
+                        // Arriba las opciones de siempre; debajo de una línea, las del objeto (Ocram, 2026-12-11).
+                        val general = listOf("cortar" to "Cortar", "copiar" to "Copiar", "pegar" to "Pegar", "pegadoEspecial" to "Pegado especial") +
+                            if (onLink) emptyList() else listOf("hipervinculo" to "Vínculo…")
                         // Clic derecho en el índice: actualizarlo, como "Actualizar campo" de Word (RF-018).
                         val onToc = state.editor?.let { e -> e.isInTableOfContents(e.selection.focus.paragraph) } == true
                         val onImage = state.editor?.selectedImage() != null
                         val onEquation = state.editor?.selectedEquation() != null
-                        val allItems = items +
+                        val specific =
+                            (if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo") else emptyList()) +
                             (if (onEquation) listOf("ecuacion" to "Editar ecuación…") else emptyList()) +
                             (if (onToc) listOf("actualizarIndice" to "Actualizar índice") else emptyList()) +
+                            (if (!onToc && state.editor?.inUpdatableField() == true) listOf("actualizarCampos" to "Actualizar campo") else emptyList()) +
+                            // Editar títulos y referencias cruzadas con el clic derecho (Ocram, 2026-12-14).
+                            (if (state.editor?.crossRefAt() != null) listOf("modificarReferencia" to "Modificar referencia cruzada…") else emptyList()) +
+                            (if (state.editor?.captionAt() != null) listOf("modificarTitulo" to "Modificar título…") else emptyList()) +
+                            // Insertar título también desde el clic derecho, como en Word (Ocram, 2026-12-14).
+                            (if (state.editor?.story == null) listOf("insertarTitulo" to "Insertar título…") else emptyList()) +
                             (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
+                        val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.
                         var openSub by remember { mutableStateOf<String?>(null) }
                         for ((id, label) in allItems) {
+                            if (id == MENU_SEPARATOR) {
+                                HorizontalDivider()
+                                continue
+                            }
                             val shortcut = state.config.shortcuts.label(id)
                             val handler = state.handlers[id]
                             val sub = handler?.menu
@@ -648,6 +821,9 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
     }
 }
 
+/** Marca de la línea que separa, en el menú del clic derecho, las opciones de siempre de las del objeto. */
+private const val MENU_SEPARATOR = "__separador__"
+
 /** Barra inferior: página y palabras (RF-035) y zoom (RF-036), en una sola línea que se desplaza si no cabe. */
 @Composable
 private fun StatusBar(state: AppState) {
@@ -655,10 +831,15 @@ private fun StatusBar(state: AppState) {
     @Suppress("UNUSED_VARIABLE") val v = state.version
     val hasDoc = state.doc != null
     val fs = state.ui.statusTextSize.sp
+    // La barra de abajo se desliza entera, y solo si no cabe en la ventana (Ocram, 2026-12-15).
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
+    val full = maxWidth
     Row(
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp),
+        modifier = Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             state.statusText(currentPage),
             fontSize = fs,
@@ -666,8 +847,27 @@ private fun StatusBar(state: AppState) {
             softWrap = false,
             modifier = Modifier.padding(end = 12.dp),
         )
+        // Idioma del corrector y fallos encontrados (RF-034); un clic lleva al siguiente.
+        if (hasDoc && (state.ui.spellCheck || state.ui.grammarCheck)) {
+            val n = state.proofIssues().size
+            // Como en Word: el idioma abre el cuadro Idioma; el número lleva al siguiente fallo.
+            Text(
+                com.procesadortexto.shared.editing.ProofLanguages.name(state.ui.proofLanguage),
+                fontSize = fs,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.clickable { state.proofLanguageDialog = true }.padding(end = 6.dp),
+            )
+            Text(
+                if (n > 0) "· $n por revisar" else "✓",
+                fontSize = fs,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.clickable(enabled = n > 0) { state.nextProofIssue() }.padding(end = 12.dp),
+            )
+        }
+        }
         Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
@@ -685,6 +885,7 @@ private fun StatusBar(state: AppState) {
                 Text("${(state.zoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
             }
         }
+    }
     }
 }
 

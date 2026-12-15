@@ -1,5 +1,7 @@
 package com.procesadortexto.shared
 
+import androidx.compose.ui.graphics.asImageBitmap
+
 import android.os.Build
 
 actual fun platformName(): String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
@@ -28,14 +30,28 @@ actual fun PlatformFullScreen(enabled: Boolean) {
     var c = androidx.compose.ui.platform.LocalContext.current
     while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
     val activity = c as? android.app.Activity ?: return
+    // Ventana libre (escritorio de Android 15+): pantalla completa la amplía a toda la pantalla y,
+    // al quitarla, vuelve al tamaño y sitio de antes (Ocram, 2026-12-15).
+    // Solo al pulsar el botón, no al abrir la app con la opción ya puesta.
+    val enteredWindow = androidx.compose.runtime.remember { booleanArrayOf(false) }
+    val previous = androidx.compose.runtime.remember { booleanArrayOf(enabled) }
     androidx.compose.runtime.DisposableEffect(enabled) {
         val controller = androidx.core.view.WindowCompat.getInsetsController(activity.window, view)
         if (enabled) {
             controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            if (!previous[0] && android.os.Build.VERSION.SDK_INT >= 35 && activity.isInMultiWindowMode) {
+                runCatching { activity.requestFullscreenMode(android.app.Activity.FULLSCREEN_MODE_REQUEST_ENTER, null) }
+                    .onSuccess { enteredWindow[0] = true }
+            }
         } else {
             controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            if (android.os.Build.VERSION.SDK_INT >= 35 && enteredWindow[0]) {
+                enteredWindow[0] = false
+                runCatching { activity.requestFullscreenMode(android.app.Activity.FULLSCREEN_MODE_REQUEST_EXIT, null) }
+            }
         }
+        previous[0] = enabled
         onDispose { }
     }
 }
@@ -53,5 +69,19 @@ actual fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer
 
 actual fun nowMillis(): Long = System.currentTimeMillis()
 
+actual fun maxMemoryBytes(): Long = Runtime.getRuntime().maxMemory()
+
 actual fun formatDateTime(millis: Long): String =
     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", java.util.Locale("es", "ES")).format(java.util.Date(millis))
+
+actual fun decodeImageScaled(bytes: ByteArray, maxPixels: Int): androidx.compose.ui.graphics.ImageBitmap? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > maxPixels) sample *= 2
+    }
+    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+    return bmp.asImageBitmap()
+}

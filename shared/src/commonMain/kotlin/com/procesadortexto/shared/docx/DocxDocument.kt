@@ -33,7 +33,30 @@ class DocxDocument private constructor(
     /** Devuelve los bytes del .docx listo para guardar (RF-003). */
     fun save(): ByteArray = pkg.toBytes()
 
+    /** Es una plantilla (.dotx o .dotm), RF-041. */
+    val isTemplate: Boolean get() = mainPart.contentType in TEMPLATE_TYPES.values
+
+    /**
+     * Convierte el paquete en plantilla o en documento cambiando solo el tipo de la parte
+     * principal, como hace Word al guardar como .dotx o al crear un documento desde una plantilla
+     * (RF-041). Las macros (.docm/.dotm) se conservan. Devuelve true si ha cambiado algo.
+     */
+    fun setTemplate(template: Boolean): Boolean {
+        val current = mainPart.contentType ?: return false
+        val target = if (template) TEMPLATE_TYPES[current] ?: return false
+        else TEMPLATE_TYPES.entries.firstOrNull { it.value == current }?.key ?: return false
+        pkg.setContentType(mainPart.name, target)
+        return true
+    }
+
     companion object {
+        /** Tipo de documento → tipo de plantilla equivalente. */
+        private val TEMPLATE_TYPES = mapOf(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml" to
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+            "application/vnd.ms-word.document.macroEnabled.main+xml" to "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
+        )
+
         /** Tipos de la parte principal: .docx, .docm, .dotx y .dotm. */
         val MAIN_CONTENT_TYPES = setOf(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",

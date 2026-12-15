@@ -3,6 +3,11 @@ package com.procesadortexto.shared.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,17 +105,29 @@ fun MovableDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var panel by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
     Popup(
         alignment = Alignment.Center,
-        offset = IntOffset(offset.x.roundToInt(), offset.y.roundToInt()),
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true, dismissOnClickOutside = false),
     ) {
+        // El cuadro ocupa toda la ventana (sin oscurecerla): un clic fuera del panel lo cierra,
+        // igual que Esc o Cancelar (Ocram, 2026-12-11). Los menús desplegables del cuadro son
+        // ventanas aparte, así que un clic en ellos no cuenta como fuera.
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                detectTapGestures(onTap = { at -> if (!panel.contains(at)) dismiss() })
+            },
+            contentAlignment = Alignment.Center,
+        ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             tonalElevation = 6.dp,
             shadowElevation = 12.dp,
-            modifier = Modifier.widthIn(min = 280.dp, max = maxWidth.dp).onPreviewKeyEvent {
+            modifier = Modifier.offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
+                .onGloballyPositioned { panel = it.boundsInParent() }
+                .widthIn(min = 280.dp, max = maxWidth.dp).onPreviewKeyEvent {
                 when {
                     it.type == KeyEventType.KeyDown && it.key == Key.Escape -> { onDismiss(); true }
                     it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter) && onConfirm != null -> { onConfirm(); true }
@@ -148,5 +165,26 @@ fun MovableDialog(
                 )
             }
         }
+        }
+    }
+}
+
+/**
+ * Pregunta de confirmación (Sí / No) antes de algo que no se puede deshacer con Cancelar, como
+ * restaurar los valores predeterminados (RF-059, RF-025). Intro confirma; Esc o un clic fuera, no.
+ */
+@Composable
+fun ConfirmDialog(title: String, message: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    MovableDialog(
+        title = title,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
+        maxWidth = 440,
+        buttons = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) { androidx.compose.material3.Text("Cancelar") }
+            androidx.compose.material3.TextButton(onClick = onConfirm) { androidx.compose.material3.Text(confirmLabel) }
+        },
+    ) {
+        androidx.compose.material3.Text(message)
     }
 }

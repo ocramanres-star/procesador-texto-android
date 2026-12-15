@@ -9,6 +9,7 @@ import com.procesadortexto.shared.AppInfo
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
+import com.procesadortexto.shared.SiblingFile
 import com.procesadortexto.shared.config.ConfigStorage
 import java.awt.FileDialog
 import java.awt.Frame
@@ -19,7 +20,7 @@ import java.io.File
 private object DesktopFileAccess : FileAccess {
     override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) {
         val dialog = FileDialog(null as Frame?, "Abrir documento", FileDialog.LOAD)
-        dialog.setFilenameFilter { _, name -> name.lowercase().let { it.endsWith(".docx") || it.endsWith(".docm") } }
+        dialog.setFilenameFilter { _, name -> name.lowercase().let { it.endsWith(".docx") || it.endsWith(".docm") || it.endsWith(".dotx") || it.endsWith(".dotm") } }
         dialog.isVisible = true
         val file = dialog.file?.let { File(dialog.directory, it) }
         onPicked(file?.let(::documentFile))
@@ -38,6 +39,18 @@ private object DesktopFileAccess : FileAccess {
     }
 
     private val IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".gif")
+
+    override fun canOpenFile(location: String): Boolean = File(location).exists()
+
+    override fun openFile(location: String, mimeType: String): Boolean =
+        runCatching { java.awt.Desktop.getDesktop().open(File(location)) }.isSuccess
+
+    override fun pickFile(mimeTypes: List<String>, onPicked: (PickedFile?) -> Unit) {
+        val dialog = FileDialog(null as Frame?, "Abrir", FileDialog.LOAD)
+        dialog.isVisible = true
+        val file = dialog.file?.let { File(dialog.directory, it) }
+        onPicked(file?.let { f -> PickedFile(f.name) { f.readBytes() } })
+    }
 
     override fun pickImage(onPicked: (PickedFile?) -> Unit) {
         val dialog = FileDialog(null as Frame?, "Insertar imagen", FileDialog.LOAD)
@@ -58,6 +71,39 @@ private object DesktopFileAccess : FileAccess {
 
     override fun acceptsDrop(event: DragAndDropEvent): Boolean =
         event.awtTransferable.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor)
+
+    override fun pickPdfTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
+        val dialog = FileDialog(null as Frame?, "Imprimir a PDF", FileDialog.SAVE)
+        dialog.file = suggestedName
+        dialog.isVisible = true
+        val file = dialog.file?.let { n -> File(dialog.directory, if (n.lowercase().endsWith(".pdf")) n else "$n.pdf") }
+        onPicked(file?.let { f -> SaveTarget(f.name, f.absolutePath, f.parent ?: "") { bytes -> writeSafely(f, bytes) } })
+    }
+
+    override fun siblingFile(location: String, name: String, onResult: (SiblingFile?) -> Unit) {
+        val dir = File(location).parentFile?.takeIf { it.isDirectory && it.canWrite() }
+        onResult(dir?.let { d ->
+            val f = File(d, name)
+            SiblingFile(f.exists(), SaveTarget(f.name, f.absolutePath, d.absolutePath) { bytes -> writeSafely(f, bytes) })
+        })
+    }
+
+    /** Imprimir: el PDF se manda a la impresora con la aplicación de PDF del sistema. */
+    /** Explorador de Windows (o el del sistema) en la carpeta de configuración (RF-025). */
+    override fun openConfigFolder(storage: ConfigStorage): Boolean {
+        val dir = File(storage.location).takeIf { it.isDirectory || it.mkdirs() } ?: return false
+        val desktop = runCatching { java.awt.Desktop.getDesktop() }.getOrNull() ?: return false
+        return runCatching { desktop.open(dir) }.isSuccess
+    }
+
+    override fun print(name: String, pdf: ByteArray): Boolean {
+        val desktop = runCatching { java.awt.Desktop.getDesktop() }.getOrNull() ?: return false
+        val tmp = File.createTempFile(name.filter { it.isLetterOrDigit() || it == ' ' }.ifBlank { "documento" } + "-", ".pdf").apply { writeBytes(pdf); deleteOnExit() }
+        return runCatching {
+            if (desktop.isSupported(java.awt.Desktop.Action.PRINT)) desktop.print(tmp) else desktop.open(tmp)
+            true
+        }.getOrDefault(false)
+    }
 
     override fun droppedImages(event: DragAndDropEvent): List<PickedFile> {
         val t = event.awtTransferable
@@ -85,7 +131,7 @@ private fun writeSafely(target: File, bytes: ByteArray) {
 
 /** Configuración de escritorio: %APPDATA%\ProcesadorTexto\configuracion (o ~/.procesadortexto). */
 private class DesktopConfigStorage : ConfigStorage {
-    private val dir = System.getenv("APPDATA")?.let { File(it, "ProcesadorTexto/configuracion") }
+    val dir = System.getenv("APPDATA")?.let { File(it, "ProcesadorTexto/configuracion") }
         ?: File(System.getProperty("user.home"), ".procesadortexto/configuracion")
 
     override val location: String get() = dir.absolutePath
@@ -94,12 +140,55 @@ private class DesktopConfigStorage : ConfigStorage {
         dir.mkdirs()
         writeSafely(File(dir, name), text.encodeToByteArray())
     }
+    override fun readBytes(name: String): ByteArray? = File(dir, name).takeIf { it.isFile }?.readBytes()
+    override fun writeBytes(name: String, bytes: ByteArray) {
+        File(dir, name).parentFile.mkdirs()
+        writeSafely(File(dir, name), bytes)
+    }
+    override fun delete(name: String) {
+        File(dir, name).delete()
+    }
+    override fun list(dir: String): List<String> = File(this.dir, dir).listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
 }
 
 /** Punto de entrada en escritorio (Windows, plataforma secundaria, RNF-004). */
-fun main() = application {
-    Window(onCloseRequest = ::exitApplication, title = AppInfo.NAME) {
-        App(files = DesktopFileAccess, configStorage = DesktopConfigStorage(), dataStore = desktopDataStore())
+fun main() {
+    val storage = DesktopConfigStorage()
+    val data = desktopDataStore()
+    application {
+        // Ventanas de la app (RF-051): Vista > Nueva ventana abre otra, cada una con sus pestañas.
+        // Cada ventana: su número y, si es para editar un archivo de configuración, su nombre (RF-025).
+        val windows = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<Pair<Int, String?>>(0 to null) }
+        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file -> windows += ((windows.maxOfOrNull { it.first } ?: 0) + 1) to file }
+        for (entry in windows) {
+            val (id, file) = entry
+            androidx.compose.runtime.key(id) {
+                Window(
+                    onCloseRequest = {
+                        windows.remove(entry)
+                        if (windows.isEmpty()) exitApplication()
+                    },
+                    title = file ?: AppInfo.NAME,
+                ) {
+                    val frame = window
+                    App(
+                        files = DesktopFileAccess,
+                        configStorage = storage,
+                        dataStore = data,
+                        bringToFront = {
+                            frame.isMinimized = false
+                            frame.toFront()
+                            frame.requestFocus()
+                        },
+                        editConfigFile = file,
+                        closeWindow = {
+                            windows.remove(entry)
+                            if (windows.isEmpty()) exitApplication()
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

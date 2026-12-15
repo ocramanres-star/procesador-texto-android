@@ -7,7 +7,17 @@ class RibbonGroup(val name: String, val commands: List<String>)
 class RibbonTab(val name: String, val groups: List<RibbonGroup>, val context: String? = null)
 
 /** cinta.json: pestañas, grupos y botones; los botones solo nombran comandos (RF-015, RNF-012). */
-class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val version: Int = CURRENT_VERSION) {
+class RibbonConfig(
+    val quickAccess: List<String>,
+    val tabs: List<RibbonTab>,
+    val version: Int = CURRENT_VERSION,
+    /**
+     * Sección "iconos" (RF-061): comando → icono elegido. "#comando" = el icono de serie de otro
+     * comando; un nombre acabado en .svg, .png o .jpg = archivo de la carpeta iconos/; otro texto
+     * = un símbolo o emoji.
+     */
+    val icons: Map<String, String> = emptyMap(),
+) {
     /**
      * Añade a un cinta.json de una versión anterior los botones que han aparecido después, en su
      * grupo (si el archivo lo tiene y no los usa ya en otro sitio). Para no recibirlos, basta con
@@ -28,12 +38,14 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             )
         }
         val used = (quickAccess + newTabs.flatMap { t -> t.groups.flatMap { it.commands } }).toMutableSet()
-        for ((since, tabName, groupName, command, before, newGroup) in NEW_BUTTONS) {
+        for ((since, tabName, groupName, command, before, newGroup, last) in NEW_BUTTONS) {
             if (version >= since || command in used) continue
             newTabs = newTabs.map { t ->
                 if (t.name != tabName) t else if (newGroup && t.groups.none { it.name == groupName }) {
-                    // Grupo nuevo: va el primero de la pestaña.
-                    RibbonTab(t.name, listOf(RibbonGroup(groupName, listOf(command))) + t.groups, t.context)
+                    // Grupo nuevo: va el primero de la pestaña, o delante del grupo [last] (si no lo hay, al final).
+                    val g = RibbonGroup(groupName, listOf(command))
+                    val at = if (last == null) 0 else t.groups.indexOfFirst { it.name == last }.let { if (it < 0) t.groups.size else it }
+                    RibbonTab(t.name, t.groups.take(at) + g + t.groups.drop(at), t.context)
                 } else RibbonTab(t.name, t.groups.map { g ->
                     if (g.name != groupName) g else {
                         val i = before?.let { g.commands.indexOf(it) } ?: -1
@@ -43,13 +55,13 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             }
             used += command
         }
-        return RibbonConfig(quickAccess, newTabs, CURRENT_VERSION)
+        return RibbonConfig(quickAccess, newTabs, CURRENT_VERSION, icons)
     }
 
     /** Añade las pestañas de contexto de [defaults] que este archivo no define (un cinta.json antiguo). */
     fun withMissingContextTabs(defaults: RibbonConfig): RibbonConfig {
         val missing = defaults.tabs.filter { d -> d.context != null && tabs.none { it.context == d.context } }
-        return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing, version)
+        return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing, version, icons)
     }
 
     fun allCommands(): Set<String> = (quickAccess + tabs.flatMap { t -> t.groups.flatMap { it.commands } }).toSet()
@@ -75,17 +87,19 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             }
             if (tabs.none { it.context == null }) throw ConfigException("debe haber al menos una pestaña")
             val version = root["version"]?.let { (it as? Double)?.toInt() ?: throw ConfigException("\"version\" debe ser un número") } ?: 1
-            return RibbonConfig(quick, tabs, version)
+            val icons = (root["iconos"] ?: emptyMap<String, Any?>()).asObject("\"iconos\"")
+                .mapValues { (k, v) -> v.asText("El icono de \"$k\"") }.filterValues { it.isNotBlank() }
+            return RibbonConfig(quick, tabs, version, icons)
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 8
+        const val CURRENT_VERSION = 13
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
          * [newGroup]: si la pestaña no tiene el grupo, se crea (el primero); si no, el botón no se añade.
          */
-        private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?, val newGroup: Boolean = false)
+        private data class NewButton(val since: Int, val tab: String, val group: String, val command: String, val before: String?, val newGroup: Boolean = false, val last: String? = null)
 
         private val NEW_BUTTONS = listOf(
             NewButton(2, "Tabla", "Bordes", "estiloBorde", "bordesTabla"),
@@ -97,6 +111,22 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
             NewButton(6, "Formato de imagen", "Tamaño", "recortarMedidas", "tamanoImagen"),
             NewButton(7, "Archivo", "Documento", "recientes", "guardar"),
             NewButton(8, "Insertar", "Símbolos", "panelSimbolos", null),
+            NewButton(9, "Inicio", "Estilos", "cuadroEstilos", null),
+            NewButton(10, "Referencias", "Notas al pie", "notaFinal", null),
+            NewButton(10, "Referencias", "Títulos", "actualizarCampos", null),
+            NewButton(10, "Archivo", "Configuración", "archivosConfiguracion", "recargarConfiguracion"),
+            NewButton(11, "Vista", "Ventana", "nuevaVentana", null),
+            NewButton(11, "Archivo", "Documento", "abrirOneDrive", "recientes"),
+            NewButton(11, "Archivo", "Documento", "guardarOneDrive", "guardarComoPlantilla"),
+            // Opciones, el primero de Archivo y aparte de Configuración (Ocram, 2026-12-13).
+            NewButton(12, "Archivo", "Opciones", "opciones", null, newGroup = true),
+            NewButton(12, "Vista", "Revisión", "revisarOrtografia", null, newGroup = true, last = "Apariencia"),
+            NewButton(12, "Vista", "Revisión", "revisarGramatica", null),
+            NewButton(12, "Vista", "Revisión", "diccionarioPersonal", null),
+            NewButton(12, "Vista", "Revisión", "idiomaRevision", null),
+            // Gestores de títulos y referencias (Ocram, 2026-12-14).
+            NewButton(13, "Referencias", "Títulos", "administrarTitulos", null),
+            NewButton(13, "Referencias", "Títulos", "administrarReferencias", null),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
@@ -106,6 +136,11 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         private val REMOVED_BUTTONS = listOf(
             RemovedButton(8, "Insertar", "Símbolos", "referenciaEcuaciones"),
             RemovedButton(8, "Vista", "Mostrar", "panelSimbolos"),
+            // Ocram (2026-12-11): Recargar configuración pasa al panel Archivos de configuración (RF-025).
+            RemovedButton(10, "Archivo", "Configuración", "recargarConfiguracion"),
+            RemovedButton(12, "Archivo", "Configuración", "opciones"),
+            // Ocram (2026-12-14): un solo Guardar; con un documento de OneDrive abre el envío a OneDrive.
+            RemovedButton(13, "Archivo", "Documento", "guardarOneDrive"),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
@@ -115,7 +150,7 @@ class RibbonConfig(val quickAccess: List<String>, val tabs: List<RibbonTab>, val
         private val REMOVED_GROUPS = listOf(RemovedGroup(4, "Inicio", "Insertar"))
 
         /** Contextos de las pestañas que solo aparecen a veces. */
-        val CONTEXTS = listOf("tabla", "imagen")
+        val CONTEXTS = listOf("tabla", "imagen", "encabezado")
     }
 }
 
@@ -151,6 +186,18 @@ data class UiConfig(
     /** Barra inferior (página, palabras, zoom): tamaño de toda la barra en % y de su texto (sp). */
     val statusScale: Float = 100f,
     val statusTextSize: Float = 14f,
+    /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
+    val verticalScrollbar: Boolean = true,
+    val horizontalScrollbar: Boolean = true,
+    /** Id de la aplicación registrada en Microsoft (Azure) para entrar en OneDrive; vacío = sin OneDrive. */
+    val oneDriveClientId: String = "",
+    /** Cómo se ven los botones de la cinta (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
+    val buttonMode: String = "icono",
+    /** Revisor (RF-034): subrayar la ortografía y la gramática mientras se escribe, como en Word. */
+    val spellCheck: Boolean = true,
+    val grammarCheck: Boolean = true,
+    /** Idioma de la revisión: "es_ES" (incluido) o el de un diccionario de la carpeta diccionarios/. */
+    val proofLanguage: String = "es_ES",
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -170,6 +217,13 @@ data class UiConfig(
             "tamanoCinta" to ribbonScale,
             "tamanoBarraInferior" to statusScale,
             "tamanoTextoBarraInferior" to statusTextSize,
+            "barraDesplazamientoVertical" to verticalScrollbar,
+            "barraDesplazamientoHorizontal" to horizontalScrollbar,
+            "oneDriveIdAplicacion" to oneDriveClientId,
+            "modoBotones" to buttonMode,
+            "revisarOrtografia" to spellCheck,
+            "revisarGramatica" to grammarCheck,
+            "idiomaRevision" to proofLanguage,
         ),
     )
 
@@ -177,12 +231,17 @@ data class UiConfig(
     fun withDefaultOptions(): UiConfig {
         val d = UiConfig()
         return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
-            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize)
+            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
+            verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode,
+            spellCheck = d.spellCheck, grammarCheck = d.grammarCheck)
     }
 
     companion object {
         /** Word recuerda los 20 últimos símbolos. */
         const val MAX_RECENT_SYMBOLS = 20
+
+        /** Modos de los botones de la cinta (RF-061). */
+        val BUTTON_MODES = listOf("icono", "iconoTexto", "texto")
 
         fun parse(json: Any?): UiConfig {
             val o = json.asObject("El archivo")
@@ -216,6 +275,17 @@ data class UiConfig(
                 ribbonScale = num("tamanoCinta", d.ribbonScale, 50f..200f),
                 statusScale = num("tamanoBarraInferior", d.statusScale, 50f..200f),
                 statusTextSize = num("tamanoTextoBarraInferior", d.statusTextSize, 8f..28f),
+                verticalScrollbar = (o["barraDesplazamientoVertical"] ?: d.verticalScrollbar) as? Boolean
+                    ?: throw ConfigException("\"barraDesplazamientoVertical\" debe ser true o false"),
+                horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
+                    ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
+                oneDriveClientId = (o["oneDriveIdAplicacion"] ?: "").asText("\"oneDriveIdAplicacion\"").trim(),
+                spellCheck = (o["revisarOrtografia"] ?: d.spellCheck) as? Boolean ?: throw ConfigException("\"revisarOrtografia\" debe ser true o false"),
+                grammarCheck = (o["revisarGramatica"] ?: d.grammarCheck) as? Boolean ?: throw ConfigException("\"revisarGramatica\" debe ser true o false"),
+                proofLanguage = (o["idiomaRevision"] ?: d.proofLanguage).asText("\"idiomaRevision\"").trim().ifEmpty { d.proofLanguage },
+                buttonMode = (o["modoBotones"] ?: d.buttonMode).asText("\"modoBotones\"").also {
+                    if (it !in BUTTON_MODES) throw ConfigException("\"modoBotones\" debe ser uno de: ${BUTTON_MODES.joinToString(", ")}")
+                },
             )
         }
     }

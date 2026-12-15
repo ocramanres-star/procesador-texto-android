@@ -112,16 +112,21 @@ internal object Defaults {
 {
   // Cinta de pestañas (RF-015): cada botón nombra un comando. Para mover un botón, muévelo aquí.
   // "version": los botones que añadan versiones nuevas de la app se agregan solos si este número es menor.
-  "version": 8,
+  "version": 13,
   "barraRapida": ["guardar", "deshacer", "rehacer"],
+  // "iconos" (RF-061): icono de cada comando. "#comando" = el de serie de otro comando; "disco.svg" =
+  // un archivo de la carpeta iconos/; otro texto = un símbolo o emoji. Un archivo iconos/<comando>.svg,
+  // .png o .jpg sustituye al de serie sin ponerlo aquí. También se cambia con clic derecho en el botón.
+  "iconos": {},
   "pestanas": [
     {
       "nombre": "Archivo",
       "grupos": [
-        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "recientes", "guardar", "guardarComo", "guardarComoPlantilla"] },
+        { "nombre": "Opciones", "botones": ["opciones"] },
+        { "nombre": "Documento", "botones": ["nuevo", "nuevoDesdePlantilla", "abrir", "abrirOneDrive", "recientes", "guardar", "guardarComo", "guardarComoPlantilla"] },
         { "nombre": "PDF e impresión", "botones": ["imprimirPdf", "exportarPdf", "imprimir"] },
         { "nombre": "Versiones", "botones": ["historialVersiones"] },
-        { "nombre": "Configuración", "botones": ["opciones", "recargarConfiguracion"] }
+        { "nombre": "Configuración", "botones": ["archivosConfiguracion"] }
       ]
     },
     {
@@ -130,7 +135,7 @@ internal object Defaults {
         { "nombre": "Portapapeles", "botones": ["pegar", "pegadoEspecial", "cortar", "copiar", "copiarFormato", "copiarEstilo"] },
         { "nombre": "Fuente", "botones": ["fuente", "tamanoFuente", "aumentarTamano", "reducirTamano", "negrita", "cursiva", "subrayado", "tachado", "subindice", "superindice", "colorFuente", "resaltado", "borrarFormato"] },
         { "nombre": "Párrafo", "botones": ["vinetas", "listaNumerada", "disminuirSangria", "aumentarSangria", "alinearIzquierda", "centrar", "alinearDerecha", "justificar", "interlineado", "mostrarTodo", "parrafo"] },
-        { "nombre": "Estilos", "botones": ["estilos"] },
+        { "nombre": "Estilos", "botones": ["estilos", "cuadroEstilos"] },
         { "nombre": "Edición", "botones": ["buscar", "reemplazar", "seleccionarTodo"] }
       ]
     },
@@ -156,8 +161,8 @@ internal object Defaults {
       "nombre": "Referencias",
       "grupos": [
         { "nombre": "Índice", "botones": ["indice", "actualizarIndice"] },
-        { "nombre": "Notas al pie", "botones": ["notaPie"] },
-        { "nombre": "Títulos", "botones": ["insertarTitulo", "referenciaCruzada"] }
+        { "nombre": "Notas al pie", "botones": ["notaPie", "notaFinal"] },
+        { "nombre": "Títulos", "botones": ["insertarTitulo", "referenciaCruzada", "actualizarCampos", "administrarTitulos", "administrarReferencias"] }
       ]
     },
     {
@@ -165,7 +170,8 @@ internal object Defaults {
       "grupos": [
         { "nombre": "Mostrar", "botones": ["panelNavegacion", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
-        { "nombre": "Ventana", "botones": ["documentosAbiertos"] },
+        { "nombre": "Ventana", "botones": ["documentosAbiertos", "nuevaVentana"] },
+        { "nombre": "Revisión", "botones": ["revisarOrtografia", "revisarGramatica", "diccionarioPersonal", "idiomaRevision"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
       ]
     },
@@ -190,6 +196,16 @@ internal object Defaults {
         { "nombre": "Estilos de imagen", "botones": ["bordeImagen"] },
         { "nombre": "Organizar", "botones": ["ajusteTexto"] },
         { "nombre": "Tamaño", "botones": ["recortar", "recortarMedidas", "tamanoImagen"] }
+      ]
+    },
+    {
+      // Pestaña de contexto (RF-033): solo aparece al escribir en un encabezado o pie, como en Word.
+      "nombre": "Encabezado y pie de página",
+      "contexto": "encabezado",
+      "grupos": [
+        { "nombre": "Encabezado y pie", "botones": ["encabezado", "piePagina", "numeroPagina"] },
+        { "nombre": "Opciones", "botones": ["primeraPaginaDiferente", "paresImparesDiferentes"] },
+        { "nombre": "Cerrar", "botones": ["cerrarEncabezado"] }
       ]
     }
   ]

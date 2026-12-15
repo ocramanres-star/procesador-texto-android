@@ -138,6 +138,22 @@ class EstilosListasTest {
     }
 
     @Test
+    fun cursorEnElementoDeListaVacioVaDondeEmpiezaElTexto() {
+        // RF-010 (revisión de la 0.22.0): en un elemento vacío el cursor no va a la izquierda del
+        // número o la viñeta, sino donde se va a escribir, con su sangría (como Word).
+        for (bullet in listOf(false, true)) {
+            val e = blank()
+            e.type("Uno")
+            e.toggleList(bullet = bullet)
+            e.newParagraph()
+            val lines = e.caretPages[0].items.filterIsInstance<com.procesadortexto.shared.layout.CaretLine>()
+            val first = lines.first { it.paragraph == 0 }
+            val empty = lines.first { it.paragraph == 1 }
+            assertEquals(first.xs[0], empty.xs[0], 0.01f, "viñetas=$bullet")
+        }
+    }
+
+    @Test
     fun listaNumeradaConNivelesYTab() {
         val e = blank()
         e.type("Uno\nDos\nTres")
@@ -274,8 +290,10 @@ class EstilosListasTest {
         assertFailsWith<ConfigException> {
             StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"numero\": \"1.\"", "\"numero\": \"x\"")))
         }
+        // Un "word" desconocido es un estilo propio (RF-062); repetido, no vale.
+        assertEquals("Cita rara", StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"word\": \"Quote\"", "\"word\": \"Cita rara\""))).styles[6].wordName)
         assertFailsWith<ConfigException> {
-            StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"word\": \"Quote\"", "\"word\": \"Cita rara\"")))
+            StylesConfig.parse(Json.parse(Defaults.ESTILOS.replace("\"word\": \"Quote\"", "\"word\": \"heading 1\"")))
         }
         assertEquals("lowerRoman" to "(%3)", StyleDefinitions.numberFormat("(i)", 2))
         assertEquals("upperLetter" to "%1)", StyleDefinitions.numberFormat("A)", 0))

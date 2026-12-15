@@ -190,10 +190,14 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
     }
 
     private fun row(r: MathRow, st: St): MathBox {
-        if (r.isEmpty()) return placeholder(st)
+        if (r.isEmpty() || r.all { it is MMark }) return placeholder(st)
         val atoms = ArrayList<Pair<MathBox, Cls>>()
         for (n in r) {
-            if (n is MText) {
+            if (n is MMark) {
+                // Sitio del cursor detrás de lo anterior (no es un átomo: no cambia los espacios).
+                val last = atoms.lastOrNull() ?: continue
+                atoms[atoms.size - 1] = last.first.plusStops(listOf(MathStop(n.offset, last.first.width, caretTop(st), caretBottom(st)))) to last.second
+            } else if (n is MText) {
                 atoms += textAtoms(n, st)
             } else {
                 val cls = when (n) {
@@ -307,6 +311,7 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
         is MLim -> limit(n, st)
         is MGroupChr -> groupChr(n, st)
         is MBox -> if (n.border) border(row(n.base, st), st) else row(n.base, st)
+        is MMark -> MathBox(0f, 0f, 0f, emptyList())
     }
 
     // ------------------------------------------------------------ Estructuras
@@ -436,10 +441,18 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
         val th = u(m?.radicalRuleThickness, st, 0.068f)
         val extra = u(m?.radicalExtraAscender, st, 0.068f)
         val sz = size(st)
-        val top = base.ascent + gap + th
+        var top = base.ascent + gap + th
         val bottom = base.descent
         val signW = font.advancePt('√'.code, sz)
         val bounds = font.glyphBounds('√'.code)
+        val inkTop = (bounds?.get(3) ?: 900) * sz / upm
+        val inkBottom = (bounds?.get(1) ?: -250) * sz / upm
+        val needed = top + bottom
+        val s = needed / (inkTop - inkBottom)
+        // Contenido bajo (x, a, n…): el √ de la fuente es más alto de lo que hace falta. Como TeX y
+        // Word, lo que sobra se reparte arriba y abajo; antes se subía la barra hasta el contenido y
+        // el signo bajaba, de modo que la letra quedaba alta respecto al signo (Ocram, 2026-12-11).
+        if (s < 1f) top += ((inkTop - inkBottom) - needed) / 2
         val b = Builder()
         var x0 = 0f
         if (!n.degree.isBlank()) {
@@ -450,10 +463,6 @@ class MathLayout(private val face: FontFace, private val baseSize: Float, privat
             b.place(deg, before, -raise - deg.descent)
             x0 = maxOf(0f, before + deg.width + after)
         }
-        val inkTop = (bounds?.get(3) ?: 900) * sz / upm
-        val inkBottom = (bounds?.get(1) ?: -250) * sz / upm
-        val needed = top + bottom
-        val s = needed / (inkTop - inkBottom)
         if (s <= 1.15f) {
             // Glifo √ de la fuente, con la parte de arriba a la altura de la barra.
             val scale = maxOf(1f, s)

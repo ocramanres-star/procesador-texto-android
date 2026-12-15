@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
@@ -42,22 +43,47 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     var ui by remember { mutableStateOf(saved) }
     var layout by remember { mutableStateOf(savedLayout) }
     var tab by remember { mutableStateOf(0) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    var historyBytes by remember { mutableStateOf(state.historySize()) }
+    if (confirmClearHistory) ConfirmDialog(
+        title = "Vaciar historial",
+        message = "Se borrarán todas las versiones guardadas de todos los documentos. Los documentos no se tocan. No se puede deshacer.",
+        confirmLabel = "Vaciar",
+        onConfirm = {
+            confirmClearHistory = false
+            state.clearHistory()
+            historyBytes = state.historySize()
+        },
+        onDismiss = { confirmClearHistory = false },
+    )
     fun preview(new: UiConfig) {
         ui = new
-        state.uiPreview = new
+        state.previewUi(new)
     }
     fun chooseLayout(id: String) {
         layout = id
         // El teclado se cambia al momento para poder probarlo; Cancelar vuelve al anterior.
         if (id != state.config.keyboard.active) state.setKeyboardLayout(id)
     }
+    if (confirmRestore) ConfirmDialog(
+        title = "Restaurar valores predeterminados",
+        message = "Todas las opciones volverán a sus valores de fábrica. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
+        confirmLabel = "Restaurar",
+        onConfirm = {
+            confirmRestore = false
+            preview(ui.withDefaultOptions())
+            chooseLayout(DEFAULT_LAYOUT)
+        },
+        onDismiss = { confirmRestore = false },
+    )
     val accept = {
-        state.uiPreview = null
+        state.previewUi(null)
         if (ui != saved) state.saveUi(ui)
         onClose()
     }
     val cancel = {
-        state.uiPreview = null
+        state.previewUi(null)
         if (state.config.keyboard.active != savedLayout) state.setKeyboardLayout(savedLayout)
         onClose()
     }
@@ -66,16 +92,14 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         onDismiss = cancel,
         onConfirm = accept,
         buttons = {
-            TextButton(onClick = {
-                preview(ui.withDefaultOptions())
-                chooseLayout(DEFAULT_LAYOUT)
-            }) { Text("Restaurar predeterminados", maxLines = 1) }
+            // Ocram (2026-12-11): se pregunta antes de restaurar.
+            TextButton(onClick = { confirmRestore = true }) { Text("Restaurar predeterminados", maxLines = 1) }
             TextButton(onClick = cancel) { Text("Cancelar") }
             TextButton(onClick = accept) { Text("Aceptar") }
         },
     ) {
         PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-            for ((i, name) in listOf("Apariencia", "Uso", "Avisos", "Archivos").withIndex()) {
+            for ((i, name) in listOf("Apariencia", "Uso", "Revisión", "Avisos", "Archivos").withIndex()) {
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(name, maxLines = 1, softWrap = false) })
             }
         }
@@ -85,6 +109,13 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (f in UI_FONTS) FilterChip(selected = ui.font == f, onClick = { preview(ui.copy(font = f)) }, label = { Text(f, maxLines = 1, softWrap = false) })
                 }
+                Text("Botones de la cinta")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((mode, name) in listOf("texto" to "Solo texto", "iconoTexto" to "Icono y texto", "icono" to "Solo icono")) {
+                        FilterChip(selected = ui.buttonMode == mode, onClick = { preview(ui.copy(buttonMode = mode)) }, label = { Text(name, maxLines = 1, softWrap = false) })
+                    }
+                }
+                Text("Clic derecho o pulsación larga en una herramienta para cambiar su icono o su atajo.", style = MaterialTheme.typography.bodySmall)
                 Text("Tamaño de la cinta: ${ui.ribbonScale.roundToInt()} %")
                 Slider(ui.ribbonScale, { preview(ui.copy(ribbonScale = (it / 5f).roundToInt() * 5f)) }, valueRange = 50f..200f)
                 Text("Tamaño del texto de la cinta: ${ui.textSize.roundToInt()}")
@@ -105,6 +136,14 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                     Checkbox(ui.fullScreen, { preview(ui.copy(fullScreen = it)) })
                     Text("Pantalla completa: oculta las barras del sistema (salen al deslizar desde el borde)")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.verticalScrollbar, { preview(ui.copy(verticalScrollbar = it)) })
+                    Text("Barra de desplazamiento vertical")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.horizontalScrollbar, { preview(ui.copy(horizontalScrollbar = it)) })
+                    Text("Barra de desplazamiento horizontal")
+                }
             }
             1 -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -119,6 +158,17 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 }
             }
             2 -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.spellCheck, { preview(ui.copy(spellCheck = it)) })
+                    Text("Revisar la ortografía mientras se escribe (subrayado rojo)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(ui.grammarCheck, { preview(ui.copy(grammarCheck = it)) })
+                    Text("Marcar gramática, puntuación y espacios mientras se escribe (doble línea azul)")
+                }
+                Text("Clic derecho en una palabra marcada: sugerencias, Omitir y Agregar al diccionario.", style = MaterialTheme.typography.bodySmall)
+            }
+            3 -> {
                 val secs = ui.noticeSeconds.roundToInt()
                 Text(if (secs == 0) "Los avisos se quedan hasta cerrarlos" else "Los avisos se van solos a los $secs s")
                 Slider(ui.noticeSeconds, { preview(ui.copy(noticeSeconds = it.roundToInt().toFloat())) }, valueRange = 0f..30f)
@@ -127,12 +177,31 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
             else -> {
                 Text("Historial de versiones: se guardan las ${ui.historyVersions} últimas copias de cada documento")
                 Slider(ui.historyVersions.toFloat(), { preview(ui.copy(historyVersions = it.roundToInt().coerceAtLeast(1))) }, valueRange = 1f..100f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Ocupa ${formatMegabytes(historyBytes)} de 500 MB. Se borra solo lo más antiguo al pasar de 500 MB y el historial de los documentos que no se abren en 90 días.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(enabled = historyBytes > 0, onClick = { confirmClearHistory = true }) { Text("Vaciar historial", maxLines = 1) }
+                }
                 Text("Carpeta de configuración", style = MaterialTheme.typography.titleSmall)
                 Text(state.configLocation, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                     if (state.files.canPickConfigFolder) TextButton(onClick = { state.changeConfigFolder() }) { Text("Cambiar carpeta…", maxLines = 1) }
                     TextButton(onClick = { state.reloadConfig() }) { Text("Recargar archivos", maxLines = 1) }
+                    TextButton(onClick = { state.openConfigFolder() }) { Text("Abrir carpeta", maxLines = 1) }
                 }
+                Text("OneDrive (cuenta Microsoft)", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    ui.oneDriveClientId, { preview(ui.copy(oneDriveClientId = it.trim())) },
+                    label = { Text("Id. de aplicación (cliente)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Regístrala gratis en portal.azure.com > Registros de aplicaciones: cuentas de cualquier organización y personales, " +
+                        "\"Permitir flujos de clientes públicos\" = Sí y permiso delegado Files.ReadWrite. Pega aquí el Id. de aplicación.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
@@ -140,3 +209,9 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
 
 /** Distribución de teclado de fábrica (teclado.json). */
 private const val DEFAULT_LAYOUT = "es-ES"
+
+/** "12,3 MB" (con coma decimal, como en español). */
+internal fun formatMegabytes(bytes: Long): String {
+    val tenths = (bytes * 10 + 512 * 1024) / (1024 * 1024)
+    return "${tenths / 10},${tenths % 10} MB"
+}

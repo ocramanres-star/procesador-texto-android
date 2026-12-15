@@ -38,7 +38,12 @@ class TrueTypeFont private constructor(
     /** Tabla MATH (constantes de OpenType Math), solo en fuentes de ecuaciones (STIX Two Math). */
     val math: MathConstants? = null,
     private val outlines: GlyphOutlines? = null,
+    /** El archivo de la fuente tal cual, para incrustarla en los PDF (RF-026). */
+    val data: ByteArray = ByteArray(0),
 ) {
+    /** Avance de un glifo por su número, en unidades de la fuente (PDF, RF-026). */
+    fun glyphAdvance(glyph: Int): Int = if (advances.isEmpty()) 0 else advances[if (glyph < advances.size) glyph else advances.size - 1]
+
     /**
      * Caja de la tinta del carácter (xMin, yMin, xMax, yMax) en unidades de la fuente, o null
      * si la fuente no tiene contornos TrueType. La usa el motor de ecuaciones (RF-019).
@@ -149,6 +154,7 @@ class TrueTypeFont private constructor(
                 cmap = cmap,
                 math = math,
                 outlines = outlines,
+                data = bytes,
             )
         }
 

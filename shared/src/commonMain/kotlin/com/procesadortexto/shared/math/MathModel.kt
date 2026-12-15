@@ -60,6 +60,13 @@ data class MLim(val lower: Boolean, val base: MathRow, val lim: MathRow) : MathN
 /** m:groupChr: llave o corchete horizontal encima o debajo. */
 data class MGroupChr(val chr: String, val top: Boolean, val base: MathRow) : MathNode()
 
+/**
+ * Solo al editar (LinearMath.parseTracked): sitio del cursor justo detrás de lo anterior de la fila,
+ * en la posición [offset] del texto lineal (p. ej. al salir de una raíz o de un índice). No ocupa nada
+ * y no se escribe en el documento.
+ */
+data class MMark(val offset: Int) : MathNode()
+
 /** m:box ([border] false) y m:borderBox ([border] true). */
 data class MBox(val base: MathRow, val border: Boolean) : MathNode()
 

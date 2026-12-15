@@ -10,6 +10,7 @@ import com.procesadortexto.shared.math.OmmlReader
 import com.procesadortexto.shared.model.Ooxml.attr
 import com.procesadortexto.shared.model.Ooxml.child
 import com.procesadortexto.shared.model.Ooxml.children
+import com.procesadortexto.shared.model.Ooxml.flag
 import com.procesadortexto.shared.model.Ooxml.textContent
 import com.procesadortexto.shared.model.Ooxml.value
 
@@ -21,8 +22,22 @@ import com.procesadortexto.shared.model.Ooxml.value
  */
 class DocxModelReader private constructor(private val doc: DocxDocument) {
     private val mainName = doc.mainPart.name
-    private val relationships: Map<String, OpcRelationship> =
+    private val mainRelationships: Map<String, OpcRelationship> =
         doc.pkg.relationships(mainName).associateBy { it.id }
+
+    /** Relaciones de la parte que se está leyendo (el documento o un encabezado o pie). */
+    private var relationships: Map<String, OpcRelationship> = mainRelationships
+
+    /** Parte del encabezado o pie que se está leyendo, o null en el cuerpo (RF-033). */
+    private var story: String? = null
+
+    /** Encabezados y pies ya leídos, por nombre de parte. */
+    private val storyCache = HashMap<String, HeaderFooter?>()
+
+    /** Encabezados y pies vigentes: una sección sin referencia de un tipo hereda el de la anterior (como Word). */
+    private var currentHeaders = HeaderFooterSet()
+    private var currentFooters = HeaderFooterSet()
+    private val evenAndOddHeaders: Boolean
 
     private val styles: StyleSheet
     private val numbering: Numbering
@@ -65,12 +80,13 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         }.orEmpty()
         val settings = partByRelType("/settings")
         defaultTabStop = Ooxml.twips(settings?.child("defaultTabStop")?.value) ?: 36f
+        evenAndOddHeaders = settings?.child("evenAndOddHeaders")?.flag() == true
         compatibilityMode = settings?.child("compat")?.children("compatSetting")
             ?.firstOrNull { it.attr("name") == "compatibilityMode" }?.value?.toIntOrNull() ?: 12
     }
 
     private fun partByRelType(suffix: String): XmlElement? {
-        val rel = relationships.values.firstOrNull { it.type.endsWith(suffix) && !it.isExternal } ?: return null
+        val rel = mainRelationships.values.firstOrNull { it.type.endsWith(suffix) && !it.isExternal } ?: return null
         return rel.targetPartName?.let { doc.pkg.part(it)?.xml?.root }
     }
 
@@ -86,15 +102,79 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             ?: return DocumentModel(emptyList(), SectionSetup(), listOf("No se ha podido leer el texto del documento."))
         val blocks = readBlocks(body, TableContext.NONE)
         val finalSection = body.child("sectPr")?.let { section(it) } ?: SectionSetup()
+        val footnotes = readNotes("footnote", footnotesPartName, footnoteNumbers)
+        val endnotes = readNotes("endnote", endnotesPartName, endnoteNumbers)
         val notices = buildList {
             if (anchoredDrawings > 0) add("Hay $anchoredDrawings imagen(es) o forma(s) flotante(s) que todavía no se dibujan (Fase 4).")
             if (vmlObjects > 0) add("Hay $vmlObjects objeto(s) antiguo(s) (VML) que todavía no se dibujan.")
-            if (relationships.values.any { it.type.endsWith("/header") || it.type.endsWith("/footer") }) {
-                add("Los encabezados y pies de página todavía no se dibujan.")
-            }
-            if (footnoteCounter > 0 || endnoteCounter > 0) add("Las notas al pie se numeran, pero su texto todavía no se dibuja.")
         }
-        return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode)
+        return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode, evenAndOddHeaders, footnotes, endnotes)
+    }
+
+    /** Parte de las notas al pie (footnotes.xml), o null. */
+    private val footnotesPartName: String? by lazy {
+        mainRelationships.values.firstOrNull { it.type.endsWith("/footnotes") && !it.isExternal }?.targetPartName
+    }
+
+    /** Parte de las notas al final (endnotes.xml), o null. */
+    private val endnotesPartName: String? by lazy {
+        mainRelationships.values.firstOrNull { it.type.endsWith("/endnotes") && !it.isExternal }?.targetPartName
+    }
+
+    /** Número de cada nota (al pie o al final): el orden de su referencia en el documento (RF-038, como Word). */
+    private fun noteNumbers(tag: String): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        fun visit(e: XmlElement) {
+            if (e.localName == "${tag}Reference" && e.attr("customMarkFollows") == null) e.attr("id")?.let { if (it !in out) out[it] = out.size + 1 }
+            e.childElements.forEach(::visit)
+        }
+        doc.mainDocument?.root?.let(::visit)
+        return out
+    }
+
+    private val footnoteNumbers: Map<String, Int> by lazy { noteNumbers("footnote") }
+    private val endnoteNumbers: Map<String, Int> by lazy { noteNumbers("endnote") }
+
+    /** Formato de número de las notas al final: w:endnotePr/w:numFmt de la sección o settings.xml; Word usa i, ii, iii. */
+    private val endnoteFormat: String by lazy {
+        val fromSection = doc.mainDocument?.root?.child("body")?.child("sectPr")?.child("endnotePr")?.child("numFmt")?.attr("val")
+        fromSection ?: partByRelType("/settings")?.child("endnotePr")?.child("numFmt")?.attr("val") ?: "lowerRoman"
+    }
+
+    /** Número de la nota que contiene [node] (para w:footnoteRef o w:endnoteRef), o null. */
+    private fun noteNumberAt(node: XmlElement, tag: String): Int? {
+        var e: XmlElement? = node
+        while (e != null && e.localName != tag) e = e.parent
+        return e?.attr("id")?.let { (if (tag == "endnote") endnoteNumbers else footnoteNumbers)[it] }
+    }
+
+    /**
+     * Notas al pie o al final con referencia en el texto (RF-038, DOCX-011): su contenido, en el
+     * orden de su parte. Las de separación (w:type) no se leen como texto.
+     */
+    private fun readNotes(tag: String, partName: String?, numbers: Map<String, Int>): NotesStory? {
+        partName ?: return null
+        val root = doc.pkg.part(partName)?.xml?.root ?: return null
+        val savedRels = relationships
+        relationships = doc.pkg.relationships(partName).associateBy { it.id }
+        story = partName
+        paragraphCounter = 0
+        try {
+            val notes = LinkedHashMap<String, List<Block>>()
+            for (f in root.children(tag)) {
+                val type = f.attr("type")
+                if (type != null && type != "normal") continue
+                val id = f.attr("id") ?: continue
+                if (id !in numbers) continue
+                notes[id] = readBlocks(f, TableContext.NONE)
+            }
+            // Al final, en el orden de sus llamadas (como Word), no en el de la parte.
+            val ordered = if (tag == "endnote") LinkedHashMap(notes.entries.sortedBy { numbers[it.key] ?: 0 }.associate { it.key to it.value }) else notes
+            return NotesStory(partName, ordered)
+        } finally {
+            relationships = savedRels
+            story = null
+        }
     }
 
     private enum class TableContext { NONE, IN_TABLE }
@@ -171,22 +251,51 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         // Una ecuación sola en su párrafo se presenta en su propia línea, centrada, como en Word.
         inlines.singleOrNull()?.let { only -> if (only is EquationInline && !only.equation.display) inlines[0] = EquationInline(only.equation.copy(display = true), only.props) }
         val sectionEnd = pPr?.child("sectPr")?.let { section(it) }
-        val source = ParagraphSource(p, paragraphCounter++, src.pieces, src.text.toString())
+        val source = ParagraphSource(p, paragraphCounter++, src.pieces, src.text.toString(), story)
         return Paragraph(props, inlines, markProps, label, sectionEnd, source)
+    }
+
+    /** Un campo complejo abierto (w:fldChar begin … end). */
+    private class Field {
+        /** Estamos en la parte de instrucción (antes de separate). */
+        var instruction = true
+        val instr = StringBuilder()
+        /** Campo de número de página de un encabezado o pie: su resultado guardado no se muestra. */
+        var page: PageField? = null
     }
 
     /** Estado de los campos complejos (w:fldChar): se muestra el resultado, no la instrucción. */
     private class FieldState {
-        // Pila: true = estamos en la parte de instrucción de ese campo.
-        val stack = ArrayList<Boolean>()
-        val inInstruction: Boolean get() = stack.any { it }
+        val stack = ArrayList<Field>()
+        val inInstruction: Boolean get() = stack.any { it.instruction || it.page != null }
+    }
+
+    /** PAGE, NUMPAGES o SECTIONPAGES (con sus modificadores \\* …), solo en encabezados y pies (RF-033). */
+    private fun pageFieldOf(instr: String?): PageField? {
+        if (story == null || instr == null) return null
+        return when (instr.trim().substringBefore(' ').uppercase()) {
+            "PAGE" -> PageField.PAGE
+            "NUMPAGES" -> PageField.NUMPAGES
+            "SECTIONPAGES" -> PageField.SECTIONPAGES
+            else -> null
+        }
     }
 
     private fun collectInlines(container: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState, src: SourceBuilder) {
         for (e in container.childElements) {
             when (e.localName) {
                 "r" -> run(e, paragraphRun, out, fields, src)
-                "hyperlink", "smartTag", "customXml", "fldSimple", "ins", "moveTo", "dir", "bdo" ->
+                "fldSimple" -> {
+                    val kind = pageFieldOf(e.attr("instr"))
+                    if (kind == null || fields.inInstruction) {
+                        collectInlines(e, paragraphRun, out, fields, src)
+                    } else {
+                        val first = e.childElements.firstOrNull { it.localName == "r" }
+                        out += TextRun(PAGE_FIELD_TEXT, first?.let { runProps(it, paragraphRun) } ?: paragraphRun, kind)
+                        src.add(PAGE_FIELD_TEXT, e, PieceKind.PROTECTED)
+                    }
+                }
+                "hyperlink", "smartTag", "customXml", "ins", "moveTo", "dir", "bdo" ->
                     collectInlines(e, paragraphRun, out, fields, src)
                 "sdt" -> e.child("sdtContent")?.let { collectInlines(it, paragraphRun, out, fields, src) }
                 "AlternateContent" -> (e.child("Choice") ?: e.child("Fallback"))?.let { collectInlines(it, paragraphRun, out, fields, src) }
@@ -218,10 +327,16 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val props = runProps(r, paragraphRun)
         if (props.hidden) return
 
+        fun noteMark(number: String, node: XmlElement, kind: PieceKind) {
+            if (fields.inInstruction) return
+            out += TextRun(number, props, single = true)
+            src.add(NOTE_MARK, node, kind)
+        }
+
         fun text(s: String, node: XmlElement, kind: PieceKind) {
             if (fields.inInstruction || s.isEmpty()) return
             val last = out.lastOrNull()
-            if (last is TextRun && last.props == props) out[out.size - 1] = TextRun(last.text + s, props) else out += TextRun(s, props)
+            if (last is TextRun && last.pageField == null && !last.single && last.props == props) out[out.size - 1] = TextRun(last.text + s, props) else out += TextRun(s, props)
             src.add(s, node, kind)
         }
 
@@ -248,13 +363,40 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                 "sym" -> c.attr("char")?.toIntOrNull(16)?.let { code ->
                     text(Numbering.bulletText(code.toChar().toString()), c, PieceKind.ATOM)
                 }
+                "instrText" -> fields.stack.lastOrNull()?.let { if (it.instruction) it.instr.append(c.textContent) }
                 "fldChar" -> when (c.attr("fldCharType")) {
-                    "begin" -> fields.stack += true
-                    "separate" -> if (fields.stack.isNotEmpty()) fields.stack[fields.stack.size - 1] = false
-                    "end" -> fields.stack.removeLastOrNull()
+                    "begin" -> fields.stack += Field()
+                    "separate", "end" -> fields.stack.lastOrNull()?.let { f ->
+                        if (f.instruction) {
+                            f.instruction = false
+                            val outer = fields.stack.dropLast(1).any { it.instruction || it.page != null }
+                            val kind = if (outer) null else pageFieldOf(f.instr.toString())
+                            if (kind != null) {
+                                f.page = kind
+                                out += TextRun(PAGE_FIELD_TEXT, props, kind)
+                            }
+                        }
+                        if (c.attr("fldCharType") == "end") {
+                            // El campo ocupa una posición, en su w:fldChar end: lo que se escriba detrás queda fuera del campo.
+                            if (f.page != null) src.add(PAGE_FIELD_TEXT, c, PieceKind.PROTECTED)
+                            fields.stack.removeLast()
+                        }
+                    }
                 }
-                "footnoteReference" -> if (c.attr("customMarkFollows") == null) text((++footnoteCounter).toString(), c, PieceKind.PROTECTED)
-                "endnoteReference" -> if (c.attr("customMarkFollows") == null) text(Numbering.format(++endnoteCounter, "lowerRoman"), c, PieceKind.PROTECTED)
+                // Llamada de nota al pie (RF-038): ocupa una posición, tenga las cifras que tenga, y se
+                // puede borrar como un carácter (su nota se va con ella).
+                "footnoteReference" -> if (c.attr("customMarkFollows") == null) {
+                    footnoteCounter++
+                    noteMark((c.attr("id")?.let { footnoteNumbers[it] } ?: footnoteCounter).toString(), c, PieceKind.ATOM)
+                }
+                // Número de la nota dentro de su texto (RF-038).
+                "footnoteRef" -> noteNumberAt(c, "footnote")?.let { noteMark(it.toString(), c, PieceKind.PROTECTED) }
+                // Notas al final (RF-038): igual, con su numeración (i, ii, iii por omisión).
+                "endnoteReference" -> if (c.attr("customMarkFollows") == null) {
+                    endnoteCounter++
+                    noteMark(Numbering.format(c.attr("id")?.let { endnoteNumbers[it] } ?: endnoteCounter, endnoteFormat), c, PieceKind.ATOM)
+                }
+                "endnoteRef" -> noteNumberAt(c, "endnote")?.let { noteMark(Numbering.format(it, endnoteFormat), c, PieceKind.PROTECTED) }
                 "drawing" -> if (drawing(c, props, out)) src.add("\uFFFC", c, PieceKind.ATOM)
                 "pict", "object" -> vmlObjects++
                 "AlternateContent" -> {
@@ -333,6 +475,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val h = a.child("positionH")
         val v = a.child("positionV")
         fun dist(n: String) = Ooxml.emu(a.attr(n)) ?: 0f
+        val group = group(a)
         out += FloatingImage(
             width, height, pictureData(a), props, a.child("docPr")?.attr("descr") ?: "", crop(a), wrap,
             hRelative = h?.attr("relativeFrom") ?: "column",
@@ -350,8 +493,49 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                 }.takeIf { it.size >= 3 }
             },
             border = border(a),
+            pictureRect = group?.first,
+            textBoxes = group?.second.orEmpty(),
         )
         return true
+    }
+
+    /**
+     * Grupo de Word (wpg:wgp, p. ej. imagen + cuadro de texto con su título, RF-043): rectángulo
+     * de la imagen y cuadros de texto, en fracciones del grupo (a:chOff/a:chExt del grupo).
+     */
+    private fun group(a: XmlElement): Pair<FloatArray?, List<FloatTextBox>>? {
+        val g = a.descendantsAndSelf().firstOrNull { it.localName == "wgp" } ?: return null
+        val xfrm = g.child("grpSpPr")?.child("xfrm")
+        fun num(e: XmlElement?, n: String) = e?.attr(n)?.toFloatOrNull()
+        val ext = xfrm?.child("ext")
+        val chOff = xfrm?.child("chOff")
+        val chExt = xfrm?.child("chExt") ?: ext
+        val ox = num(chOff, "x") ?: 0f
+        val oy = num(chOff, "y") ?: 0f
+        val cw = num(chExt, "cx")?.takeIf { it > 0f } ?: return null
+        val ch = num(chExt, "cy")?.takeIf { it > 0f } ?: return null
+        fun rect(spPr: XmlElement?): FloatArray? {
+            val x = spPr?.child("xfrm") ?: return null
+            val off = x.child("off")
+            val e = x.child("ext") ?: return null
+            return floatArrayOf(((num(off, "x") ?: 0f) - ox) / cw, ((num(off, "y") ?: 0f) - oy) / ch, (num(e, "cx") ?: 0f) / cw, (num(e, "cy") ?: 0f) / ch)
+        }
+        val picture = g.childElements.firstOrNull { it.localName == "pic" }?.let { rect(it.child("spPr")) }
+        val boxes = ArrayList<FloatTextBox>()
+        for (sp in g.childElements.filter { it.localName == "wsp" }) {
+            val r = rect(sp.child("spPr")) ?: continue
+            val content = sp.child("txbx")?.child("txbxContent") ?: continue
+            val body = sp.child("bodyPr")
+            fun inset(n: String, def: Float) = Ooxml.emu(body?.attr(n)) ?: def
+            val saved = paragraphCounter
+            val paras = content.childElements.filter { it.localName == "p" }.map { p ->
+                val par = paragraph(p, null)
+                Paragraph(par.props, par.inlines, par.markProps, par.listLabel, null, null)
+            }
+            paragraphCounter = saved
+            boxes += FloatTextBox(r[0], r[1], r[2], r[3], floatArrayOf(inset("lIns", 7.2f), inset("tIns", 3.6f), inset("rIns", 7.2f), inset("bIns", 3.6f)), paras)
+        }
+        return picture to boxes
     }
 
     // ---------------------------------------------------------------- Secciones
@@ -382,7 +566,48 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             columns = (sectPr.child("cols")?.attr("num")?.toIntOrNull() ?: 1).coerceIn(1, 45),
             columnSpace = Ooxml.twips(sectPr.child("cols")?.attr("space")) ?: 36f,
         )
-        return s
+        // Encabezados y pies (RF-033): los tipos que la sección no nombra se heredan de la anterior.
+        fun refs(kind: String, current: HeaderFooterSet): HeaderFooterSet {
+            var set = current
+            for (ref in sectPr.children(kind + "Reference")) {
+                val part = ref.attr("id")?.let { mainRelationships[it] }?.takeIf { !it.isExternal }?.targetPartName ?: continue
+                val hf = storyPart(part)
+                set = when (ref.attr("type")) {
+                    "first" -> set.copy(first = hf)
+                    "even" -> set.copy(even = hf)
+                    else -> set.copy(default = hf)
+                }
+            }
+            return set
+        }
+        currentHeaders = refs("header", currentHeaders)
+        currentFooters = refs("footer", currentFooters)
+        val pgNum = sectPr.child("pgNumType")
+        return s.copy(
+            headers = currentHeaders,
+            footers = currentFooters,
+            titlePage = sectPr.child("titlePg")?.flag() == true,
+            pageNumberStart = pgNum?.attr("start")?.toIntOrNull(),
+            pageNumberFormat = pgNum?.attr("fmt") ?: "decimal",
+        )
+    }
+
+    /** Lee un encabezado o pie (w:hdr / w:ftr) con sus propias relaciones; sus párrafos se cuentan aparte. */
+    private fun storyPart(partName: String): HeaderFooter? = storyCache.getOrPut(partName) {
+        val root = doc.pkg.part(partName)?.xml?.root ?: return@getOrPut null
+        val savedRels = relationships
+        val savedStory = story
+        val savedCounter = paragraphCounter
+        relationships = doc.pkg.relationships(partName).associateBy { it.id }
+        story = partName
+        paragraphCounter = 0
+        try {
+            HeaderFooter(partName, readBlocks(root, TableContext.NONE))
+        } finally {
+            relationships = savedRels
+            story = savedStory
+            paragraphCounter = savedCounter
+        }
     }
 
     // ---------------------------------------------------------------- Tablas
@@ -499,10 +724,21 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
 
     /** Herramientas que necesita el editor para consultar estilos sin volver a leer todo. */
     inner class EditingView {
+        /** Hoja de estilos con la herencia resuelta (cuadro Estilos, RF-062). */
+        internal val styleSheet: StyleSheet get() = styles
+
         /** Texto visible y trozos de un w:p, igual que al dibujarlo. */
         fun scan(p: XmlElement): ParagraphSource {
             val src = SourceBuilder()
-            collectInlines(p, paragraphRunProps(p), ArrayList(), FieldState(), src)
+            // En un encabezado o pie, los campos de página ocupan un carácter, como al dibujarlos (RF-033).
+            var top = p
+            while (true) top = top.parent ?: break
+            story = if (top.localName == "hdr" || top.localName == "ftr") "?" else null
+            try {
+                collectInlines(p, paragraphRunProps(p), ArrayList(), FieldState(), src)
+            } finally {
+                story = null
+            }
             return ParagraphSource(p, -1, src.pieces, src.text.toString())
         }
 
@@ -536,6 +772,12 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     companion object {
         /** Carácter que ocupa una ecuación en el texto del párrafo (un solo elemento, RF-019). */
         const val EQUATION_MARK = "\u2063"
+
+        /** Carácter que ocupa en el texto la llamada o el número de una nota al pie (RF-038). */
+        const val NOTE_MARK = "\uFFFC"
+
+        /** Texto provisional de un campo de número de página: el maquetador pone el de cada página (RF-033). */
+        const val PAGE_FIELD_TEXT = "#"
 
         /** Lee el contenido de un documento para dibujarlo. */
         fun read(doc: DocxDocument): DocumentModel = DocxModelReader(doc).read()

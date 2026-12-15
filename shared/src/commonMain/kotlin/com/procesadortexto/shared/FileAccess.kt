@@ -18,7 +18,13 @@ class PickedFile(
 )
 
 /** Un destino elegido por el usuario para guardar. [write] se llama fuera del hilo de la interfaz. */
-class SaveTarget(val name: String, val location: String? = null, val place: String = "", val write: (ByteArray) -> Unit)
+class SaveTarget(val name: String, var location: String? = null, val place: String = "", val write: (ByteArray) -> Unit)
+
+/** Un archivo junto al documento (Exportar a PDF, RF-049): [exists] = ya hay uno con ese nombre. */
+/** El sitio del documento no deja escribirlo (solo lectura): al guardar se abre Guardar como. */
+class ReadOnlyLocationException(message: String) : Exception(message)
+
+class SiblingFile(val exists: Boolean, val target: SaveTarget)
 
 /**
  * Selectores de archivos de cada plataforma: en Android, el selector del sistema
@@ -27,6 +33,9 @@ class SaveTarget(val name: String, val location: String? = null, val place: Stri
 interface FileAccess {
     fun pickFileToOpen(onPicked: (PickedFile?) -> Unit)
     fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit)
+
+    /** Dónde guardar una plantilla (.dotx, RF-041); por omisión, como Guardar como. */
+    fun pickTemplateTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = pickSaveTarget(suggestedName, onPicked)
 
     /** La plataforma deja elegir la carpeta de configuración (Android: cualquier carpeta visible en el gestor de archivos). */
     val canPickConfigFolder: Boolean get() = false
@@ -40,6 +49,9 @@ interface FileAccess {
     /** Elige una imagen para Insertar > Imagen (RF-012): en Android, el selector del sistema. */
     fun pickImage(onPicked: (PickedFile?) -> Unit) = onPicked(null)
 
+    /** Cualquier archivo de los tipos [mimeTypes] (p. ej. un diccionario .oxt, RF-034). */
+    fun pickFile(mimeTypes: List<String>, onPicked: (PickedFile?) -> Unit) = onPicked(null)
+
     /** Imagen del portapapeles del sistema (copiada en otra app), o null si no hay ninguna (RF-012). */
     fun clipboardImage(): PickedFile? = null
 
@@ -48,4 +60,35 @@ interface FileAccess {
 
     /** Imágenes soltadas en el documento desde otra app (RF-012). */
     fun droppedImages(event: DragAndDropEvent): List<PickedFile> = emptyList()
+
+    /** Imprimir a PDF (RF-049): el usuario elige carpeta y nombre del PDF. */
+    fun pickPdfTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = onPicked(null)
+
+    /**
+     * Exportar a PDF (RF-049): el archivo [name] en la misma carpeta que el documento de
+     * [location]. Android puede pedir antes permiso para esa carpeta (y lo recuerda). null si
+     * la ubicación no admite crear archivos (algunos proveedores en la nube).
+     */
+    fun siblingFile(location: String, name: String, onResult: (SiblingFile?) -> Unit) = onResult(null)
+
+    /** Imprimir (RF-026): manda el PDF al sistema de impresión. false si la plataforma no puede. */
+    fun print(name: String, pdf: ByteArray): Boolean = false
+
+    /** Se puede abrir el archivo de [location] (URI o ruta) con la app predeterminada del sistema. */
+    fun canOpenFile(location: String): Boolean = false
+
+    /** Abre el archivo de [location] con la app predeterminada para [mimeType]; false si no se puede. */
+    fun openFile(location: String, mimeType: String): Boolean = false
+
+    /**
+     * Abre la carpeta de la configuración [storage] en el explorador del sistema (RF-025).
+     * false si la plataforma no puede (p. ej. la carpeta privada de la app en Android).
+     */
+    fun openConfigFolder(storage: com.procesadortexto.shared.config.ConfigStorage): Boolean = false
+
+    /**
+     * Envía una copia de [bytes] como [name] a la app de OneDrive (Compartir → OneDrive), que deja
+     * elegir carpeta y sustituir el archivo. false si la plataforma no puede (RF-003, Ocram 2026-12-14).
+     */
+    fun sendToOneDrive(name: String, mimeType: String, bytes: ByteArray): Boolean = false
 }

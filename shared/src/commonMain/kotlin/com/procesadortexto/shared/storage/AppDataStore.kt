@@ -11,6 +11,12 @@ interface AppDataStore {
     fun delete(path: String)
     /** Nombres de los archivos de la carpeta [dir] (sin subcarpetas). */
     fun list(dir: String): List<String>
+
+    /** Subcarpetas de [dir]. */
+    fun listDirs(dir: String): List<String> = emptyList()
+
+    /** Tamaño en bytes del archivo [path] (0 si no existe). */
+    fun size(path: String): Long = read(path)?.size?.toLong() ?: 0L
 }
 
 /** En memoria: para las pruebas y donde no hay disco. */
@@ -21,4 +27,6 @@ class MemoryDataStore : AppDataStore {
     override fun delete(path: String) { files.remove(path) }
     override fun list(dir: String): List<String> =
         files.keys.filter { it.startsWith("$dir/") && '/' !in it.removePrefix("$dir/") }.map { it.removePrefix("$dir/") }
+    override fun listDirs(dir: String): List<String> =
+        files.keys.filter { it.startsWith("$dir/") && '/' in it.removePrefix("$dir/") }.map { it.removePrefix("$dir/").substringBefore('/') }.distinct()
 }

@@ -22,4 +22,8 @@ class FileDataStore(private val root: File) : AppDataStore {
     override fun delete(path: String) { file(path).delete() }
 
     override fun list(dir: String): List<String> = file(dir).listFiles()?.filter { it.isFile && !it.name.startsWith(".") }?.map { it.name }.orEmpty()
+
+    override fun listDirs(dir: String): List<String> = file(dir).listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
+
+    override fun size(path: String): Long = file(path).takeIf { it.isFile }?.length() ?: 0L
 }

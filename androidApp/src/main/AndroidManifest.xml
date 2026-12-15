@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
+        android:largeHeap="true"
         android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -9,6 +12,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|smallestScreenSize|uiMode|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -17,6 +21,7 @@
             <!-- RF-002: la app aparece en "Abrir con" para documentos de Word. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.EDIT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
@@ -24,6 +29,21 @@
                 <data android:mimeType="application/vnd.ms-word.document.macroEnabled.12" />
             </intent-filter>
         </activity>
+        <!-- Copias que se envían a la app de OneDrive al guardar (RF-003). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.archivos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/archivos_enviados" />
+        </provider>
     </application>
+
+    <!-- Para saber si está la app de OneDrive (Android 11+ oculta las apps instaladas). -->
+    <queries>
+        <package android:name="com.microsoft.skydrive" />
+    </queries>
 
 </manifest>

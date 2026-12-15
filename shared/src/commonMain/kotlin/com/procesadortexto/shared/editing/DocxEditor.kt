@@ -15,6 +15,7 @@ import com.procesadortexto.shared.model.Alignment
 import com.procesadortexto.shared.model.Block
 import com.procesadortexto.shared.model.DocumentModel
 import com.procesadortexto.shared.model.DocxModelReader
+import com.procesadortexto.shared.model.HeaderFooter
 import com.procesadortexto.shared.model.Paragraph
 import com.procesadortexto.shared.model.ParagraphSource
 import com.procesadortexto.shared.model.PieceKind
@@ -35,28 +36,59 @@ import kotlin.math.abs
  * tocados, no del documento entero.
  */
 class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
-    private val root: XmlElement? = document.mainDocument?.root
+    private val mainRoot: XmlElement? = document.mainDocument?.root
+
+    /** Encabezado o pie que se está editando (nombre de su parte), o null en el cuerpo (RF-033). */
+    var story: String? = null
+        private set
+
+    /** Página en la que se edita el encabezado o pie (allí se ven el cursor y la selección). */
+    var storyPage: Int = 0
+        private set
+
+    /** Raíz del XML que se edita: w:document, o w:hdr / w:ftr al editar un encabezado o pie. */
+    private val root: XmlElement? get() = if (story == null) mainRoot else storyRootOf(story!!)
+
+    private fun storyRootOf(part: String): XmlElement? = document.pkg.part(part)?.xml?.root
+
+    private val editedStories = LinkedHashSet<String>()
 
     /** Fuente de las ecuaciones (STIX Two Math), para colocar el cursor dentro de una al editarla. */
     val mathFace get() = fonts.mathFace
 
     /** El documento no se puede editar (su XML no se ha podido interpretar sin pérdidas). */
-    val readOnly: Boolean get() = root == null
+    val readOnly: Boolean get() = mainRoot == null
 
     var model: DocumentModel = DocxModelReader.read(document)
         private set
-    var pages: List<PageLayout> = LayoutEngine(fonts).layout(model)
+    /** Párrafos ya medidos, para no volver a partirlos en líneas en cada tecla (RNF-001). */
+    private val measureCache = com.procesadortexto.shared.layout.MeasureCache()
+
+    var pages: List<PageLayout> = LayoutEngine(fonts, measureCache).layout(model)
         private set
 
     /** Párrafos en orden de lectura (incluidos los de las tablas), por [ParagraphSource.index]. */
-    var paragraphs: List<Paragraph> = flatten(model)
+    var paragraphs: List<Paragraph> = flatten(model.blocks)
         private set
 
     var selection: Selection = Selection(firstPosition())
         private set
 
-    /** Hay cambios sin guardar. */
-    var modified: Boolean = false
+    /**
+     * Hay cambios sin guardar. Deshacer hasta donde se guardó lo deja otra vez sin cambios, como Word;
+     * modified = false marca ese punto (al guardar) y true lo fuerza (documento recuperado).
+     */
+    var modified: Boolean
+        get() = forcedModified || undoStack.lastOrNull() !== savedTop
+        set(v) {
+            forcedModified = v
+            if (!v) {
+                savedTop = undoStack.lastOrNull()
+                lastTyping = false // lo que se escriba después es otro paso de deshacer
+            }
+        }
+    private var forcedModified = false
+    private var savedTop: UndoRecord? = null
 
     /** Hubo alguna edición desde que se abrió (para saber qué partes pueden cambiar al guardar). */
     var everEdited: Boolean = false
@@ -83,7 +115,16 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * si se ha editado, y styles.xml, numbering.xml y sus registros si se añadieron estilos o listas.
      */
     val touchedParts: Set<String>
-        get() = (if (everEdited) setOf(document.mainPart.name.removePrefix("/")) else emptySet()) + extraParts
+        get() = (if (everEdited) setOf(document.mainPart.name.removePrefix("/")) else emptySet()) + extraParts +
+            editedStories.map { it.removePrefix("/") }
+
+    /** Convierte el documento en plantilla o al revés (solo cambia el tipo en [Content_Types].xml, RF-041). */
+    fun setTemplate(template: Boolean): Boolean {
+        if (document.isTemplate == template) return false
+        val changed = document.setTemplate(template)
+        if (changed) extraParts += "[Content_Types].xml"
+        return changed
+    }
 
     private fun definitions(): StyleDefinitions = StyleDefinitions(document, stylesConfig)
 
@@ -107,7 +148,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     // ------------------------------------------------------------ Lectura
 
-    private fun flatten(m: DocumentModel): List<Paragraph> {
+    private fun flatten(blocks: List<Block>): List<Paragraph> {
         val out = ArrayList<Paragraph>()
         fun visit(blocks: List<Block>) {
             for (b in blocks) when (b) {
@@ -115,15 +156,36 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 is Table -> b.rows.forEach { r -> r.cells.forEach { c -> visit(c.blocks) } }
             }
         }
-        visit(m.blocks)
+        visit(blocks)
         out.sortBy { it.source!!.index }
         return out
     }
 
+    /** Mientras es true, las ediciones no vuelven a maquetar (ver [batch]). */
+    private var deferRefresh = false
+
+    /**
+     * Hace varias ediciones seguidas del mismo párrafo maquetando una sola vez al final; cada una
+     * sigue siendo un paso de deshacer (p. ej. los pasos de una ecuación, RF-019).
+     */
+    fun batch(block: () -> Unit) {
+        if (deferRefresh) return block()
+        deferRefresh = true
+        try {
+            block()
+        } finally {
+            deferRefresh = false
+            refresh()
+        }
+    }
+
     private fun refresh() {
+        if (deferRefresh) return
         model = DocxModelReader.read(document)
-        pages = LayoutEngine(fonts).layout(model)
-        paragraphs = flatten(model)
+        pages = LayoutEngine(fonts, measureCache).layout(model)
+        val st = story
+        if (st != null && storyBlocks(st) == null) story = null
+        paragraphs = flatten(story?.let { storyBlocks(it) } ?: model.blocks)
         revision++
     }
 
@@ -152,6 +214,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     /** Texto de la selección; los párrafos se separan con saltos de línea (portapapeles, RF-005). */
+    /** Párrafos que toca la selección. */
+    fun selectedParagraphCount(): Int = selection.let { s -> maxOf(s.anchor.paragraph, s.focus.paragraph) - minOf(s.anchor.paragraph, s.focus.paragraph) + 1 }
+
     fun selectedText(): String {
         val s = selection
         if (s.isCollapsed || paragraphs.isEmpty()) return ""
@@ -212,6 +277,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * referencia) porque deshacer otros cambios puede sustituir los elementos por copias.
      */
     private class UndoRecord(
+        /** Parte del cambio: null = documento, o el encabezado o pie (RF-033). */
+        val part: String?,
         val containerPath: List<Int>,
         val index: Int,
         val before: List<XmlNode>,
@@ -220,6 +287,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         var selectionAfter: Selection,
         val typing: Boolean,
         var after: List<XmlNode> = emptyList(),
+        /** Se deshace y rehace junto con el paso anterior (un cambio que toca varias partes). */
+        var linked: Boolean = false,
     )
 
     private var lastTyping = false
@@ -235,8 +304,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return path.asReversed()
     }
 
-    private fun nodeAt(path: List<Int>): XmlElement {
-        var e = root!!
+    private fun nodeAt(part: String?, path: List<Int>): XmlElement {
+        var e = (if (part == null) mainRoot else storyRootOf(part))!!
         for (i in path) e = e.children[i] as XmlElement
         return e
     }
@@ -275,10 +344,15 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun editIn(container: XmlElement, i0: Int, i1: Int, typing: Boolean = false, block: () -> Selection?): Boolean {
         if (readOnly) return false
         val path = pathOf(container)
+        val part = partOf(container)
         val last = undoStack.lastOrNull()
-        val coalesce = typing && lastTyping && last != null && last.typing && last.containerPath == path &&
+        val coalesce = typing && lastTyping && last != null && last.typing && last.part == part && last.containerPath == path &&
             last.index == i0 && last.afterCount == i1 - i0 + 1 && last.selectionAfter == selection
         val before = if (coalesce) emptyList() else container.children.subList(i0, i1 + 1).map { it.deepCopy() }
+        // Llamadas de nota al pie que había: si se borran, sus notas se van con ellas (RF-038, como Word).
+        val touched = container.children.subList(i0, i1 + 1).filterIsInstance<XmlElement>()
+        val notesBefore = if (part == null && notesPart != null) noteIdsIn(touched, "footnote") else emptySet()
+        val endnotesBefore = if (part == null && endnotesPart != null) noteIdsIn(touched, "endnote") else emptySet()
         val countBefore = container.children.size
         val selBefore = selection
         val result = block() ?: return false
@@ -287,37 +361,54 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             last!!.afterCount = afterCount
             last.selectionAfter = result
         } else {
-            undoStack.addLast(UndoRecord(path, i0, before, afterCount, selBefore, result, typing))
+            undoStack.addLast(UndoRecord(part, path, i0, before, afterCount, selBefore, result, typing))
             while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
         }
         redoStack.clear()
-        modified = true
         everEdited = true
+        part?.let { editedStories += it }
         refresh()
         selection = clamp(result.anchor).let { a -> Selection(a, clamp(result.focus)) }
         lastTyping = typing
+        if (notesBefore.isNotEmpty() || endnotesBefore.isNotEmpty()) {
+            dropOrphanNotes(notesBefore, "footnote")
+            dropOrphanNotes(endnotesBefore, "endnote")
+            lastTyping = false
+        }
         return true
     }
 
     fun undo(): Boolean {
         val rec = undoStack.removeLastOrNull() ?: return false
-        val c = nodeAt(rec.containerPath)
+        historyStory(rec.part)
+        val c = nodeAt(rec.part, rec.containerPath)
         val current = c.children.subList(rec.index, rec.index + rec.afterCount).toList()
         rec.after = current.map { it.deepCopy() }
         replace(c, rec.index, current, rec.before)
         redoStack.addLast(rec)
         afterHistory(rec.selectionBefore)
+        if (rec.linked) undo()
         return true
     }
 
     fun redo(): Boolean {
         val rec = redoStack.removeLastOrNull() ?: return false
-        val c = nodeAt(rec.containerPath)
+        historyStory(rec.part)
+        val c = nodeAt(rec.part, rec.containerPath)
         val current = c.children.subList(rec.index, rec.index + rec.before.size).toList()
         replace(c, rec.index, current, rec.after)
         undoStack.addLast(rec)
         afterHistory(rec.selectionAfter)
+        if (redoStack.lastOrNull()?.linked == true) redo()
         return true
+    }
+
+    /** Deshacer o rehacer un cambio de otra parte (cuerpo, encabezado o pie) vuelve a ella, como Word. */
+    private fun historyStory(part: String?) {
+        if (part == story) return
+        if (part != null && storyRootOf(part)?.localName !in setOf("hdr", "ftr", "footnotes", "endnotes")) return
+        story = part
+        if (part != null) storyPage = pages.indexOfFirst { pg -> pg.stories.any { it.partName == part } }.coerceAtLeast(0)
     }
 
     private fun replace(c: XmlElement, index: Int, current: List<XmlNode>, with: List<XmlNode>) {
@@ -326,7 +417,6 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     private fun afterHistory(sel: Selection) {
-        modified = true
         everEdited = true
         lastTyping = false
         pending = emptyMap()
@@ -565,6 +655,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun deleteInParagraph(p: XmlElement, from: Int, to: Int) {
         if (to <= from) return
         val src = view.scan(p)
+        // Campos cuyo resultado se borra entero (un título, una referencia): se va el campo completo,
+        // como en Word; si no, quedaba un campo invisible que seguía contando al numerar.
+        val wholeFields = if (p.descendantsAndSelf().none { it.localName == "fldChar" }) emptyList() else fieldsIn(p).filter { f ->
+            val shown = f.results.filter { OoxmlEdit.textOf(it).isNotEmpty() }
+            shown.isNotEmpty() && shown.all { t -> src.pieces.any { it.node === t && it.start >= from && it.end <= to } }
+        }
         var skipped = false
         for (piece in src.pieces.asReversed()) {
             val a = maxOf(from, piece.start)
@@ -582,7 +678,24 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             }
             OoxmlEdit.removeIfEmptyRun(run)
         }
+        for (f in wholeFields) removeFieldRuns(f)
         if (skipped) notice = "Las ecuaciones y las llamadas de nota al pie no se borran todavía: se editarán en una fase posterior."
+    }
+
+    /** Quita los runs del campo [f], de su fldChar begin a su end (los dos en el mismo contenedor). */
+    private fun removeFieldRuns(f: FieldInfo) {
+        val begin = f.beginRun ?: return
+        val end = f.endRun ?: return
+        val parent = begin.parent ?: return
+        if (end.parent !== parent) return
+        val i = parent.indexOf(begin)
+        val j = parent.indexOf(end)
+        if (i < 0 || j < i) return
+        for (n in parent.children.subList(i, j + 1).toList()) {
+            // Los marcadores (w:bookmarkStart/End) se quedan: Word los conserva aunque se borre el texto.
+            if (n is XmlElement && n.localName.startsWith("bookmark")) continue
+            parent.removeChild(n)
+        }
     }
 
     /** Pasa el contenido de [b] al final de [a] y quita [b]; [a] conserva su formato de párrafo. */
@@ -605,6 +718,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             if (linkBefore != null && src.pieces.none { it.start >= pos.offset && enclosingHyperlink(it.node, p) === linkBefore }) {
                 // Lo que se escribe justo detrás de un vínculo no forma parte de él, como en Word.
                 return insertBesideHyperlink(pos, linkBefore, OoxmlEdit.runOf(prev.node), text, after = true)
+            }
+            // Detrás del resultado de un campo (referencia, número de título…), lo escrito va fuera
+            // del campo, como en Word; si no, se lo comería al actualizarlo.
+            if (prev != null && prev.kind == PieceKind.TEXT && prev.end == pos.offset) {
+                fieldEndingWith(prev.node, p)?.let { end -> return insertAfterField(pos, end, OoxmlEdit.runOf(prev.node), text) }
             }
             if (prev == null) {
                 val next = src.pieces.firstOrNull { it.start == pos.offset }
@@ -639,6 +757,29 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         if (sb.isNotEmpty()) nodes += OoxmlEdit.newText(w, sb.toString())
         return insertNodesRaw(pos, nodes, text.length, format, src)
+    }
+
+    /** Run del fldChar end del campo cuyo resultado termina en el texto [t], o null. */
+    private fun fieldEndingWith(t: XmlElement, p: XmlElement): XmlElement? {
+        if (p.descendantsAndSelf().none { it.localName == "fldChar" }) return null
+        val f = fieldsIn(p).firstOrNull { f -> f.results.any { it === t } } ?: return null
+        val after = f.results.dropWhile { it !== t }.drop(1)
+        return f.endRun?.takeIf { after.all { OoxmlEdit.textOf(it).isEmpty() } }
+    }
+
+    /** Run nuevo con [text] justo detrás del campo que acaba en [endRun], con el formato de [ref]. */
+    private fun insertAfterField(pos: RawPos, endRun: XmlElement, ref: XmlElement?, text: String): RawPos {
+        val w = ns(pos.p)
+        val run = OoxmlEdit.newRun(w, ref?.let { child(it, "rPr") })
+        child(run, "rPr")?.let { rPr ->
+            child(rPr, "noProof")?.let { rPr.removeChild(it) }
+            if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+        }
+        run.addChild(OoxmlEdit.newText(w, text))
+        // Fuera de los marcadores que acaban con el campo (el de "Ilustración 1" de una referencia
+        // cruzada), como Word: lo escrito al final de un marcador no entra en él.
+        OoxmlEdit.insertAfter(afterBookmarkEnds(endRun), run)
+        return RawPos(pos.p, pos.offset + text.length, pos.index)
     }
 
     /** Run nuevo con [text] al lado de un vínculo, con el formato de [ref] sin el estilo del vínculo. */
@@ -707,7 +848,109 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         for (n in nodes) run.addChild(n)
         for (c in format) applyChange(p, run, c)
+        lastInsertedRun = run
         return RawPos(p, offset + length, pos.index)
+    }
+
+    /** Run que acaba de crear [insertNodesRaw] (para pegar runs con formato en su sitio). */
+    private var lastInsertedRun: XmlElement? = null
+
+    // ------------------------------------------------------------ Copiar y pegar con formato (RF-005, RF-039)
+
+    /** Copia lo seleccionado con su formato: cada párrafo con su w:pPr y sus runs (solo el trozo elegido). */
+    fun copyRich(): RichClip? {
+        val s = selection
+        if (s.isCollapsed || paragraphs.isEmpty()) return null
+        val out = ArrayList<ClipParagraph>()
+        for ((i, a, b) in segments(s)) {
+            val p = element(i)
+            val runs = ArrayList<XmlElement>()
+            val lengths = ArrayList<Int>()
+            for (piece in view.scan(p).pieces) {
+                val from = maxOf(a, piece.start)
+                val to = minOf(b, piece.end)
+                if (to <= from) continue
+                val run = OoxmlEdit.runOf(piece.node) ?: continue
+                val w = ns(p)
+                val copy = OoxmlEdit.newRun(w, child(run, "rPr"))
+                when {
+                    piece.kind == PieceKind.TEXT -> {
+                        val text = OoxmlEdit.textOf(piece.node)
+                        copy.addChild(OoxmlEdit.newText(w, text.substring(from - piece.start, to - piece.start)))
+                    }
+                    piece.kind == PieceKind.ATOM && piece.node.localName in COPYABLE_ATOMS -> copy.addChild(piece.node.deepCopy())
+                    else -> continue
+                }
+                lengths += to - from
+                runs += copy
+            }
+            val pPr = child(p, "pPr")?.deepCopy()?.also { pr -> child(pr, "sectPr")?.let { pr.removeChild(it) } }
+            out += ClipParagraph(pPr, runs, lengths)
+        }
+        return RichClip(out, this)
+    }
+
+    /**
+     * Pega [clip] en el cursor (en lugar de lo seleccionado). [keepSource] = "Mantener formato de
+     * origen" (los runs con su formato y, en los párrafos copiados enteros, su formato de párrafo);
+     * si no, "Combinar formato": el texto toma el formato del destino pero conserva negrita,
+     * cursiva y subrayado, como Word.
+     */
+    fun pasteRich(clip: RichClip, keepSource: Boolean): Boolean {
+        if (paragraphs.isEmpty() || clip.paragraphs.isEmpty()) return false
+        val s = selection
+        val same = clip.source === this
+        return edit(selectionElements(s)) {
+            var pos = deleteSelectionRaw(s) ?: return@edit null
+            for ((k, cp) in clip.paragraphs.withIndex()) {
+                if (k > 0) {
+                    pos = splitRaw(pos)
+                    if (keepSource) {
+                        val parent = pos.p.parent
+                        val first = parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement
+                        if (first != null && first.localName == "p") setParagraphProps(first, clip.paragraphs[k - 1].pPr, same)
+                    }
+                }
+                val keep = cp.runs.indices.filter { same || child(cp.runs[it], "drawing") == null }
+                val runs = keep.map { cp.runs[it] }
+                if (runs.isEmpty()) continue
+                pos = insertNodesRaw(pos, emptyList(), 0, emptyList())
+                val holder = lastInsertedRun ?: continue
+                val w = ns(pos.p)
+                for (r in runs) {
+                    val copy = r.deepCopy()
+                    if (!keepSource) {
+                        val merged = OoxmlEdit.newRun(w, child(holder, "rPr"))
+                        val pr = child(r, "rPr")
+                        for (n in copy.children.toList()) if (n !is XmlElement || n.localName != "rPr") merged.addChild(n)
+                        if (pr != null) for (keep in listOf("b", "bCs", "i", "iCs", "u")) {
+                            child(pr, keep)?.let { e ->
+                                val mpr = child(merged, "rPr") ?: XmlElement("${w}rPr").also { merged.addChild(it, 0) }
+                                OoxmlEdit.setOrdered(mpr, e.deepCopy(), OoxmlEdit.RPR_ORDER)
+                            }
+                        }
+                        OoxmlEdit.insertBefore(holder, merged)
+                    } else {
+                        if (!same) child(copy, "rPr")?.let { pr -> child(pr, "rStyle")?.takeIf { styleElementById(attr(it, "val")) == null }?.let { pr.removeChild(it) } }
+                        OoxmlEdit.insertBefore(holder, copy)
+                    }
+                }
+                holder.parent?.removeChild(holder)
+                pos = RawPos(pos.p, pos.offset + keep.sumOf { cp.lengths[it] }, pos.index)
+            }
+            Selection(pos.docPos)
+        }
+    }
+
+    /** Pone en [p] el formato de párrafo copiado (sin su salto de sección, que es del destino). */
+    private fun setParagraphProps(p: XmlElement, pPr: XmlElement?, same: Boolean) {
+        val old = child(p, "pPr")
+        val sect = old?.let { child(it, "sectPr") }
+        val fresh = pPr?.deepCopy()
+        if (fresh != null && !same) child(fresh, "pStyle")?.takeIf { styleElementById(attr(it, "val")) == null }?.let { fresh.removeChild(it) }
+        if (fresh != null && sect != null) OoxmlEdit.setOrdered(fresh, sect, OoxmlEdit.PPR_ORDER)
+        if (old != null) p.removeChild(old)
+        if (fresh != null && (fresh.children.isNotEmpty() || fresh.attributes.isNotEmpty())) p.addChild(fresh, 0)
     }
 
     /**
@@ -2326,6 +2569,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return if (replaceRanges(all, replacement)) all.size else 0
     }
 
+    /**
+     * Sustituye el texto del párrafo [paragraph] entre [start] y [end] por [text] (un paso de
+     * deshacer): los arreglos del revisor (RF-034). Si el rango está vacío, inserta.
+     */
+    fun replaceText(paragraph: Int, start: Int, end: Int, text: String): Boolean {
+        if (readOnly) return false
+        if (start < end) return replaceRanges(listOf(Selection(DocPos(paragraph, start), DocPos(paragraph, end))), text)
+        if (text.isEmpty()) return false
+        val p = element(paragraph)
+        return edit(listOf(p)) {
+            insertRaw(RawPos(element(paragraph), start, paragraph), text, emptyList())
+            Selection(DocPos(paragraph, start + text.length))
+        }
+    }
+
     private fun replaceRanges(ranges: List<Selection>, replacement: String): Boolean {
         if (readOnly) return false
         val els = ranges.map { it.start.paragraph }.distinct().map { element(it) }
@@ -2545,6 +2803,16 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * si lo hay, el de carácter del primer carácter seleccionado o del anterior al cursor), no
      * el formato directo.
      */
+    /** styleId del estilo de carácter (w:rStyle) del texto del cursor, o null. */
+    fun currentCharacterStyleId(): String? {
+        val s = selection
+        if (s.start.paragraph !in paragraphs.indices) return null
+        val p = element(s.start.paragraph)
+        val offset = if (s.isCollapsed) (s.start.offset - 1).coerceAtLeast(0) else s.start.offset
+        val piece = view.scan(p).pieces.firstOrNull { it.kind != PieceKind.PROTECTED && it.start <= offset && offset < it.end }
+        return piece?.let { OoxmlEdit.runOf(it.node) }?.let { run -> child(run, "rPr")?.let { attr(child(it, "rStyle"), "val") } }
+    }
+
     fun copyStyle(): Boolean {
         val s = selection
         val para = paragraphs.getOrNull(s.start.paragraph) ?: return false
@@ -2591,6 +2859,396 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             s
         } || changed
         return changed
+    }
+
+    // ------------------------------------------------------------ Cuadro Estilos (RF-062)
+
+    private val styleSheet get() = view.styleSheet
+
+    private fun stylesXml(create: Boolean = false): XmlElement? = withDefinitions { it.root(create) }
+
+    private fun styleElementById(id: String?): XmlElement? =
+        id?.let { stylesXml()?.childElements?.firstOrNull { s -> s.localName == "style" && attr(s, "styleId") == id } }
+
+    private fun styleWordName(s: XmlElement): String = attr(child(s, "name"), "val") ?: attr(s, "styleId") ?: ""
+
+    /** Estilos de párrafo y de carácter que se usan en el texto (w:pStyle y w:rStyle). */
+    private fun usedStyleIds(): Set<String> {
+        val out = HashSet<String>()
+        fun visit(e: XmlElement) {
+            if (e.localName == "pStyle" || e.localName == "rStyle") attr(e, "val")?.let { out += it }
+            e.childElements.forEach(::visit)
+        }
+        allRoots().forEach(::visit)
+        view.defaultParagraphStyleId?.let { out += it }
+        return out
+    }
+
+    /**
+     * Estilos del cuadro Estilos, como el panel de Word: los de párrafo y carácter que no están
+     * ocultos, los que se usan y los propios. Los de párrafo primero, por nombre.
+     */
+    fun styleList(): List<StyleEntry> {
+        val root = stylesXml() ?: return emptyList()
+        val used = usedStyleIds()
+
+        val list = root.childElements.filter { it.localName == "style" }.mapNotNull { s ->
+            val type = attr(s, "type")
+            if (type != "paragraph" && type != "character") return@mapNotNull null
+            val id = attr(s, "styleId") ?: return@mapNotNull null
+            val word = styleWordName(s)
+            val hidden = child(s, "semiHidden") != null || child(s, "hidden") != null
+            val custom = attr(s, "customStyle").let { it == "1" || it == "true" }
+            if (word.equals("Default Paragraph Font", ignoreCase = true)) return@mapNotNull null
+            if (hidden && id !in used && !custom) return@mapNotNull null
+            StyleEntry(id, StyleNames.display(word, stylesConfig), word, type == "character", !custom && StyleNames.isBuiltIn(word), id in used)
+        }
+        // Los de estilos.json que el documento aún no tiene también se ofrecen (se añaden al usarlos).
+        val have = list.map { it.wordName.lowercase() }.toSet()
+        val missing = stylesConfig.styles.filter { it.wordName.lowercase() !in have }.map {
+            StyleEntry(CONFIG_STYLE + it.wordName, it.name, it.wordName, it.character, StyleNames.isBuiltIn(it.wordName), false)
+        }
+        return (list + missing).sortedWith(compareBy<StyleEntry>({ it.character }, { it.name.lowercase() }))
+    }
+
+    /** styleId real de una entrada de [styleList]: las de estilos.json se añaden al documento al usarlas. */
+    fun resolveStyleId(id: String): String? =
+        if (id.startsWith(CONFIG_STYLE)) withDefinitions { it.ensureStyle(id.removePrefix(CONFIG_STYLE)) } else id
+
+    /** styleId del estilo de párrafo del cursor (el predeterminado si no tiene). */
+    fun currentStyleId(): String? = paragraphs.getOrNull(selection.focus.paragraph)?.props?.styleId ?: view.defaultParagraphStyleId
+
+    /** Formato de las propiedades ya resueltas, en el formulario del cuadro. */
+    private fun formOf(
+        name: String, character: Boolean, basedOn: String?, next: String?,
+        r: RunProps, p: com.procesadortexto.shared.model.ParagraphProps,
+    ) = StyleForm(
+        name = name, character = character, basedOn = basedOn, next = next,
+        font = r.fontName, sizePt = r.sizePt, bold = r.bold, italic = r.italic, underline = r.underline != Underline.NONE,
+        color = r.color?.let { hexColor(it) },
+        alignment = when (p.alignment) {
+            Alignment.CENTER -> ParagraphAlign.CENTER
+            Alignment.RIGHT -> ParagraphAlign.RIGHT
+            Alignment.JUSTIFY, Alignment.DISTRIBUTE -> ParagraphAlign.JUSTIFY
+            else -> ParagraphAlign.LEFT
+        },
+        left = p.indentLeft, right = p.indentRight, firstLine = p.indentFirstLine,
+        before = p.spaceBefore, after = p.spaceAfter,
+        lineRule = when (p.lineRule) {
+            com.procesadortexto.shared.model.LineRule.EXACT -> "exact"
+            com.procesadortexto.shared.model.LineRule.AT_LEAST -> "atLeast"
+            else -> "auto"
+        },
+        lineValue = p.lineValue,
+        borderTop = p.borderTop != null, borderBottom = p.borderBottom != null,
+    )
+
+    private fun hexColor(argb: Long): String = (argb and 0xFFFFFF).toString(16).padStart(6, '0').uppercase()
+
+    /** Propiedades efectivas del estilo [id] (con lo que hereda); un estilo de carácter va sobre el párrafo predeterminado. */
+    private fun effective(id: String?, character: Boolean): Pair<RunProps, com.procesadortexto.shared.model.ParagraphProps> {
+        val sheet = styleSheet
+        var r = sheet.baseRunProps()
+        var p = sheet.baseParagraphProps()
+        val chain = if (character) sheet.chain(view.defaultParagraphStyleId) + sheet.chain(id) else sheet.chain(id)
+        for (s in chain) {
+            r = sheet.applyRunProps(r, s.rPr)
+            if (!character) p = sheet.applyParagraphProps(p, s.pPr)
+        }
+        return r to p
+    }
+
+    /** Lo que muestra Modificar estilo para el estilo [id]. */
+    fun styleForm(id: String): StyleForm? {
+        val s = styleElementById(id) ?: return null
+        val character = attr(s, "type") == "character"
+        val (r, p) = effective(id, character)
+        return formOf(
+            StyleNames.display(styleWordName(s), stylesConfig), character,
+            attr(child(s, "basedOn"), "val"), attr(child(s, "next"), "val") ?: id, r, p,
+        )
+    }
+
+    /** Formulario de un estilo nuevo a partir del texto del cursor (como Nuevo estilo de Word). */
+    fun newStyleForm(character: Boolean = false): StyleForm {
+        val para = paragraphs.getOrNull(selection.focus.paragraph)
+        val base = if (character) null else para?.props?.styleId ?: view.defaultParagraphStyleId
+        val (r, p) = effective(base, character)
+        val taken = styleList().map { it.name.lowercase() }.toSet()
+        var k = 1
+        while ("estilo$k" in taken) k++
+        return formOf("Estilo$k", character, base, null, r, p)
+    }
+
+    /** Lo que tiene la selección (párrafo y primer carácter), para "Actualizar para que coincida con la selección". */
+    private fun selectionForm(base: StyleForm): StyleForm {
+        val para = paragraphs.getOrNull(selection.start.paragraph) ?: return base
+        val run = para.inlines.filterIsInstance<com.procesadortexto.shared.model.TextRun>().firstOrNull { it.text.isNotBlank() }?.props ?: para.markProps
+        val f = formOf(base.name, base.character, base.basedOn, base.next, run, para.props)
+        return if (base.character) base.copy(font = f.font, sizePt = f.sizePt, bold = f.bold, italic = f.italic, underline = f.underline, color = f.color) else f
+    }
+
+    /**
+     * Guarda el estilo [id] con [form] (o crea uno nuevo si [id] es null), como Aceptar en
+     * Modificar estilo de Word: en styles.xml, solo lo que difiere del estilo base, y en un paso
+     * de deshacer. Todos los párrafos con el estilo cambian. Devuelve el styleId, o null.
+     */
+    /** Estilo (distinto de [exceptId]) que ya se llama [name], por su nombre visible o el de Word. */
+    fun styleNamed(name: String, exceptId: String? = null): StyleEntry? {
+        val n = name.trim()
+        return styleList().firstOrNull { it.id != exceptId && (it.name.equals(n, ignoreCase = true) || it.wordName.equals(n, ignoreCase = true)) }
+    }
+
+    /**
+     * Duplicar estilo (RF-062): uno nuevo igual (mismo tipo, base, formato y estilo siguiente) con
+     * un número añadido al nombre ("Título 1 2", "Título 1 3"…). Devuelve su styleId.
+     */
+    fun duplicateStyle(id: String): String? {
+        val real = resolveStyleId(id) ?: return null
+        val form = styleForm(real) ?: return null
+        var k = 2
+        while (styleNamed("${form.name} $k") != null) k++
+        return saveStyle(null, form.copy(name = "${form.name} $k", next = form.next?.takeIf { it != real }))
+    }
+
+    fun saveStyle(id: String?, form: StyleForm, ignoreClash: Boolean = false): String? {
+        if (readOnly) return null
+        val root = stylesXml(create = true) ?: return null
+        val name = form.name.trim()
+        if (name.isEmpty()) return null
+        val old = styleElementById(id)
+        if (id != null && old == null) return null
+        // No puede haber dos estilos con el mismo nombre.
+        val clash = styleList().any { it.id != id && (it.name.equals(name, ignoreCase = true) || it.wordName.equals(name, ignoreCase = true)) }
+        if (clash && !ignoreClash) {
+            notice = "Ya hay un estilo que se llama $name."
+            return null
+        }
+        val w = ns(root)
+        val styleId = id ?: withDefinitions { it.newStyleId(root, name) }
+        val s = selection
+        val ok = editIn(root, 0, root.children.size - 1) {
+            val st = old ?: XmlElement("${w}style").also {
+                it.setAttribute("${w}type", if (form.character) "character" else "paragraph")
+                it.setAttribute("${w}customStyle", "1")
+                it.setAttribute("${w}styleId", styleId)
+                root.addChild(it)
+            }
+            writeStyle(st, styleId, form)
+            s
+        }
+        if (!ok) return null
+        extraParts += (document.pkg.parts.firstOrNull { it.xml?.root === root }?.name ?: "/word/styles.xml").removePrefix("/")
+        return styleId
+    }
+
+    private fun writeStyle(st: XmlElement, id: String, form: StyleForm) {
+        val w = ns(st)
+        val builtIn = attr(st, "customStyle") == null && StyleNames.isBuiltIn(styleWordName(st))
+        // Los estilos de Word conservan su nombre interno (Word los muestra traducidos).
+        if (!builtIn) OoxmlEdit.setOrdered(st, OoxmlEdit.element("${w}name", "${w}val" to form.name.trim()), STYLE_ORDER)
+        val basedOn = form.basedOn?.takeIf { it != id && !basesOn(it, id) }
+        if (basedOn != null) OoxmlEdit.setOrdered(st, OoxmlEdit.element("${w}basedOn", "${w}val" to basedOn), STYLE_ORDER)
+        else OoxmlEdit.removeChild(st, "basedOn")
+        if (!form.character && form.next != null && form.next != id) OoxmlEdit.setOrdered(st, OoxmlEdit.element("${w}next", "${w}val" to form.next), STYLE_ORDER)
+        else OoxmlEdit.removeChild(st, "next")
+        if (child(st, "qFormat") == null) OoxmlEdit.setOrdered(st, XmlElement("${w}qFormat"), STYLE_ORDER)
+        OoxmlEdit.removeChild(st, "semiHidden")
+        // Lo que hereda: el estilo base (y, en uno de carácter, el párrafo predeterminado).
+        val (br, bp) = effective(basedOn, form.character)
+        val baseR = if (basedOn == null && !form.character) styleSheet.baseRunProps() else br
+        val baseP = if (basedOn == null) styleSheet.baseParagraphProps() else bp
+        val rPr = child(st, "rPr") ?: XmlElement("${w}rPr")
+        fun setR(name: String, value: XmlElement?) {
+            if (value == null) OoxmlEdit.removeChild(rPr, name) else OoxmlEdit.setOrdered(rPr, value, OoxmlEdit.RPR_ORDER)
+        }
+        val font = form.font.trim().ifEmpty { baseR.fontName }
+        setR("rFonts", if (font != baseR.fontName) OoxmlEdit.element("${w}rFonts", "${w}ascii" to font, "${w}hAnsi" to font, "${w}eastAsia" to font, "${w}cs" to font) else null)
+        for ((tag, on, was) in listOf(Triple("b", form.bold, baseR.bold), Triple("i", form.italic, baseR.italic))) {
+            val e = if (on == was) null else if (on) XmlElement("$w$tag") else OoxmlEdit.element("$w$tag", "${w}val" to "0")
+            setR(tag, e)
+            setR("${tag}Cs", e?.let { if (on) XmlElement("$w${tag}Cs") else OoxmlEdit.element("$w${tag}Cs", "${w}val" to "0") })
+        }
+        val wasU = baseR.underline != Underline.NONE
+        setR("u", if (form.underline == wasU) null else OoxmlEdit.element("${w}u", "${w}val" to if (form.underline) "single" else "none"))
+        val baseColor = baseR.color?.let { hexColor(it) }
+        setR("color", if (form.color == baseColor) null else OoxmlEdit.element("${w}color", "${w}val" to (form.color ?: "auto")))
+        val half = (form.sizePt * 2).roundToInt()
+        val same = half == (baseR.sizePt * 2).roundToInt()
+        setR("sz", if (same) null else OoxmlEdit.element("${w}sz", "${w}val" to half.toString()))
+        setR("szCs", if (same) null else OoxmlEdit.element("${w}szCs", "${w}val" to half.toString()))
+
+        val pPr = child(st, "pPr") ?: XmlElement("${w}pPr")
+        if (!form.character) {
+            fun setP(name: String, value: XmlElement?) {
+                if (value == null) OoxmlEdit.removeChild(pPr, name) else OoxmlEdit.setOrdered(pPr, value, OoxmlEdit.PPR_ORDER)
+            }
+            fun tw(pt: Float) = (pt * 20f).roundToInt()
+            val bdr = child(pPr, "pBdr") ?: XmlElement("${w}pBdr")
+            for ((side, on, was) in listOf(Triple("top", form.borderTop, baseP.borderTop != null), Triple("bottom", form.borderBottom, baseP.borderBottom != null))) {
+                val e = if (on == was) null else if (on) OoxmlEdit.element("$w$side", "${w}val" to "single", "${w}sz" to "4", "${w}space" to "1", "${w}color" to "auto")
+                    else OoxmlEdit.element("$w$side", "${w}val" to "nil")
+                if (e == null) OoxmlEdit.removeChild(bdr, side) else OoxmlEdit.setOrdered(bdr, e, OoxmlEdit.BORDERS_ORDER)
+            }
+            setP("pBdr", bdr.takeIf { it.childElements.isNotEmpty() })
+            val sameSpacing = tw(form.before) == tw(baseP.spaceBefore) && tw(form.after) == tw(baseP.spaceAfter) &&
+                formOf("", false, null, null, baseR, baseP).let { it.lineRule == form.lineRule && abs(it.lineValue - form.lineValue) < 0.005f }
+            setP(
+                "spacing",
+                if (sameSpacing) null else OoxmlEdit.element(
+                    "${w}spacing", "${w}before" to tw(form.before).toString(), "${w}after" to tw(form.after).toString(),
+                    "${w}line" to (if (form.lineRule == "auto") (form.lineValue * 240f).roundToInt() else tw(form.lineValue)).toString(),
+                    "${w}lineRule" to form.lineRule,
+                ),
+            )
+            val sameInd = tw(form.left) == tw(baseP.indentLeft) && tw(form.right) == tw(baseP.indentRight) && tw(form.firstLine) == tw(baseP.indentFirstLine)
+            setP(
+                "ind",
+                if (sameInd) null else OoxmlEdit.element(
+                    "${w}ind", "${w}left" to tw(form.left).toString(), "${w}right" to tw(form.right).toString(),
+                    if (form.firstLine < 0f) "${w}hanging" to tw(-form.firstLine).toString() else "${w}firstLine" to tw(form.firstLine).toString(),
+                ),
+            )
+            val baseAlign = formOf("", false, null, null, baseR, baseP).alignment
+            setP("jc", if (form.alignment == baseAlign) null else OoxmlEdit.element("${w}jc", "${w}val" to form.alignment.ooxml))
+        }
+        if (pPr.childElements.isEmpty()) child(st, "pPr")?.let { st.removeChild(it) } else if (pPr.parent == null) OoxmlEdit.setOrdered(st, pPr, STYLE_ORDER)
+        if (rPr.childElements.isEmpty()) child(st, "rPr")?.let { st.removeChild(it) } else if (rPr.parent == null) OoxmlEdit.setOrdered(st, rPr, STYLE_ORDER)
+    }
+
+    /** [id] se basa (directa o indirectamente) en [other]: no se puede basar [other] en [id]. */
+    private fun basesOn(id: String, other: String): Boolean = styleSheet.chain(id).any { it.id == other }
+
+    /**
+     * Elimina un estilo propio, como Word: sus párrafos pasan a Normal, el texto con el estilo de
+     * carácter lo pierde y los estilos basados en él pasan a basarse en su base. Un paso de deshacer.
+     */
+    /**
+     * Sobrescribir con un estilo de otro tipo (Ocram, 2026-12-11): se borra el que tenía ese nombre
+     * (su texto pasa a Normal) y se crea el nuevo; un solo Ctrl+Z lo devuelve todo.
+     */
+    fun replaceStyle(oldId: String, editId: String?, form: StyleForm): String? {
+        val deleted = !oldId.startsWith(CONFIG_STYLE) && deleteStyle(oldId, force = true)
+        val id = saveStyle(editId, form, ignoreClash = true) ?: return null
+        if (deleted) undoStack.last().linked = true
+        return id
+    }
+
+    fun deleteStyle(id: String, force: Boolean = false): Boolean {
+        if (readOnly) return false
+        val st = styleElementById(id) ?: return false
+        if ((!force && !StyleNames.deletable(styleWordName(st))) || id == view.defaultParagraphStyleId) return false
+        val root = stylesXml() ?: return false
+        val parent = attr(child(st, "basedOn"), "val")
+        val s = selection
+        var steps = 0
+        // Primero el texto de cada parte (cuerpo, encabezados y pies) que lo use.
+        for (part in allRoots()) {
+            val refs = ArrayList<XmlElement>()
+            fun visit(e: XmlElement) {
+                if ((e.localName == "pStyle" || e.localName == "rStyle") && attr(e, "val") == id) refs += e
+                e.childElements.forEach(::visit)
+            }
+            visit(part)
+            if (refs.isEmpty()) continue
+            if (editIn(part, 0, part.children.size - 1) {
+                    for (r in refs) {
+                        val pr = r.parent ?: continue
+                        pr.removeChild(r)
+                        if (pr.childElements.isEmpty() && pr.attributes.isEmpty()) pr.parent?.removeChild(pr)
+                    }
+                    s
+                }
+            ) {
+                if (steps++ > 0) undoStack.last().linked = true
+            }
+        }
+        val ok = editIn(root, 0, root.children.size - 1) {
+            for (other in root.childElements.filter { it.localName == "style" }) {
+                child(other, "basedOn")?.takeIf { attr(it, "val") == id }?.let { b ->
+                    if (parent != null) b.setAttribute(b.attributes.first { it.localName == "val" }.name, parent) else other.removeChild(b)
+                }
+                child(other, "next")?.takeIf { attr(it, "val") == id }?.let { other.removeChild(it) }
+            }
+            root.removeChild(st)
+            s
+        }
+        if (ok && steps > 0) undoStack.last().linked = true
+        if (ok) extraParts += (document.pkg.parts.firstOrNull { it.xml?.root === root }?.name ?: "/word/styles.xml").removePrefix("/")
+        return ok
+    }
+
+    /**
+     * "Actualizar para que coincida con la selección" (RF-062, como Word): el estilo toma el formato
+     * del texto seleccionado y los párrafos de la selección pierden ese formato directo.
+     */
+    fun updateStyleToMatchSelection(id: String): Boolean {
+        val form = styleForm(id) ?: return false
+        val wanted = selectionForm(form)
+        val s = selection
+        val styleOk = saveStyle(id, wanted) != null
+        if (!styleOk) return false
+        // El formato directo de la selección ya está en el estilo: se quita, como Word.
+        val paraTags = if (form.character) emptySet() else setOf("jc", "ind", "spacing", "pBdr")
+        val runTags = setOf("rFonts", "sz", "szCs", "b", "bCs", "i", "iCs", "u", "color")
+        val cleaned = edit(selectionElements(s)) {
+            for (i in selectedIndices(s)) {
+                val p = element(i)
+                child(p, "pPr")?.let { pPr -> paraTags.forEach { OoxmlEdit.removeChild(pPr, it) } }
+                for (run in p.childElements.filter { it.localName == "r" }) {
+                    child(run, "rPr")?.let { rPr ->
+                        runTags.forEach { OoxmlEdit.removeChild(rPr, it) }
+                        if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+                    }
+                }
+            }
+            s
+        }
+        if (cleaned) undoStack.last().linked = true
+        select(s)
+        return true
+    }
+
+    /** Aplica un estilo de la lista: de párrafo a los párrafos de la selección, de carácter a la selección o la palabra. */
+    fun applyStyleById(id: String): Boolean {
+        val st = styleElementById(id) ?: return false
+        if (attr(st, "type") != "character") return applyStyle(styleWordName(st))
+        val s = selection
+        val range = if (s.isCollapsed) wordAt(s.focus) ?: return false else s
+        return edit(selectionElements(range)) {
+            for ((i, a, b) in segments(range)) {
+                val p = element(i)
+                for (run in isolateRuns(p, a, b)) {
+                    val pr = child(run, "rPr") ?: XmlElement("${ns(p)}rPr").also { run.addChild(it, 0) }
+                    OoxmlEdit.setOrdered(pr, OoxmlEdit.element("${ns(p)}rStyle", "${ns(p)}val" to id), OoxmlEdit.RPR_ORDER)
+                }
+            }
+            s
+        }
+    }
+
+    /** El estilo [id] como entrada de estilos.json (para documentos nuevos, RF-062). */
+    fun styleSpecOf(id: String): com.procesadortexto.shared.config.StyleSpec? {
+        val st = styleElementById(id) ?: return null
+        val f = styleForm(id) ?: return null
+        val word = styleWordName(st)
+        val config = stylesConfig.byWordName(word)
+        fun wordOf(ref: String?) = styleElementById(ref)?.let { styleWordName(it) }
+        val cm = 2.54f / 72f
+        return com.procesadortexto.shared.config.StyleSpec(
+            name = config?.name ?: f.name, wordName = word, font = f.font, sizePt = f.sizePt, bold = f.bold, italic = f.italic,
+            color = f.color, alignment = f.alignment.ooxml, lineSpacing = f.lineValue, spaceBeforePt = f.before, spaceAfterPt = f.after,
+            character = f.character, underline = f.underline,
+            indentLeftCm = kotlin.math.round(f.left * cm * 100f) / 100f, indentRightCm = kotlin.math.round(f.right * cm * 100f) / 100f,
+            firstLineCm = kotlin.math.round(f.firstLine * cm * 100f) / 100f, lineRule = f.lineRule,
+            borderTop = f.borderTop, borderBottom = f.borderBottom,
+            basedOn = wordOf(f.basedOn)?.takeIf { !it.equals("Normal", ignoreCase = true) },
+            next = when {
+                f.character -> null
+                f.next == null || f.next == id -> word.takeIf { it != "Normal" }
+                else -> wordOf(f.next)?.takeIf { !it.equals("Normal", ignoreCase = true) }
+            },
+        )
     }
 
     // ------------------------------------------------------------ Página y secciones (DOCX-007, RF-029, RF-030)
@@ -2870,7 +3528,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     /** Vínculo del documento: texto, dirección (web, correo) o marcador ("#nombre"), y su tramo. */
     data class HyperlinkInfo(val text: String, val address: String, val range: Selection)
 
-    private val mainPartName: String get() = document.mainPart.name
+    /** Parte que se está editando: el documento o el encabezado o pie abierto (RF-033). */
+    private val storyPartName: String get() = story ?: document.mainPart.name
 
     /** w:hyperlink que contiene [node] dentro del párrafo [p], o null. */
     private fun enclosingHyperlink(node: XmlElement, p: XmlElement): XmlElement? {
@@ -2895,7 +3554,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun addressOf(h: XmlElement): String {
         val id = h.attributes.firstOrNull { it.localName == "id" && it.prefix.isNotEmpty() && it.prefix != h.prefix }?.value
         val anchor = attr(h, "anchor")
-        val target = id?.let { rid -> document.pkg.relationships(mainPartName).firstOrNull { it.id == rid }?.target } ?: ""
+        val target = id?.let { rid -> document.pkg.relationships(storyPartName).firstOrNull { it.id == rid }?.target } ?: ""
         return when {
             anchor != null && target.isEmpty() -> "#$anchor"
             anchor != null -> "$target#$anchor"
@@ -2930,8 +3589,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (address.startsWith("#")) {
             h.setAttribute("${w}anchor", address.substring(1))
         } else {
-            val rid = document.pkg.addExternalRelationship(mainPartName, HYPERLINK_REL, address)
-            extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(mainPartName).removePrefix("/")
+            val rid = document.pkg.addExternalRelationship(storyPartName, HYPERLINK_REL, address)
+            extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(storyPartName).removePrefix("/")
             h.setAttribute("${relPrefix()}:id", rid)
         }
         h.setAttribute("${w}history", "1")
@@ -3045,6 +3704,823 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             if (p.descendantsAndSelf().any { it.localName == "bookmarkStart" && attr(it, "name") == name }) return DocPos(i, 0)
         }
         return null
+    }
+
+    // ------------------------------------------------------------ Títulos y referencias cruzadas (RF-043)
+
+    /** Qué muestra una referencia cruzada, como en el cuadro de Word. */
+    enum class RefContent { TEXT, LABEL_NUMBER, PAGE }
+
+    /** Elemento al que se puede hacer referencia: párrafo y texto que se ve en la lista. */
+    data class RefTarget(val paragraph: Int, val text: String, val element: XmlElement? = null)
+
+    /** Campo SEQ de un título: rótulo, párrafo, w:t de su resultado y run de su w:fldChar end. */
+    private class SeqField(val label: String, val p: XmlElement, val results: List<XmlElement>, val endRun: XmlElement?)
+
+    private class OpenField(val instr: StringBuilder = StringBuilder(), var separated: Boolean = false, val results: ArrayList<XmlElement> = ArrayList(), val beginRun: XmlElement? = null)
+
+    /** Campo complejo de [container]: instrucción, w:t de su resultado, run de su w:fldChar end y párrafo. */
+    private class FieldInfo(val instr: String, val results: List<XmlElement>, val endRun: XmlElement?, val p: XmlElement, val beginRun: XmlElement? = null) {
+        val parts: List<String> get() = instr.trim().split(Regex("\\s+"))
+        val kind: String get() = parts.firstOrNull()?.uppercase() ?: ""
+    }
+
+    /** Campos complejos (solo los de primer nivel) de cada párrafo de [container], en orden. */
+    private fun fieldsIn(container: XmlElement): List<FieldInfo> {
+        val out = ArrayList<FieldInfo>()
+        for (p in container.descendantsAndSelf().filter { it.localName == "p" }.toList()) {
+            val stack = ArrayList<OpenField>()
+            for (e in ownNodes(p)) {
+                when (e.localName) {
+                    "fldChar" -> when (attr(e, "fldCharType")) {
+                        "begin" -> stack += OpenField(beginRun = OoxmlEdit.runOf(e))
+                        "separate" -> stack.lastOrNull()?.separated = true
+                        "end" -> stack.removeLastOrNull()?.let { f -> if (stack.isEmpty()) out += FieldInfo(f.instr.toString(), f.results, OoxmlEdit.runOf(e), p, f.beginRun) }
+                    }
+                    "instrText" -> stack.lastOrNull()?.takeIf { !it.separated }?.instr?.append(OoxmlEdit.textOf(e))
+                    "t" -> if (stack.size == 1 && stack[0].separated) stack[0].results += e
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * [p] y sus descendientes sin entrar en los párrafos de otros cuadros de texto que tenga dentro
+     * (wps:txbx de un grupo, p. ej. el título de una imagen flotante, RF-043): esos son otro párrafo.
+     */
+    private fun ownNodes(p: XmlElement): Sequence<XmlElement> = sequence {
+        val stack = ArrayDeque<XmlElement>()
+        stack.addLast(p)
+        while (stack.isNotEmpty()) {
+            val e = stack.removeLast()
+            yield(e)
+            val kids = e.childElements
+            for (k in kids.indices.reversed()) kids[k].takeIf { it.localName != "p" && it.localName != "txbxContent" }?.let { stack.addLast(it) }
+        }
+    }
+
+    /** Campos SEQ de [container], en el orden del documento. */
+    private fun seqFields(container: XmlElement): List<SeqField> =
+        fieldsIn(container).filter { it.kind == "SEQ" && it.parts.size >= 2 }.map { SeqField(it.parts[1].trim('"'), it.p, it.results, it.endRun) }
+
+    /** Marcador al que apunta el campo REF o PAGEREF que hay en [pos] (Ctrl+clic lo sigue, como Word), o null. */
+    fun fieldBookmarkAt(pos: DocPos): String? {
+        val p = paragraphs.getOrNull(pos.paragraph)?.source?.element ?: return null
+        val fields = fieldsIn(p).filter { (it.kind == "REF" || it.kind == "PAGEREF") && it.parts.size >= 2 }
+        if (fields.isEmpty()) return null
+        val pieces = view.scan(p).pieces
+        for (f in fields) {
+            val ranges = pieces.filter { pc -> f.results.any { it === pc.node } }
+            if (ranges.isEmpty()) continue
+            if (pos.offset >= ranges.minOf { it.start } && pos.offset <= ranges.maxOf { it.end }) return f.parts[1]
+        }
+        return null
+    }
+
+    /** El cursor está en un campo que se puede actualizar (SEQ, REF o PAGEREF). */
+    fun inUpdatableField(pos: DocPos = selection.focus): Boolean {
+        val p = paragraphs.getOrNull(pos.paragraph)?.source?.element ?: return false
+        val pieces = view.scan(p).pieces
+        return fieldsIn(p).filter { it.kind in UPDATABLE_FIELDS }.any { f ->
+            val r = pieces.filter { pc -> f.results.any { it === pc.node } }
+            r.isNotEmpty() && pos.offset >= r.minOf { it.start } && pos.offset <= r.maxOf { it.end }
+        }
+    }
+
+    /** Texto que hay dentro del marcador [name] (como el resultado de un campo REF de Word), o null si no existe. */
+    private fun bookmarkText(name: String): String? {
+        val r = root ?: return null
+        val start = r.descendantsAndSelf().firstOrNull { it.localName == "bookmarkStart" && attr(it, "name") == name } ?: return null
+        val id = attr(start, "id")
+        val sb = StringBuilder()
+        var inside = false
+        for (e in r.descendantsAndSelf()) {
+            if (e === start) { inside = true; continue }
+            if (!inside) continue
+            if (e.localName == "bookmarkEnd" && attr(e, "id") == id) break
+            if (e.localName == "t") sb.append(OoxmlEdit.textOf(e))
+            else if (e.localName == "tab") sb.append(' ')
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * Actualizar campos (F9, RF-043): vuelve a numerar los títulos y pone al día las referencias
+     * cruzadas (REF con el texto del marcador, PAGEREF con su página). Un marcador que ya no existe
+     * deja el aviso de Word "¡Error! No se encuentra el origen de la referencia.". Un paso de deshacer.
+     */
+    fun updateFields(): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val b = body ?: return false
+        val pageOfParagraph = HashMap<Int, Int>()
+        for ((k, pg) in pages.withIndex()) for (item in pg.items) if (item is CaretLine) pageOfParagraph.putIfAbsent(item.paragraph, k + 1)
+        val s = selection
+        var changed = false
+        val ok = editIn(b, 0, b.children.size - 1) {
+            changed = renumberCaptions()
+            for (f in fieldsIn(b).filter { (it.kind == "REF" || it.kind == "PAGEREF") && it.parts.size >= 2 }) {
+                val name = f.parts[1]
+                // Un marcador que se ha quedado vacío (se borró el título al que apuntaba) cuenta como perdido:
+                // la referencia muestra el error en vez de desaparecer (revisión 8 de la 0.30.0).
+                val alive = !bookmarkText(name).isNullOrEmpty()
+                val value = if (!alive) null else if (f.kind == "PAGEREF") {
+                    bookmarkPosition(name)?.let { pos -> (pageOfParagraph[pos.paragraph] ?: 1).toString() }
+                } else {
+                    bookmarkText(name)
+                }
+                val first = f.results.firstOrNull() ?: continue
+                val text = value ?: REF_ERROR
+                if (OoxmlEdit.textOf(first) != text) { OoxmlEdit.setText(first, text); changed = true }
+                for (t in f.results.drop(1)) if (OoxmlEdit.textOf(t).isNotEmpty()) { OoxmlEdit.setText(t, ""); changed = true }
+                // En rojo y negrita mientras no se arregle o se elimine (Ocram, 2026-12-15).
+                if (markFieldError(first, value == null)) changed = true
+            }
+            s
+        }
+        // Ya estaba al día: sin paso de deshacer vacío.
+        if (ok && !changed) undoStack.removeLastOrNull()
+        return ok && changed
+    }
+
+    /**
+     * Cambia el nombre de un rótulo de título (Ilustración → Figura, RF-043): el texto delante del
+     * número y la instrucción { SEQ … } de todos sus títulos; las referencias se actualizan después.
+     */
+    fun renameCaptionLabel(old: String, new: String): Boolean {
+        val name = new.trim()
+        if (readOnly || name.isEmpty() || name.any { it.isWhitespace() } || name == old) return false
+        val b = body ?: return false
+        val fields = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 && it.parts[1].trim('"').equals(old, ignoreCase = true) }
+        if (fields.isEmpty()) return false
+        val s = selection
+        val ok = editIn(b, 0, b.children.size - 1) {
+            for (f in fields) relabel(f, old, name)
+            s
+        }
+        if (ok && updateFields()) undoStack.last().linked = true
+        return ok
+    }
+
+    /**
+     * Pone (o quita) el formato de error, rojo y negrita, al run del resultado [t] de una
+     * referencia cruzada. Solo quita el que puso la app: color FF0000 con negrita. true si cambia.
+     */
+    private fun markFieldError(t: XmlElement, error: Boolean): Boolean {
+        val run = OoxmlEdit.runOf(t) ?: return false
+        val w = ns(run)
+        val rPr = child(run, "rPr")
+        val red = rPr?.let { child(it, "color") }?.let { attr(it, "val")?.equals(ERROR_COLOR, ignoreCase = true) } == true
+        val bold = rPr?.let { child(it, "b") } != null
+        if (error) {
+            if (red && bold) return false
+            val pr = rPr ?: XmlElement("${w}rPr").also { run.addChild(it, 0) }
+            if (!bold) OoxmlEdit.setOrdered(pr, XmlElement("${w}b"), OoxmlEdit.RPR_ORDER)
+            if (!red) OoxmlEdit.setOrdered(pr, XmlElement("${w}color").also { it.setAttribute("${w}val", ERROR_COLOR) }, OoxmlEdit.RPR_ORDER)
+            return true
+        }
+        if (!(red && bold) || rPr == null) return false
+        child(rPr, "color")?.let { rPr.removeChild(it) }
+        child(rPr, "b")?.let { rPr.removeChild(it) }
+        if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+        return true
+    }
+
+    /** Vuelve a numerar los títulos (campos SEQ) de cada rótulo en el orden del documento. */
+    private fun renumberCaptions(): Boolean {
+        val b = body ?: return false
+        val counters = HashMap<String, Int>()
+        var changed = false
+        for (f in seqFields(b)) {
+            val n = (counters[f.label.lowercase()] ?: 0) + 1
+            counters[f.label.lowercase()] = n
+            val first = f.results.firstOrNull() ?: continue
+            // Texto escrito dentro del resultado por versiones anteriores (antes de la 0.29.0 lo
+            // escrito tras el número entraba en el campo): se saca detrás del campo para que
+            // actualizar no lo borre (revisión 6 de la 0.29.0).
+            val old = f.results.joinToString("") { OoxmlEdit.textOf(it) }
+            val extra = Regex("^\\s*[0-9]+(.*)$", RegexOption.DOT_MATCHES_ALL).find(old)?.groupValues?.get(1).orEmpty()
+            if (extra.isNotEmpty() && f.endRun != null) { moveOutOfField(f.endRun, f.results.last(), extra); changed = true }
+            if (OoxmlEdit.textOf(first) != n.toString()) { OoxmlEdit.setText(first, n.toString()); changed = true }
+            for (t in f.results.drop(1)) if (OoxmlEdit.textOf(t).isNotEmpty()) { OoxmlEdit.setText(t, ""); changed = true }
+        }
+        return changed
+    }
+
+    /** Run con [text] detrás del campo que acaba en [endRun] (y de los finales de marcador pegados a él). */
+    private fun moveOutOfField(endRun: XmlElement, styleFrom: XmlElement, text: String) {
+        val w = ns(endRun)
+        val run = OoxmlEdit.newRun(w, OoxmlEdit.runOf(styleFrom)?.let { child(it, "rPr") })
+        run.addChild(OoxmlEdit.newText(w, text))
+        if (endRun.parent == null) return
+        OoxmlEdit.insertAfter(afterBookmarkEnds(endRun), run)
+    }
+
+    /** [node] o el último w:bookmarkEnd que lo sigue sin nada en medio. */
+    private fun afterBookmarkEnds(node: XmlElement): XmlElement {
+        val parent = node.parent ?: return node
+        var after = node
+        while (true) {
+            val next = parent.children.getOrNull(parent.children.indexOf(after) + 1) as? XmlElement ?: break
+            if (next.localName != "bookmarkEnd") break
+            after = next
+        }
+        return after
+    }
+
+    /** Número que llevaría un título nuevo de [label] detrás del cursor (para la vista previa del cuadro). */
+    fun nextCaptionNumber(label: String, above: Boolean = false): Int {
+        val b = body ?: return 1
+        val top = paragraphs.getOrNull(selection.focus.paragraph)?.let { topLevel(element(selection.focus.paragraph)) } ?: return 1
+        val limit = b.indexOf(top) + if (above) 0 else 1
+        return 1 + seqFields(b).count { f -> f.label.equals(label, ignoreCase = true) && topLevel(f.p)?.let { b.indexOf(it) < limit } == true }
+    }
+
+    /**
+     * Insertar título (RF-043): párrafo con estilo Descripción debajo (o encima) del párrafo, la
+     * tabla o la imagen del cursor, con "Rótulo " + campo { SEQ Rótulo \* ARABIC } + [extra], como
+     * Word. Los títulos siguientes del mismo rótulo se renumeran.
+     */
+    fun insertCaption(label: String, extra: String, above: Boolean): Boolean {
+        if (readOnly || story != null || paragraphs.isEmpty()) return false
+        val b = body ?: return false
+        val top = topLevel(element(selection.focus.paragraph)) ?: return false
+        val idx = b.indexOf(top)
+        val styleId = withDefinitions { it.ensureCaptionStyle() }
+        val w = ns(b)
+        var created: XmlElement? = null
+        val s = selection
+        val ok = editIn(b, idx, b.children.size - 1) {
+            fun run(vararg c: XmlElement) = XmlElement("${w}r").apply { c.forEach { addChild(it) } }
+            fun fld(type: String) = OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to type)
+            val p = XmlElement("${w}p").apply {
+                if (styleId != null) addChild(XmlElement("${w}pPr").apply { addChild(OoxmlEdit.element("${w}pStyle", "${w}val" to styleId)) })
+                addChild(run(OoxmlEdit.newText(w, "$label ")))
+                addChild(run(fld("begin")))
+                addChild(run(XmlElement("${w}instrText").also { OoxmlEdit.setText(it, " SEQ $label \\* ARABIC ") }))
+                addChild(run(fld("separate")))
+                addChild(XmlElement("${w}r").apply {
+                    addChild(XmlElement("${w}rPr").apply { addChild(XmlElement("${w}noProof")) })
+                    addChild(OoxmlEdit.newText(w, "1"))
+                })
+                addChild(run(fld("end")))
+                if (extra.isNotEmpty()) addChild(run(OoxmlEdit.newText(w, extra)))
+            }
+            // Imagen seleccionada con más contenido en su párrafo (otra imagen detrás o delante, quizá
+            // tras un salto de línea): el párrafo se parte para que el título quede justo debajo (o
+            // encima) de ella, como pidió Ocram (2026-12-11).
+            val i = s.start.paragraph
+            val imageSelected = !s.isCollapsed && s.start.paragraph == s.end.paragraph && s.end.offset - s.start.offset == 1 &&
+                source(i).text.getOrNull(s.start.offset) == '\uFFFC' && element(i).parent === b
+            // Imagen flotante: el título va en un cuadro de texto agrupado con ella, para que se mueva
+            // con la imagen, como hace Word al agruparlos (revisión de la 0.30.1).
+            val floating = if (imageSelected) drawingAt(i, s.start.offset)?.takeIf { frameOf(it)?.localName == "anchor" } else null
+            if (floating != null) {
+                if (floating.descendantsAndSelf().any { it.localName == "txbxContent" }) {
+                    notice = "Esta imagen ya tiene un título."
+                    return@editIn null
+                }
+                groupWithCaption(floating, p, above, label.length + 3 + extra.length)
+                created = p
+                renumberCaptions()
+                return@editIn s
+            }
+            var at = idx + if (above) 0 else 1
+            if (imageSelected) {
+                val pe = element(i)
+                val len = paragraphLength(i)
+                if (!above && s.end.offset < len) {
+                    if (source(i).text.getOrNull(s.end.offset) == '\n') deleteInParagraph(pe, s.end.offset, s.end.offset + 1)
+                    splitRaw(RawPos(pe, s.end.offset, i))
+                    at = b.indexOf(pe)
+                } else if (above && s.start.offset > 0) {
+                    var cut = s.start.offset
+                    if (source(i).text.getOrNull(cut - 1) == '\n') { deleteInParagraph(pe, cut - 1, cut); cut-- }
+                    splitRaw(RawPos(pe, cut, i))
+                    at = b.indexOf(pe)
+                }
+            }
+            b.addChild(p, at)
+            created = p
+            renumberCaptions()
+            s
+        }
+        if (!ok) return false
+        val i = paragraphs.indexOfFirst { it.source?.element === created }
+        if (i >= 0) select(Selection(DocPos(i, paragraphLength(i))))
+        return true
+    }
+
+    /**
+     * Convierte la imagen flotante [d] (w:drawing con wp:anchor) en un grupo de Word (wpg:wgp) con
+     * la imagen y un cuadro de texto (wps:wsp/wps:txbx) con el párrafo [caption] debajo (o encima)
+     * de ella, dentro de mc:AlternateContent como lo escribe Word. El grupo se mueve y ajusta como
+     * una sola imagen. [chars] es la longitud aproximada del título, para el alto del cuadro.
+     */
+    private fun groupWithCaption(d: XmlElement, caption: XmlElement, above: Boolean, chars: Int) {
+        val anchor = frameOf(d) ?: return
+        val graphic = anchor.childElements.firstOrNull { it.localName == "graphic" } ?: return
+        val data = graphic.childElements.firstOrNull { it.localName == "graphicData" } ?: return
+        val pic = data.childElements.firstOrNull { it.localName == "pic" } ?: return
+        val extent = anchor.childElements.firstOrNull { it.localName == "extent" } ?: return
+        val cx = attr(extent, "cx")?.toLongOrNull() ?: return
+        val picH = attr(extent, "cy")?.toLongOrNull() ?: return
+        // Alto del cuadro: las líneas que ocupará el título con la letra de Descripción (9 pt).
+        val widthPt = cx / 12700f
+        val perLine = (widthPt / 4.6f).toInt().coerceAtLeast(1)
+        val lines = (chars + perLine - 1) / perLine
+        val boxH = (lines.coerceAtLeast(1) * 9f * 1.25f * 12700f + 3f * 12700f).roundToInt().toLong()
+        val totalH = picH + boxH
+        val a = prefixFor(A_NS, "a")
+        val wpg = prefixFor(WPG_NS, "wpg")
+        val wps = prefixFor(WPS_NS, "wps")
+        val mc = prefixFor(MC_NS, "mc")
+        fun e(n: String, vararg at: Pair<String, String>) = OoxmlEdit.element(n, *at)
+        fun xfrm(y: Long, h: Long, group: Boolean = false) = e("$a:xfrm").apply {
+            addChild(e("$a:off", "x" to "0", "y" to y.toString()))
+            addChild(e("$a:ext", "cx" to cx.toString(), "cy" to h.toString()))
+            if (group) {
+                addChild(e("$a:chOff", "x" to "0", "y" to "0"))
+                addChild(e("$a:chExt", "cx" to cx.toString(), "cy" to h.toString()))
+            }
+        }
+        // La imagen, dentro del grupo, en su sitio.
+        pic.childElements.firstOrNull { it.localName == "spPr" }?.let { spPr ->
+            spPr.childElements.firstOrNull { it.localName == "xfrm" }?.let { spPr.removeChild(it) }
+            spPr.addChild(xfrm(if (above) boxH else 0L, picH), 0)
+        }
+        val ids = allRoots().flatMap { it.descendantsAndSelf().filter { x -> x.localName == "docPr" || x.localName == "cNvPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        val boxId = ((ids.maxOrNull() ?: 0) + 1).toString()
+        val wsp = e("$wps:wsp").apply {
+            addChild(e("$wps:cNvPr", "id" to boxId, "name" to "Cuadro de texto $boxId"))
+            addChild(e("$wps:cNvSpPr", "txBox" to "1"))
+            addChild(e("$wps:spPr").apply {
+                addChild(xfrm(if (above) 0L else picH, boxH))
+                addChild(e("$a:prstGeom", "prst" to "rect").apply { addChild(e("$a:avLst")) })
+                addChild(e("$a:noFill"))
+                addChild(e("$a:ln").apply { addChild(e("$a:noFill")) })
+            })
+            addChild(e("$wps:txbx").apply {
+                addChild(XmlElement("${ns(caption)}txbxContent").apply { addChild(caption) })
+            })
+            addChild(e("$wps:bodyPr", "rot" to "0", "vert" to "horz", "wrap" to "square", "lIns" to "0", "tIns" to "0", "rIns" to "0", "bIns" to "0", "anchor" to "t", "anchorCtr" to "0").apply {
+                addChild(e("$a:spAutoFit"))
+            })
+        }
+        val group = e("$wpg:wgp").apply {
+            addChild(e("$wpg:cNvGrpSpPr"))
+            addChild(e("$wpg:grpSpPr").apply { addChild(xfrm(0L, totalH, group = true)) })
+            addChild(pic)
+            addChild(wsp)
+        }
+        data.setAttribute("uri", WPG_NS)
+        for (c in data.children.toList()) data.removeChild(c)
+        data.addChild(group)
+        extent.setAttribute(extent.attributes.first { it.localName == "cy" }.name, totalH.toString())
+        // Como Word: mc:AlternateContent con la opción que exige wpg.
+        val run = d.parent ?: return
+        if (run.localName != "Choice") {
+            val i = run.indexOf(d)
+            val alt = e("$mc:AlternateContent").apply {
+                addChild(e("$mc:Choice", "Requires" to wpg).apply { addChild(d) })
+            }
+            run.addChild(alt, i)
+        }
+    }
+
+    /** Deshace el grupo de imagen y título que contiene el párrafo [captionP]: queda la imagen sola. */
+    private fun ungroupCaption(captionP: XmlElement): Boolean {
+        val group = generateSequence(captionP) { it.parent }.firstOrNull { it.localName == "wgp" } ?: return false
+        val data = group.parent?.takeIf { it.localName == "graphicData" } ?: return false
+        val anchor = generateSequence(data) { it.parent }.firstOrNull { it.localName == "anchor" || it.localName == "inline" } ?: return false
+        val extent = anchor.childElements.firstOrNull { it.localName == "extent" } ?: return false
+        val pic = group.childElements.firstOrNull { it.localName == "pic" } ?: return false
+        val gx = group.childElements.firstOrNull { it.localName == "grpSpPr" }?.childElements?.firstOrNull { it.localName == "xfrm" }
+        val chExt = gx?.childElements?.firstOrNull { it.localName == "chExt" } ?: gx?.childElements?.firstOrNull { it.localName == "ext" }
+        val pxfrm = pic.childElements.firstOrNull { it.localName == "spPr" }?.childElements?.firstOrNull { it.localName == "xfrm" }
+        val pext = pxfrm?.childElements?.firstOrNull { it.localName == "ext" }
+        val ecx = attr(extent, "cx")?.toFloatOrNull() ?: return false
+        val ecy = attr(extent, "cy")?.toFloatOrNull() ?: return false
+        val sx = ecx / (chExt?.let { attr(it, "cx")?.toFloatOrNull() } ?: ecx)
+        val sy = ecy / (chExt?.let { attr(it, "cy")?.toFloatOrNull() } ?: ecy)
+        val w = ((pext?.let { attr(it, "cx")?.toFloatOrNull() } ?: ecx) * sx).roundToInt().toString()
+        val h = ((pext?.let { attr(it, "cy")?.toFloatOrNull() } ?: ecy) * sy).roundToInt().toString()
+        pxfrm?.childElements?.firstOrNull { it.localName == "off" }?.let { it.setAttribute("x", "0"); it.setAttribute("y", "0") }
+        pext?.let { it.setAttribute("cx", w); it.setAttribute("cy", h) }
+        data.removeChild(group)
+        data.setAttribute("uri", PIC_NS)
+        data.addChild(pic)
+        extent.setAttribute(extent.attributes.first { it.localName == "cx" }.name, w)
+        extent.setAttribute(extent.attributes.first { it.localName == "cy" }.name, h)
+        // Fuera de mc:AlternateContent: vuelve a ser un w:drawing normal.
+        val drawing = anchor.parent ?: return true
+        val choice = drawing.parent?.takeIf { it.localName == "Choice" } ?: return true
+        val alt = choice.parent?.takeIf { it.localName == "AlternateContent" } ?: return true
+        val run = alt.parent ?: return true
+        run.addChild(drawing, run.indexOf(alt))
+        run.removeChild(alt)
+        return true
+    }
+
+    /** Elementos a los que se puede hacer referencia: títulos del documento ("Título") o títulos de un rótulo. */
+    fun crossRefTargets(kind: String): List<RefTarget> {
+        if (kind == HEADING_KIND) return headings().map { RefTarget(it.paragraph, it.text) }
+        val b = body ?: return emptyList()
+        return seqFields(b).filter { it.label.equals(kind, ignoreCase = true) }.mapNotNull { f ->
+            val i = paragraphOf(f.p)
+            if (i >= 0) return@mapNotNull RefTarget(i, source(i).text.replace('\t', ' ').replace('\n', ' ').replace("\uFFFC", "").trim())
+            // Título en el cuadro de texto de una imagen flotante.
+            val host = hostParagraph(f.p).takeIf { it >= 0 } ?: return@mapNotNull null
+            RefTarget(host, paragraphText(f.p), f.p)
+        }
+    }
+
+    // ---------------------------------------- Gestores de títulos y referencias (RF-043, revisión de la 0.29.0)
+
+    /**
+     * Título del documento: rótulo, número que se ve, texto tras el número, párrafo y posición del
+     * número. [index] es su orden entre todos los títulos; [empty] marca los que no tienen texto
+     * visible (campos que quedaron al borrar un título con versiones anteriores).
+     */
+    data class CaptionEntry(
+        val index: Int, val label: String, val number: String, val text: String, val paragraph: Int,
+        val start: Int, val end: Int, val empty: Boolean,
+        /** Título en un cuadro de texto agrupado con una imagen flotante: [start]..[end] es la imagen. */
+        val boxed: Boolean = false,
+    ) {
+        val display: String get() = if (empty) "$label (título vacío)" else "$label $number$text".trim()
+    }
+
+    /** Referencia cruzada: campo REF o PAGEREF, lo que muestra y adónde apunta ([targetParagraph] null = destino perdido). */
+    data class RefEntry(
+        val index: Int, val paragraph: Int, val start: Int, val end: Int, val bookmark: String, val shown: String,
+        val content: RefContent, val targetParagraph: Int?, val targetText: String?, val targetKind: String?,
+    ) {
+        val broken: Boolean get() = targetParagraph == null
+    }
+
+    /** Aviso de Actualizar campos: dónde está ([paragraph], [offset]) y qué pasa. */
+    data class FieldProblem(val paragraph: Int, val offset: Int, val message: String)
+
+    /** Posición (inicio, fin) del resultado del campo [f] en el párrafo [i]. */
+    private fun fieldRange(i: Int, f: FieldInfo): Pair<Int, Int> {
+        val src = source(i)
+        val r = src.pieces.filter { pc -> f.results.any { it === pc.node } }
+        if (r.isNotEmpty()) return r.minOf { it.start } to r.maxOf { it.end }
+        // Resultado vacío: donde está el campo, tras el texto que lo precede.
+        val order = HashMap<XmlElement, Int>()
+        for ((k, e) in src.element.descendantsAndSelf().withIndex()) order[e] = k
+        val at = f.beginRun?.let { order[it] } ?: return src.length to src.length
+        val before = src.pieces.filter { (order[it.node] ?: Int.MAX_VALUE) < at }
+        val off = before.maxOfOrNull { it.end } ?: 0
+        return off to off
+    }
+
+    private fun paragraphOf(e: XmlElement): Int = paragraphs.indexOfFirst { it.source?.element === e }
+
+    /** Párrafo del documento donde está [p]: el suyo o, en un cuadro de texto, el de su ancla (-1 si ninguno). */
+    private fun hostParagraph(p: XmlElement): Int {
+        var n: XmlElement? = p
+        while (n != null) {
+            if (n.localName == "p") paragraphOf(n).let { if (it >= 0) return it }
+            n = n.parent
+        }
+        return -1
+    }
+
+    /** Posición, en el párrafo [i], del objeto (imagen flotante agrupada) que contiene [e]. */
+    private fun objectOffset(i: Int, e: XmlElement): Int {
+        val ancestors = generateSequence(e) { it.parent }.toList()
+        return source(i).pieces.firstOrNull { pc -> ancestors.any { it === pc.node } }?.start ?: 0
+    }
+
+    /** Texto de los w:t (y tabulaciones) de [p] sin sus cuadros de texto, a partir de [after] si se da. */
+    private fun xmlText(p: XmlElement, after: XmlElement? = null): String {
+        val sb = StringBuilder()
+        var on = after == null
+        for (e in ownNodes(p)) {
+            if (!on) { if (e === after) on = true; continue }
+            when (e.localName) {
+                "t" -> sb.append(OoxmlEdit.textOf(e))
+                "tab" -> if (e.parent?.localName == "r") sb.append(' ')
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Texto limpio de un párrafo, esté en el documento o en un cuadro de texto. */
+    private fun paragraphText(p: XmlElement): String {
+        val i = paragraphOf(p)
+        val raw = if (i >= 0) source(i).text else xmlText(p)
+        return raw.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim()
+    }
+
+    /** Todos los títulos (campos SEQ) del documento, en orden. */
+    fun captions(): List<CaptionEntry> {
+        val b = body ?: return emptyList()
+        val out = ArrayList<CaptionEntry>()
+        for ((k, f) in fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.withIndex()) {
+            if (paragraphOf(f.p) < 0) {
+                // Título en el cuadro de texto de una imagen flotante (se mueve con ella).
+                val host = hostParagraph(f.p).takeIf { it >= 0 } ?: continue
+                val at = objectOffset(host, f.p)
+                val number = f.results.joinToString("") { OoxmlEdit.textOf(it) }
+                val after = f.endRun?.let { xmlText(f.p, it) }.orEmpty().trimEnd()
+                out += CaptionEntry(k, f.parts[1].trim('"'), number, after, host, at, at + 1, empty = number.isBlank(), boxed = true)
+                continue
+            }
+            val i = paragraphOf(f.p)
+            val (a, z) = fieldRange(i, f)
+            val text = source(i).text
+            val after = text.substring(z).replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ')
+            val number = text.substring(a, z)
+            out += CaptionEntry(k, f.parts[1].trim('"'), number, after.trimEnd(), i, a, z, empty = number.isBlank())
+        }
+        return out
+    }
+
+    /** Título del párrafo de [pos] (el primero si hay varios), o null. */
+    fun captionAt(pos: DocPos = selection.focus): CaptionEntry? = captions().firstOrNull { it.paragraph == pos.paragraph }
+
+    private fun refContentOf(f: FieldInfo, bookmark: String, targetText: String?): RefContent = when {
+        f.kind == "PAGEREF" -> RefContent.PAGE
+        targetText == null -> RefContent.TEXT
+        else -> if (bookmarkText(bookmark) == targetText) RefContent.TEXT else RefContent.LABEL_NUMBER
+    }
+
+    /** w:p donde empieza el marcador [name] (también dentro de un cuadro de texto), o null. */
+    private fun bookmarkParagraph(name: String): XmlElement? {
+        val start = root?.descendantsAndSelf()?.firstOrNull { it.localName == "bookmarkStart" && attr(it, "name") == name } ?: return null
+        var n: XmlElement? = start.parent
+        while (n != null && n.localName != "p") n = n.parent
+        return n
+    }
+
+    /** Todas las referencias cruzadas (campos REF y PAGEREF a marcadores) del documento, en orden. */
+    fun crossReferences(): List<RefEntry> {
+        val b = body ?: return emptyList()
+        val seqParagraphs = seqFields(b).associate { it.p to it.label }
+        val out = ArrayList<RefEntry>()
+        for ((k, f) in fieldsIn(b).filter { (it.kind == "REF" || it.kind == "PAGEREF") && it.parts.size >= 2 }.withIndex()) {
+            val i = paragraphOf(f.p).takeIf { it >= 0 } ?: continue
+            val (a, z) = fieldRange(i, f)
+            val name = f.parts[1]
+            val target = bookmarkPosition(name)?.paragraph?.takeIf { !bookmarkText(name).isNullOrEmpty() }
+            // El párrafo del marcador: el del documento o el del cuadro de texto de una imagen.
+            val bp = target?.let { bookmarkParagraph(name) }
+            val kind = target?.let { t -> seqParagraphs[bp ?: element(t)] ?: HEADING_KIND }
+            val targetText = target?.let { t -> bp?.let { paragraphText(it) } ?: source(t).text.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim() }
+            out += RefEntry(k, i, a, z, name, source(i).text.substring(a, z), refContentOf(f, name, targetText), target, targetText, kind)
+        }
+        return out
+    }
+
+    /** Referencia cruzada que hay en [pos], o null. */
+    fun crossRefAt(pos: DocPos = selection.focus): RefEntry? =
+        crossReferences().firstOrNull { it.paragraph == pos.paragraph && pos.offset >= it.start && pos.offset <= it.end }
+
+    /** Referencias sin destino y títulos vacíos: lo que Actualizar campos no puede arreglar. */
+    fun fieldProblems(): List<FieldProblem> {
+        val out = ArrayList<FieldProblem>()
+        for (c in captions()) if (c.empty) out += FieldProblem(c.paragraph, c.start, "Título de ${c.label} vacío")
+        for (r in crossReferences()) if (r.broken) out += FieldProblem(r.paragraph, r.start, "Referencia sin destino (${r.shown.ifBlank { r.bookmark }})")
+        return out.sortedWith(compareBy({ it.paragraph }, { it.offset }))
+    }
+
+    /**
+     * Modifica el título [c]: rótulo (solo el de este título) y texto tras el número, y vuelve a
+     * numerar. Un paso de deshacer.
+     */
+    fun editCaption(c: CaptionEntry, label: String, text: String): Boolean {
+        if (readOnly || story != null) return false
+        val name = label.trim()
+        if (name.isEmpty() || name.any { it.isWhitespace() || it == '"' || it == '\\' }) return false
+        val b = body ?: return false
+        var steps = 0
+        if (!name.equals(c.label, ignoreCase = false)) {
+            val f = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.getOrNull(c.index) ?: return false
+            val s = selection
+            if (editIn(b, 0, b.children.size - 1) { relabel(f, c.label, name); s }) steps++
+        }
+        val cur = captions().getOrNull(c.index) ?: return steps > 0
+        if (cur.boxed) {
+            if (cur.text != text) {
+                val f = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.getOrNull(c.index) ?: return steps > 0
+                val top = topLevel(f.p) ?: return steps > 0
+                val i0 = b.indexOf(top)
+                val s = selection
+                if (editIn(b, i0, i0) { setTextAfterField(f, text); s }) { if (steps++ > 0) undoStack.last().linked = true }
+            }
+            if (steps > 0 && updateFields()) undoStack.last().linked = true
+            return steps > 0
+        }
+        val len = paragraphLength(cur.paragraph)
+        val now = source(cur.paragraph).text.substring(cur.end)
+        if (now != text) {
+            // Marcadores de "Todo el título" (referencias cruzadas de tipo texto): siguen abarcando el párrafo entero.
+            val p = element(cur.paragraph)
+            val whole = source(cur.paragraph).text.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim()
+            val wholeIds = p.descendantsAndSelf().filter { it.localName == "bookmarkStart" }
+                .filter { bm -> attr(bm, "name")?.let { bookmarkText(it) } == whole }.mapNotNull { attr(it, "id") }.toSet()
+            select(Selection(DocPos(cur.paragraph, cur.end), DocPos(cur.paragraph, len)))
+            val ok = if (text.isEmpty()) deleteSelection() else type(text)
+            if (ok) { if (steps++ > 0) undoStack.last().linked = true }
+            val ends = p.descendantsAndSelf().filter { it.localName == "bookmarkEnd" && attr(it, "id") in wholeIds }.toList()
+            if (ok && ends.isNotEmpty() && p.parent != null) {
+                val parent = p.parent!!
+                val i0 = parent.indexOf(p)
+                val sel = selection
+                if (editIn(parent, i0, i0) {
+                        for (e in ends) { e.parent?.removeChild(e); p.addChild(e) }
+                        sel
+                    }) undoStack.last().linked = true
+            }
+        }
+        if (steps > 0 && updateFields()) undoStack.last().linked = true
+        return steps > 0
+    }
+
+    /**
+     * Cambia lo que va detrás del campo [f] en su párrafo (título en un cuadro de texto) por [text]:
+     * los finales de marcador se quedan al final, para que "todo el título" lo siga abarcando.
+     */
+    private fun setTextAfterField(f: FieldInfo, text: String) {
+        val end = f.endRun ?: return
+        val p = end.parent ?: return
+        val w = ns(p)
+        val after = p.children.drop(p.indexOf(end) + 1).filterIsInstance<XmlElement>()
+        val ends = after.filter { it.localName == "bookmarkEnd" }
+        val style = after.firstOrNull { it.localName == "r" && child(it, "t") != null } ?: f.results.firstOrNull()?.let { OoxmlEdit.runOf(it) }
+        val rPr = style?.let { child(it, "rPr") }?.deepCopy()
+        for (e in after) if (e.localName == "r" || e.localName == "bookmarkEnd" || e.localName == "proofErr") p.removeChild(e)
+        if (text.isNotEmpty()) p.addChild(OoxmlEdit.newRun(w, rPr).apply { addChild(OoxmlEdit.newText(w, text)) })
+        for (e in ends) p.addChild(e)
+    }
+
+    /** Cambia el rótulo del campo SEQ [f] de [old] a [name]: instrucción y texto delante del número. */
+    private fun relabel(f: FieldInfo, old: String, name: String) {
+        val instrs = f.p.descendantsAndSelf().filter { it.localName == "instrText" }.toList()
+        instrs.firstOrNull { Regex("\\bSEQ\\s+\"?" + Regex.escape(old) + "\"?", RegexOption.IGNORE_CASE).containsMatchIn(OoxmlEdit.textOf(it)) }?.let { t ->
+            OoxmlEdit.setText(t, OoxmlEdit.textOf(t).replace(Regex("(SEQ\\s+)\"?" + Regex.escape(old) + "\"?", RegexOption.IGNORE_CASE), "$1$name"))
+        }
+        val texts = f.p.descendantsAndSelf().filter { it.localName == "t" }.toList()
+        val firstResult = f.results.firstOrNull() ?: f.beginRun
+        val before = texts.takeWhile { t -> firstResult == null || t !== firstResult }.let { all ->
+            // Solo los w:t anteriores al campo (no los de dentro ni los de después).
+            val order = f.p.descendantsAndSelf().toList()
+            val at = f.beginRun?.let { order.indexOf(it) } ?: Int.MAX_VALUE
+            all.filter { order.indexOf(it) < at }
+        }
+        before.lastOrNull { OoxmlEdit.textOf(it).trimEnd().endsWith(old, ignoreCase = true) }?.let { t ->
+            val v = OoxmlEdit.textOf(t)
+            val trimmed = v.trimEnd()
+            OoxmlEdit.setText(t, trimmed.dropLast(old.length) + name + v.substring(trimmed.length))
+        }
+    }
+
+    /**
+     * Elimina el título [c]: su párrafo si no tiene nada más (sin imágenes ni otro texto), o solo
+     * el rótulo y el número. Después vuelve a numerar.
+     */
+    fun deleteCaption(c: CaptionEntry): Boolean {
+        if (readOnly || story != null) return false
+        val b = body ?: return false
+        val f = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.getOrNull(c.index) ?: return false
+        if (c.boxed) {
+            // Título de una imagen flotante: se deshace el grupo y queda la imagen sola.
+            val top = topLevel(f.p) ?: return false
+            val i0 = b.indexOf(top)
+            val s = selection
+            val ok = editIn(b, i0, i0) { if (ungroupCaption(f.p)) s else null }
+            if (ok && updateFields()) undoStack.last().linked = true
+            return ok
+        }
+        val p = f.p
+        val parent = p.parent ?: return false
+        val src = source(c.paragraph)
+        val onlyCaption = src.text.none { it == '\uFFFC' } && parent.childElements.count { it.localName == "p" } > 1
+        val s = selection
+        val i0 = parent.indexOf(p)
+        val ok = editIn(parent, i0, i0) {
+            if (onlyCaption) parent.removeChild(p)
+            else {
+                // Rótulo delante del número ("Ilustración ") y el campo.
+                val order = p.descendantsAndSelf().toList()
+                val at = f.beginRun?.let { order.indexOf(it) } ?: -1
+                p.descendantsAndSelf().filter { it.localName == "t" && order.indexOf(it) < at }.toList()
+                    .lastOrNull { OoxmlEdit.textOf(it).trimEnd().endsWith(c.label, ignoreCase = true) }?.let { t ->
+                        val v = OoxmlEdit.textOf(t).trimEnd()
+                        OoxmlEdit.setText(t, v.dropLast(c.label.length))
+                    }
+                removeFieldRuns(f)
+            }
+            val n = c.paragraph.coerceAtMost(paragraphs.size - 1 - if (onlyCaption) 1 else 0).coerceAtLeast(0)
+            if (s.focus.paragraph == c.paragraph || s.anchor.paragraph == c.paragraph || onlyCaption) Selection(DocPos(n, 0)) else s
+        }
+        if (ok && updateFields()) undoStack.last().linked = true
+        return ok
+    }
+
+    /** Elimina la referencia cruzada [r] (el campo entero). */
+    fun deleteCrossReference(r: RefEntry): Boolean {
+        if (readOnly || story != null) return false
+        val b = body ?: return false
+        if (r.end > r.start) {
+            select(Selection(DocPos(r.paragraph, r.start), DocPos(r.paragraph, r.end)))
+            return deleteSelection()
+        }
+        val f = fieldsIn(b).filter { (it.kind == "REF" || it.kind == "PAGEREF") && it.parts.size >= 2 }.getOrNull(r.index) ?: return false
+        val parent = f.p.parent ?: return false
+        val i0 = parent.indexOf(f.p)
+        val s = selection
+        return editIn(parent, i0, i0) { removeFieldRuns(f); s }
+    }
+
+    /** Cambia la referencia cruzada [r] por otra a [target] con [content], en el mismo sitio. */
+    fun replaceCrossReference(r: RefEntry, kind: String, target: RefTarget, content: RefContent): Boolean {
+        if (!deleteCrossReference(r)) return false
+        select(Selection(DocPos(r.paragraph, r.start)))
+        val ok = insertCrossReference(kind, target, content)
+        if (ok) undoStack.last().linked = true
+        return ok
+    }
+
+    /** Rótulos de título que hay en el documento, además de los de Word. */
+    fun captionLabels(): List<String> {
+        val used = body?.let { b -> seqFields(b).map { it.label } }.orEmpty()
+        return (CAPTION_LABELS + used).distinctBy { it.lowercase() }
+    }
+
+    /**
+     * Referencia cruzada (RF-043): campo REF (o PAGEREF) en el cursor hacia un marcador _Ref
+     * oculto alrededor del título o del rótulo y número, con el resultado ya puesto, como Word.
+     */
+    fun insertCrossReference(kind: String, target: RefTarget, content: RefContent): Boolean {
+        if (readOnly || story != null || paragraphs.isEmpty()) return false
+        val b = body ?: return false
+        val tp = target.element ?: element(target.paragraph)
+        val s = selection
+        val at = s.start
+        val cur = element(at.paragraph)
+        val tops = listOfNotNull(topLevel(tp), topLevel(cur)).map { b.indexOf(it) }
+        if (tops.size < 2) return false
+        val labelOnly = kind != HEADING_KIND && content == RefContent.LABEL_NUMBER
+        val seq = if (kind != HEADING_KIND) seqFields(tp).firstOrNull() else null
+        val result = when (content) {
+            RefContent.TEXT -> target.text
+            RefContent.LABEL_NUMBER -> if (seq != null) "${seq.label} ${seq.results.joinToString("") { OoxmlEdit.textOf(it) }}" else target.text
+            RefContent.PAGE -> {
+                var page = 1
+                for ((k, pg) in pages.withIndex()) if (pg.items.any { it is CaretLine && it.paragraph == target.paragraph }) { page = k + 1; break }
+                page.toString()
+            }
+        }
+        val ok = editIn(b, tops.min(), tops.max()) {
+            val name = refBookmark(tp, if (labelOnly) seq?.endRun else null)
+            val instr = if (content == RefContent.PAGE) " PAGEREF $name \\h " else " REF $name \\h "
+            val pos = insertNodesRaw(raw(at), emptyList(), 0, emptyList())
+            val holder = lastInsertedRun ?: return@editIn null
+            val w = ns(cur)
+            val rPr = child(holder, "rPr")
+            fun run(vararg c: XmlElement) = OoxmlEdit.newRun(w, rPr).apply { c.forEach { addChild(it) } }
+            fun fld(type: String) = OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to type)
+            for (r in listOf(
+                run(fld("begin")),
+                run(XmlElement("${w}instrText").also { OoxmlEdit.setText(it, instr) }),
+                run(fld("separate")),
+                run(OoxmlEdit.newText(w, result)),
+                run(fld("end")),
+            )) OoxmlEdit.insertBefore(holder, r)
+            holder.parent?.removeChild(holder)
+            Selection(DocPos(pos.index, at.offset + result.length))
+        }
+        return ok
+    }
+
+    /**
+     * Marcador _Ref oculto en [p]: desde el principio del párrafo hasta el final, o hasta [endRun]
+     * (rótulo y número solamente). Si ya hay uno igual, se reutiliza.
+     */
+    private fun refBookmark(p: XmlElement, endRun: XmlElement?): String {
+        val w = ns(p)
+        val starts = p.childElements.filter { it.localName == "bookmarkStart" && attr(it, "name")?.startsWith("_Ref") == true }
+        for (st in starts) {
+            val end = p.childElements.firstOrNull { it.localName == "bookmarkEnd" && attr(it, "id") == attr(st, "id") } ?: continue
+            val prev = p.children.getOrNull(p.indexOf(end) - 1)
+            val matches = if (endRun != null) prev === endRun else p.childElements.lastOrNull { it.localName != "bookmarkEnd" } === prev
+            if (matches) return attr(st, "name")!!
+        }
+        val all = root!!.descendantsAndSelf().filter { it.localName == "bookmarkStart" }.toList()
+        val id = (all.mapNotNull { attr(it, "id")?.toIntOrNull() }.maxOrNull() ?: -1) + 1
+        val names = all.mapNotNull { attr(it, "name") }.toSet()
+        var name: String
+        do {
+            name = "_Ref" + (100000000 + (revision * 7919 + ++bookmarkCounter * 104729) % 900000000)
+        } while (name in names)
+        p.addChild(OoxmlEdit.element("${w}bookmarkStart", "${w}id" to id.toString(), "${w}name" to name), child(p, "pPr")?.let { p.indexOf(it) + 1 } ?: 0)
+        val end = OoxmlEdit.element("${w}bookmarkEnd", "${w}id" to id.toString())
+        if (endRun != null && endRun.parent === p) OoxmlEdit.insertAfter(endRun, end) else p.addChild(end)
+        return name
     }
 
     // ------------------------------------------------------------ Índice (RF-018, DOCX-012)
@@ -3317,11 +4793,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         var k = 1
         while (pkg.part("/word/media/image$k.${format.extension}") != null) k++
         val partName = "/word/media/image$k.${format.extension}"
-        pkg.addPart(partName, format.contentType, bytes, mainPartName, "$REL_NS/image")
-        val rid = pkg.relationships(mainPartName).first { it.targetPartName.equals(partName, ignoreCase = true) }.id
+        pkg.addPart(partName, format.contentType, bytes, storyPartName, "$REL_NS/image")
+        val rid = pkg.relationships(storyPartName).first { it.targetPartName.equals(partName, ignoreCase = true) }.id
         extraParts += partName.removePrefix("/")
         extraParts += "[Content_Types].xml"
-        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(mainPartName).removePrefix("/")
+        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(storyPartName).removePrefix("/")
         val s = selection
         return edit(selectionElements(s)) {
             val pos = deleteSelectionRaw(s) ?: return@edit null
@@ -3333,7 +4809,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun drawingElement(w: String, rid: String, width: Float, height: Float, name: String): XmlElement {
         val wp = prefixFor(WP_NS, "wp")
         val r = relPrefix()
-        val all = root!!.descendantsAndSelf().filter { it.localName == "docPr" }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        val all = allRoots().flatMap { it.descendantsAndSelf().filter { e -> e.localName == "docPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
         val id = ((all.maxOrNull() ?: 0) + 1).toString()
         val cx = emu(width)
         val cy = emu(height)
@@ -3671,7 +5147,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun contourOf(d: XmlElement): List<Pair<Int, Int>> {
         val blip = d.descendantsAndSelf().firstOrNull { it.localName == "blip" }
         val rid = blip?.attributes?.firstOrNull { it.localName == "embed" }?.value
-        val name = rid?.let { r -> document.pkg.relationships(mainPartName).firstOrNull { it.id == r }?.targetPartName }
+        val name = rid?.let { r -> document.pkg.relationships(storyPartName).firstOrNull { it.id == r }?.targetPartName }
         val bytes = name?.let { document.pkg.part(it)?.originalContent }
         val r = d.descendantsAndSelf().firstOrNull { it.localName == "srcRect" }
         fun frac(n: String) = (attr(r, n)?.toFloatOrNull() ?: 0f) / 100000f
@@ -3911,7 +5387,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun pasteDrawing(copy: XmlElement): Boolean {
         if (readOnly || paragraphs.isEmpty()) return false
         val d = copy.deepCopy()
-        val all = root!!.descendantsAndSelf().filter { it.localName == "docPr" }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        val all = allRoots().flatMap { it.descendantsAndSelf().filter { e -> e.localName == "docPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
         d.descendantsAndSelf().firstOrNull { it.localName == "docPr" }?.let { dp ->
             val id = ((all.maxOrNull() ?: 0) + 1).toString()
             dp.setAttribute(dp.attributes.first { it.localName == "id" }.name, id)
@@ -3939,7 +5415,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val d = drawingAt(img.paragraph, img.offset) ?: return null
         val blip = d.descendantsAndSelf().firstOrNull { it.localName == "blip" } ?: return null
         val rid = blip.attributes.firstOrNull { it.localName == "embed" }?.value ?: return null
-        val name = document.pkg.relationships(mainPartName).firstOrNull { it.id == rid }?.targetPartName ?: return null
+        val name = document.pkg.relationships(storyPartName).firstOrNull { it.id == rid }?.targetPartName ?: return null
         return document.pkg.part(name)?.originalContent
     }
 
@@ -4079,9 +5555,592 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return n
     }
 
+    // ------------------------------------------------------------ Encabezados y pies (RF-033, DOCX-007)
+
+    /** Parte del paquete a la que pertenece [node]: null = el documento. */
+    private fun partOf(node: XmlElement): String? {
+        var top = node
+        while (true) top = top.parent ?: break
+        if (top === mainRoot) return null
+        story?.let { if (storyRootOf(it) === top) return it }
+        return document.pkg.parts.firstOrNull { it.name.endsWith(".xml") && it.xml?.root === top }?.name
+    }
+
+    private fun allRoots(): List<XmlElement> = listOfNotNull(mainRoot) + listOfNotNull(notesPart?.let { storyRootOf(it) }, endnotesPart?.let { storyRootOf(it) }) + model.let { m ->
+        sectionSetups(m).flatMap { listOf(it.headers.default, it.headers.first, it.headers.even, it.footers.default, it.footers.first, it.footers.even) }
+            .filterNotNull().map { it.partName }.distinct().mapNotNull { storyRootOf(it) }
+    }
+
+    private fun sectionSetups(m: DocumentModel): List<SectionSetup> =
+        m.blocks.mapNotNull { (it as? Paragraph)?.sectionEnd } + m.finalSection
+
+    /** Encabezado o pie del documento con ese nombre de parte. */
+    fun headerFooter(part: String): HeaderFooter? {
+        for (sec in sectionSetups(model)) {
+            for (hf in listOf(sec.headers.default, sec.headers.first, sec.headers.even, sec.footers.default, sec.footers.first, sec.footers.even)) {
+                if (hf?.partName == part) return hf
+            }
+        }
+        return null
+    }
+
+    /** Se edita un encabezado (true), un pie (false) o el cuerpo (null). */
+    val storyIsHeader: Boolean? get() = story?.takeIf { !editingNotes }?.let { storyRootOf(it)?.localName == "hdr" }
+
+    /** Contenido de una parte que se edita en su sitio: un encabezado o pie, o las notas al pie. */
+    private fun storyBlocks(part: String): List<Block>? =
+        headerFooter(part)?.blocks ?: model.footnotes?.takeIf { it.partName == part }?.blocks
+            ?: model.endnotes?.takeIf { it.partName == part }?.blocks
+
+    // ------------------------------------------------------------ Notas al pie (RF-038, DOCX-011)
+
+    /** Parte de las notas al pie (footnotes.xml), o null. */
+    val notesPart: String? get() = model.footnotes?.partName
+
+    /** Parte de las notas al final (endnotes.xml), o null. */
+    val endnotesPart: String? get() = model.endnotes?.partName
+
+    /** Se están escribiendo las notas al pie o al final (en su sitio). */
+    val editingNotes: Boolean get() = story != null && (story == notesPart || story == endnotesPart)
+
+    /** Se están escribiendo las notas al final. */
+    val editingEndnotes: Boolean get() = story != null && story == endnotesPart
+
+    /**
+     * Pasa a escribir en las notas al pie (o al final, con [endnote]), como el doble clic de Word
+     * en una nota: con el cursor al final de la nota [id] (o en el punto [at] de las notas, si se da).
+     */
+    fun enterNotes(id: String? = null, at: DocPos? = null, endnote: Boolean = false): Boolean {
+        val part = (if (endnote) endnotesPart else notesPart) ?: return false
+        if (story == null) bodySelection = selection
+        story = part
+        pending = emptyMap()
+        lastTyping = false
+        refresh()
+        val target = at ?: id?.let { noteEnd(it, endnote) } ?: DocPos(0, 0)
+        selection = Selection(clamp(target))
+        return true
+    }
+
+    /** Final del texto de la nota [id] en las notas al pie (o al final). */
+    private fun noteEnd(id: String, endnote: Boolean): DocPos? {
+        val blocks = (if (endnote) model.endnotes else model.footnotes)?.notes?.get(id) ?: return null
+        val last = flatten(blocks).lastOrNull()?.source ?: return null
+        val i = paragraphs.indexOfFirst { it.source?.element === last.element }
+        return if (i < 0) null else DocPos(i, last.length)
+    }
+
+    /**
+     * footnotes.xml o endnotes.xml del documento ([tag] = footnote o endnote); si no tiene, se crea
+     * como Word (notas de separación y footnotePr / endnotePr en settings.xml).
+     */
+    private fun ensureNotesPart(tag: String): XmlElement? {
+        (if (tag == "endnote") endnotesPart else notesPart)?.let { return storyRootOf(it) }
+        val main = mainRoot ?: return null
+        val pkg = document.pkg
+        val name = "/word/${tag}s.xml"
+        if (pkg.part(name) != null) return null
+        val w = ns(main)
+        val decl = main.attributes.filter { it.name.startsWith("xmlns") || it.localName == "Ignorable" }
+            .joinToString(" ") { "${it.name}=\"${it.value.replace("&", "&amp;").replace("\"", "&quot;")}\"" }
+        val sep = "<${w}pPr><${w}spacing ${w}after=\"0\" ${w}line=\"240\" ${w}lineRule=\"auto\"/></${w}pPr>"
+        val xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<${w}${tag}s $decl>" +
+            "<${w}$tag ${w}type=\"separator\" ${w}id=\"-1\"><${w}p>$sep<${w}r><${w}separator/></${w}r></${w}p></${w}$tag>" +
+            "<${w}$tag ${w}type=\"continuationSeparator\" ${w}id=\"0\"><${w}p>$sep<${w}r><${w}continuationSeparator/></${w}r></${w}p></${w}$tag>" +
+            "</${w}${tag}s>"
+        pkg.addPart(name, "application/vnd.openxmlformats-officedocument.wordprocessingml.${tag}s+xml", xml.encodeToByteArray(), document.mainPart.name, "$REL_NS/${tag}s")
+        extraParts += name.removePrefix("/")
+        extraParts += "[Content_Types].xml"
+        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(document.mainPart.name).removePrefix("/")
+        // Word anota en settings.xml cuáles son las notas de separación.
+        val settingsPart = pkg.relationships(document.mainPart.name).firstOrNull { it.type.endsWith("/settings") && !it.isExternal }
+            ?.targetPartName?.let { pkg.part(it) }
+        settingsPart?.xml?.root?.let { root ->
+            if (child(root, "${tag}Pr") == null) {
+                val sw = ns(root)
+                val pr = XmlElement("${sw}${tag}Pr")
+                pr.addChild(OoxmlEdit.element("${sw}$tag", "${sw}id" to "-1"))
+                pr.addChild(OoxmlEdit.element("${sw}$tag", "${sw}id" to "0"))
+                OoxmlEdit.setOrdered(root, pr, SETTINGS_ORDER)
+                extraParts += settingsPart.name.removePrefix("/")
+            }
+        }
+        return pkg.part(name)?.xml?.root
+    }
+
+    /**
+     * Insertar nota al pie (Referencias > Insertar nota al pie, RF-038), como Word: la llamada
+     * (w:footnoteReference con el estilo Ref. de nota al pie) va en el cursor, la nota nueva en
+     * footnotes.xml con su número (w:footnoteRef) y un espacio, y el cursor pasa a escribirla.
+     * Los números se ponen solos por orden en el texto. Un paso de deshacer.
+     */
+    fun insertFootnote(): Boolean = insertNote("footnote")
+
+    /**
+     * Insertar nota al final (Ctrl+Alt+D, RF-038): igual que la nota al pie, en endnotes.xml
+     * (w:endnoteReference / w:endnoteRef); se ve al final del documento, numerada i, ii, iii.
+     */
+    fun insertEndnote(): Boolean = insertNote("endnote")
+
+    private fun insertNote(tag: String): Boolean {
+        if (readOnly || story != null || paragraphs.isEmpty()) return false
+        val end = tag == "endnote"
+        val root = ensureNotesPart(tag) ?: return false
+        val (textStyle, refStyle) = withDefinitions { if (end) it.ensureEndnoteStyles() else it.ensureFootnoteStyles() }
+        val id = ((root.childElements.filter { it.localName == tag }.mapNotNull { attr(it, "id")?.toIntOrNull() }.maxOrNull() ?: 0) + 1)
+            .coerceAtLeast(1).toString()
+        val s = selection
+        val at = if (s.isCollapsed) s else Selection(s.end)
+        val inserted = edit(selectionElements(at)) {
+            val pos = raw(at.focus)
+            val w = ns(pos.p)
+            val ref = OoxmlEdit.element("${w}${tag}Reference", "${w}id" to id)
+            val after = insertNodesRaw(pos, listOf(ref), 1, emptyList())
+            val run = ref.parent ?: return@edit null
+            child(run, "rPr")?.let { run.removeChild(it) }
+            refStyle?.let { run.addChild(XmlElement("${w}rPr").apply { addChild(OoxmlEdit.element("${w}rStyle", "${w}val" to it)) }, 0) }
+            Selection(after.docPos)
+        }
+        if (!inserted) return false
+        val bodyAfter = selection
+        val w = ns(root)
+        val ok = editIn(root, 0, root.children.size - 1) {
+            val note = OoxmlEdit.element("${w}$tag", "${w}id" to id)
+            val p = XmlElement("${w}p")
+            textStyle?.let { p.addChild(XmlElement("${w}pPr").apply { addChild(OoxmlEdit.element("${w}pStyle", "${w}val" to it)) }) }
+            val r1 = XmlElement("${w}r")
+            refStyle?.let { r1.addChild(XmlElement("${w}rPr").apply { addChild(OoxmlEdit.element("${w}rStyle", "${w}val" to it)) }) }
+            r1.addChild(XmlElement("${w}${tag}Ref"))
+            p.addChild(r1)
+            p.addChild(XmlElement("${w}r").apply { addChild(OoxmlEdit.newText(w, " ")) })
+            note.addChild(p)
+            root.addChild(note)
+            bodyAfter
+        }
+        if (!ok) return false
+        undoStack.last().linked = true
+        extraParts += ((if (end) endnotesPart else notesPart) ?: "/word/${tag}s.xml").removePrefix("/")
+        enterNotes(id, endnote = end)
+        bodySelection = bodyAfter
+        return true
+    }
+
+    /** Ids de las notas ([tag] = footnote o endnote) cuyas llamadas hay en [nodes] (para quitarlas con su llamada). */
+    private fun noteIdsIn(nodes: List<XmlElement>, tag: String): Set<String> =
+        nodes.flatMap { n -> n.descendantsAndSelf().filter { it.localName == "${tag}Reference" }.mapNotNull { attr(it, "id") }.toList() }.toSet()
+
+    /** Quita de su parte las notas [ids] que ya no tienen llamada (como Word al borrar la llamada). */
+    private fun dropOrphanNotes(ids: Set<String>, tag: String) {
+        if (ids.isEmpty()) return
+        val root = (if (tag == "endnote") endnotesPart else notesPart)?.let { storyRootOf(it) } ?: return
+        val main = mainRoot ?: return
+        val still = main.descendantsAndSelf().filter { it.localName == "${tag}Reference" }.mapNotNull { attr(it, "id") }.toSet()
+        val gone = ids - still
+        val doomed = root.childElements.filter { it.localName == tag && attr(it, "id") in gone }
+        if (doomed.isEmpty()) return
+        val sel = selection
+        if (editIn(root, 0, root.children.size - 1) { doomed.forEach { root.removeChild(it) }; sel }) undoStack.last().linked = true
+    }
+
+    /** Página donde se ve el encabezado o pie que se edita. */
+    private fun storyPageIndex(): Int {
+        val st = story ?: return -1
+        if (pages.getOrNull(storyPage)?.stories?.any { it.partName == st } == true) return storyPage
+        return pages.indexOfFirst { pg -> pg.stories.any { it.partName == st } }
+    }
+
+    private var caretPagesCache: Pair<Int, List<PageLayout>>? = null
+
+    /**
+     * Páginas para el cursor y los clics: las del documento o, al editar un encabezado o pie,
+     * solo sus líneas en la página donde se edita.
+     */
+    val caretPages: List<PageLayout>
+        get() {
+            val st = story ?: return pages
+            val key = revision * 4096 + storyPage
+            caretPagesCache?.takeIf { it.first == key }?.let { return it.second }
+            val k = storyPageIndex()
+            val out = pages.mapIndexed { i, p ->
+                // Las notas al pie se escriben en todas las páginas donde están.
+                val area = if (editingEndnotes) p.endnotes else if (editingNotes) p.notes else if (i == k) p.stories.firstOrNull { it.partName == st } else null
+                PageLayout(p.width, p.height, area?.items ?: emptyList(), p.contentLeft, p.contentRight)
+            }
+            caretPagesCache = key to out
+            return out
+        }
+
+    private var bodySelection: Selection? = null
+
+    /**
+     * Abre el encabezado (o pie) de la página [page] para escribir en él, como el doble clic de
+     * Word. Si la página no tiene, lo crea vacío con el estilo Encabezado o Pie de página.
+     */
+    fun enterStory(page: Int, header: Boolean): Boolean {
+        if (readOnly) return false
+        val pg = pages.getOrNull(page) ?: return false
+        val existing = pg.stories.firstOrNull { it.header == header }?.partName
+        if (story != null && existing == story) {
+            storyPage = page
+            revision++
+            return true
+        }
+        if (story == null) bodySelection = selection
+        val wasStory = story
+        story = null
+        val part = existing ?: createStory(pg.section, header, pg.storyKind)
+        if (part == null) {
+            story = wasStory
+            return false
+        }
+        story = part
+        storyPage = page
+        pending = emptyMap()
+        lastTyping = false
+        refresh()
+        selection = Selection(DocPos(0, 0))
+        return true
+    }
+
+    /** Cierra el encabezado o pie y vuelve al cuerpo, con el cursor donde estaba. */
+    fun exitStory() {
+        if (story == null) return
+        story = null
+        pending = emptyMap()
+        lastTyping = false
+        refresh()
+        val b = bodySelection ?: Selection(firstPosition())
+        selection = Selection(clamp(b.anchor), clamp(b.focus))
+    }
+
+    /** w:sectPr de la sección número [section] (en orden; la última es la del cuerpo). */
+    private fun sectPrOfSection(section: Int): XmlElement? {
+        val body = mainRoot?.childElements?.firstOrNull { it.localName == "body" } ?: return null
+        val list = body.childElements.filter { it.localName == "p" }.mapNotNull { p -> child(p, "pPr")?.let { child(it, "sectPr") } }
+        val last = body.childElements.lastOrNull { it.localName == "sectPr" }
+            ?: XmlElement("${ns(body)}sectPr").also { body.addChild(it) }
+        return (list + last).getOrNull(section) ?: last
+    }
+
+    /** Crea un encabezado o pie vacío como Word (parte, relación y w:headerReference). Devuelve su parte. */
+    private fun createStory(section: Int, header: Boolean, kind: String): String? {
+        val main = mainRoot ?: return null
+        val sect = sectPrOfSection(section) ?: return null
+        val pkg = document.pkg
+        val base = if (header) "header" else "footer"
+        var k = 1
+        while (pkg.part("/word/$base$k.xml") != null) k++
+        val name = "/word/$base$k.xml"
+        val setup = sectionSetups(model).getOrNull(section) ?: model.finalSection
+        val styleId = withDefinitions { it.ensureHeaderFooterStyle(header, (setup.contentWidth * 20f).roundToInt()) }
+        val w = ns(main)
+        val decl = main.attributes.filter { it.name.startsWith("xmlns") || it.localName == "Ignorable" }
+            .joinToString(" ") { "${it.name}=\"${it.value.replace("&", "&amp;").replace("\"", "&quot;")}\"" }
+        val tag = if (header) "hdr" else "ftr"
+        val style = styleId?.let { "<${w}pPr><${w}pStyle ${w}val=\"$it\"/></${w}pPr>" } ?: ""
+        val xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<$w$tag $decl><${w}p>$style</${w}p></$w$tag>"
+        val type = "application/vnd.openxmlformats-officedocument.wordprocessingml.$base+xml"
+        pkg.addPart(name, type, xml.encodeToByteArray(), document.mainPart.name, "$REL_NS/$base")
+        val rid = pkg.relationships(document.mainPart.name).first { it.targetPartName.equals(name, ignoreCase = true) }.id
+        extraParts += name.removePrefix("/")
+        extraParts += "[Content_Types].xml"
+        extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(document.mainPart.name).removePrefix("/")
+        val r = relPrefix()
+        val owner = sect.parent?.takeIf { it.localName == "pPr" }?.parent ?: sect
+        val s = selection
+        val ok = edit(listOf(owner)) {
+            val sw = ns(sect)
+            val ref = OoxmlEdit.element("$sw${base}Reference", "${sw}type" to kind, "$r:id" to rid)
+            // Las referencias van antes que todo lo demás; la del mismo tipo se sustituye.
+            sect.childElements.firstOrNull { it.localName == "${base}Reference" && (attr(it, "type") ?: "default") == kind }?.let { sect.removeChild(it) }
+            val at = sect.children.indexOfFirst { it is XmlElement && it.localName != "headerReference" && it.localName != "footerReference" }
+            sect.addChild(ref, if (at < 0) sect.children.size else at)
+            s
+        }
+        return name.takeIf { ok }
+    }
+
+    /** Sección de la página donde se edita el encabezado o pie, o la del cursor en el cuerpo. */
+    private fun storySectPr(): XmlElement? =
+        if (story != null) pages.getOrNull(storyPageIndex())?.let { sectPrOfSection(it.section) } else sectPrAtCursor()
+
+    /** ¿La sección tiene primera página diferente (w:titlePg)? */
+    fun differentFirstPage(): Boolean =
+        storySectPr()?.let { child(it, "titlePg") }?.let { attr(it, "val") !in setOf("0", "false", "off") } == true
+
+    fun differentOddEven(): Boolean = model.evenAndOddHeaders
+
+    /** Primera página diferente (w:titlePg en la sección), como la casilla de Word. */
+    fun setDifferentFirstPage(on: Boolean): Boolean {
+        if (readOnly || differentFirstPage() == on) return false
+        val sect = storySectPr() ?: return false
+        val owner = sect.parent?.takeIf { it.localName == "pPr" }?.parent ?: sect
+        val s = selection
+        val ok = edit(listOf(owner)) {
+            if (on) OoxmlEdit.setOrdered(sect, XmlElement("${ns(sect)}titlePg"), OoxmlEdit.SECTPR_ORDER)
+            else OoxmlEdit.removeChild(sect, "titlePg")
+            s
+        }
+        if (ok) {
+            reenterStory()
+            keepPageNumbers()
+        }
+        return ok
+    }
+
+    /** Pares e impares diferentes (w:evenAndOddHeaders de settings.xml): vale para todo el documento. */
+    fun setDifferentOddEven(on: Boolean): Boolean {
+        if (readOnly || differentOddEven() == on) return false
+        val rel = document.pkg.relationships(document.mainPart.name).firstOrNull { it.type.endsWith("/settings") && !it.isExternal }
+        val settingsPart = rel?.targetPartName?.let { document.pkg.part(it) } ?: return false
+        val root = settingsPart.xml?.root ?: return false
+        val s = selection
+        val n = root.children.size
+        val ok = editIn(root, 0, n - 1) {
+            if (on) OoxmlEdit.setOrdered(root, XmlElement("${ns(root)}evenAndOddHeaders"), SETTINGS_ORDER)
+            else OoxmlEdit.removeChild(root, "evenAndOddHeaders")
+            s
+        }
+        if (ok) {
+            extraParts += settingsPart.name.removePrefix("/")
+            reenterStory()
+            keepPageNumbers()
+        }
+        return ok
+    }
+
+    /** Tras cambiar qué encabezado toca a cada página, se abre el que ahora tiene la misma página (como Word). */
+    private fun reenterStory() {
+        val header = storyIsHeader ?: return
+        val page = storyPage
+        val shown = pages.getOrNull(page)?.stories?.firstOrNull { it.header == header }?.partName
+        if (shown == story) return
+        enterStory(page, header)
+    }
+
+    /**
+     * Número de página en el cursor: un campo PAGE como el de Word
+     * (begin, instrText " PAGE   \* MERGEFORMAT ", separate, resultado, end).
+     */
+    fun insertPageNumber(): Boolean {
+        if (readOnly || paragraphs.isEmpty()) return false
+        val s = selection
+        return edit(selectionElements(s)) {
+            val pos = deleteSelectionRaw(s) ?: return@edit null
+            val w = ns(pos.p)
+            val begin = OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to "begin")
+            val after = insertNodesRaw(pos, listOf(begin), 1, emptyList())
+            val run = begin.parent ?: return@edit null
+            val rPr = child(run, "rPr")
+            fun r(vararg kids: XmlElement) = OoxmlEdit.newRun(w, rPr).also { nr -> kids.forEach { nr.addChild(it) } }
+            val instr = XmlElement("${w}instrText").also {
+                it.setAttribute("xml:space", "preserve")
+                OoxmlEdit.setText(it, " PAGE   \\* MERGEFORMAT ")
+            }
+            val runs = listOf(
+                r(instr),
+                r(OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to "separate")),
+                r(OoxmlEdit.newText(w, "1")),
+                r(OoxmlEdit.element("${w}fldChar", "${w}fldCharType" to "end")),
+            )
+            var prev: XmlElement = run
+            for (nr in runs) {
+                OoxmlEdit.insertAfter(prev, nr)
+                prev = nr
+            }
+            Selection(after.docPos)
+        }
+    }
+
+    /** Partes de todos los encabezados y pies del documento. */
+    private fun storyParts(): List<String> = sectionSetups(model)
+        .flatMap { listOf(it.headers.default, it.headers.first, it.headers.even, it.footers.default, it.footers.first, it.footers.even) }
+        .filterNotNull().map { it.partName }.distinct()
+
+    /** Campos PAGE de [root]: los elementos que forman cada uno (runs de begin a end, o w:fldSimple). */
+    private fun pageFields(root: XmlElement): List<List<XmlElement>> {
+        val out = ArrayList<List<XmlElement>>()
+        for (p in root.descendantsAndSelf().filter { it.localName == "p" }.toList()) {
+            val kids = p.childElements
+            var k = 0
+            while (k < kids.size) {
+                val e = kids[k]
+                if (e.localName == "fldSimple" && attr(e, "instr")?.trim()?.substringBefore(' ')?.uppercase() == "PAGE") {
+                    out += listOf(e)
+                    k++
+                    continue
+                }
+                val begin = e.takeIf { it.localName == "r" }?.childElements?.any { it.localName == "fldChar" && attr(it, "fldCharType") == "begin" } == true
+                if (!begin) {
+                    k++
+                    continue
+                }
+                // Del begin al end del mismo campo, contando los campos anidados.
+                val group = ArrayList<XmlElement>()
+                val instr = StringBuilder()
+                var depth = 0
+                var j = k
+                while (j < kids.size) {
+                    val r = kids[j]
+                    group += r
+                    for (c in r.childElements) {
+                        when {
+                            c.localName == "fldChar" && attr(c, "fldCharType") == "begin" -> depth++
+                            c.localName == "fldChar" && attr(c, "fldCharType") == "end" -> depth--
+                            c.localName == "instrText" && depth == 1 -> instr.append(OoxmlEdit.textOf(c))
+                        }
+                    }
+                    if (depth <= 0) break
+                    j++
+                }
+                if (instr.toString().trim().substringBefore(' ').uppercase() == "PAGE") out += group
+                k = j + 1
+            }
+        }
+        return out
+    }
+
+    /** Dónde está el número de página: true = encabezado, false = pie, null = no hay (RF-033). */
+    fun pageNumberPosition(): Boolean? {
+        for (part in storyParts()) {
+            val root = storyRootOf(part) ?: continue
+            if (pageFields(root).isNotEmpty()) return root.localName == "hdr"
+        }
+        return null
+    }
+
+    /** Quita los números de página de todos los encabezados y pies (y los párrafos que se quedan vacíos). */
+    fun removePageNumbers(): Boolean {
+        if (readOnly) return false
+        var changed = false
+        for (part in storyParts()) {
+            val root = storyRootOf(part) ?: continue
+            val fields = pageFields(root)
+            if (fields.isEmpty()) continue
+            val s = selection
+            changed = editIn(root, 0, root.children.size - 1) {
+                for (f in fields) {
+                    val p = f.first().parent ?: continue
+                    f.forEach { p.removeChild(it) }
+                    val empty = p.childElements.none { it.localName != "pPr" }
+                    val paras = root.childElements.filter { it.localName == "p" || it.localName == "tbl" }
+                    if (empty && p.parent === root && paras.size > 1) root.removeChild(p)
+                }
+                s
+            } || changed
+        }
+        return changed
+    }
+
+    /**
+     * Número de página > Principio o Final de página: el número centrado en el encabezado o el pie
+     * de todas las páginas (los crea si faltan), como "Número sin formato 2" de Word. Solo hay uno:
+     * el que hubiera en otro sitio se quita. Deja abierto el encabezado o pie de la página [page].
+     */
+    fun addPageNumber(page: Int, top: Boolean): Boolean {
+        if (readOnly) return false
+        removePageNumbers()
+        val done = HashSet<String>()
+        var k = 0
+        while (k < pages.size) {
+            val shown = pages[k].stories.firstOrNull { it.header == top }?.partName
+            if (shown == null || shown !in done) {
+                if (!enterStory(k, top)) return false
+                val part = story!!
+                if (done.add(part)) {
+                    val last = paragraphs.size - 1
+                    select(Selection(DocPos(last, paragraphLength(last))))
+                    if (paragraphLength(last) > 0) type("\n")
+                    align(ParagraphAlign.CENTER)
+                    insertPageNumber()
+                }
+            }
+            k++
+        }
+        return enterStory(page.coerceIn(0, pages.size - 1), top)
+    }
+
+    /** Número de página en la posición del cursor (dentro de un encabezado o pie), quitando el que hubiera. */
+    fun pageNumberAtCursor(): Boolean {
+        if (readOnly || story == null) return false
+        val at = selection
+        val p = source(at.focus.paragraph).element
+        val before = pageFields(root ?: return false).any { f -> f.first().parent === p }
+        removePageNumbers()
+        // Si el campo quitado estaba antes del cursor en su párrafo, el cursor se habrá corrido; se deja al final como mínimo.
+        if (before) select(Selection(clamp(at.focus)))
+        return insertPageNumber()
+    }
+
+    /** Tras cambiar qué encabezado o pie toca a cada página, el número de página sigue en todas. */
+    private fun keepPageNumbers() {
+        val pos = pageNumberPosition() ?: return
+        val header = storyIsHeader
+        val page = storyPage
+        addPageNumber(page, pos)
+        if (header != null && header != pos) enterStory(page, header)
+    }
+
+    /** Lo copiado con formato (RF-039): párrafos con su w:pPr y sus runs. */
+    class RichClip(val paragraphs: List<ClipParagraph>, internal val source: DocxEditor) {
+        /** Texto sin formato de lo copiado (para comprobar que el portapapeles no ha cambiado). */
+        val text: String get() = paragraphs.joinToString("\n") { cp -> cp.runs.joinToString("") { r -> r.childElements.filter { it.localName == "t" }.joinToString("") { OoxmlEdit.textOf(it) } } }
+    }
+
+    class ClipParagraph(val pPr: XmlElement?, val runs: List<XmlElement>, val lengths: List<Int>)
+
     companion object {
+        /** Rótulos de título de Word en español (RF-043). */
+        val CAPTION_LABELS = listOf("Ilustración", "Tabla", "Ecuación")
+
+        /** Texto de una referencia cruzada sin destino, como el de Word en español. */
+        const val REF_ERROR = "¡Error! No se encuentra el origen de la referencia."
+        private const val ERROR_COLOR = "FF0000"
+
+        /** Campos que Actualizar campos pone al día. */
+        private val UPDATABLE_FIELDS = setOf("SEQ", "REF", "PAGEREF")
+
+        /** Tipo de referencia cruzada a los títulos del documento (Título 1, 2…). */
+        const val HEADING_KIND = "Título"
+
+        /** Elementos sueltos de un run que se copian con formato (no las llamadas de nota ni las ecuaciones). */
+        private val COPYABLE_ATOMS = setOf("tab", "br", "cr", "sym", "noBreakHyphen", "softHyphen", "drawing")
+
         /** Pasos de deshacer que se guardan (RF-006 pide al menos 100). */
         const val MAX_UNDO = 300
+
+        /** Orden de los hijos de w:settings (CT_Settings) alrededor de w:evenAndOddHeaders. */
+        /** Prefijo de las entradas de [styleList] que vienen de estilos.json y el documento aún no tiene. */
+        const val CONFIG_STYLE = "?"
+
+        /** Orden de los hijos de w:style (ECMA-376, CT_Style). */
+        private val STYLE_ORDER = listOf(
+            "name", "aliases", "basedOn", "next", "link", "autoRedefine", "hidden", "uiPriority", "semiHidden", "unhideWhenUsed",
+            "qFormat", "locked", "personal", "personalCompose", "personalReply", "rsid", "pPr", "rPr", "tblPr", "trPr", "tcPr", "tblStylePr",
+        )
+
+        private val SETTINGS_ORDER = listOf(
+            "writeProtection", "view", "zoom", "removePersonalInformation", "removeDateAndTime", "doNotDisplayPageBoundaries",
+            "displayBackgroundShape", "printPostScriptOverText", "printFractionalCharacterWidth", "printFormsData",
+            "embedTrueTypeFonts", "embedSystemFonts", "saveSubsetFonts", "saveFormsData", "mirrorMargins",
+            "alignBordersAndEdges", "bordersDoNotSurroundHeader", "bordersDoNotSurroundFooter", "gutterAtTop",
+            "hideSpellingErrors", "hideGrammaticalErrors", "activeWritingStyle", "proofState", "formsDesign",
+            "attachedTemplate", "linkStyles", "stylePaneFormatFilter", "stylePaneSortMethod", "documentType", "mailMerge",
+            "revisionView", "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting", "documentProtection",
+            "autoFormatOverride", "styleLockTheme", "styleLockQFSet", "defaultTabStop", "autoHyphenation",
+            "consecutiveHyphenLimit", "hyphenationZone", "doNotHyphenateCaps", "showEnvelope", "summaryLength",
+            "clickAndTypeStyle", "defaultTableStyle", "evenAndOddHeaders", "bookFoldRevPrinting", "bookFoldPrinting",
+            "bookFoldPrintingSheets", "drawingGridHorizontalSpacing", "drawingGridVerticalSpacing",
+            "displayHorizontalDrawingGridEvery", "displayVerticalDrawingGridEvery", "doNotUseMarginsForDrawingGridOrigin",
+            "drawingGridHorizontalOrigin", "drawingGridVerticalOrigin", "doNotShadeFormData", "noPunctuationKerning",
+            "characterSpacingControl", "printTwoOnOne", "strictFirstAndLastChars", "noLineBreaksAfter", "noLineBreaksBefore",
+            "savePreviewPicture", "doNotValidateAgainstSchema", "saveInvalidXml", "ignoreMixedContent",
+            "alwaysShowPlaceholderText", "doNotDemarcateInvalidXml", "saveXmlDataOnly", "useXSLTWhenSaving",
+            "saveThroughXslt", "showXMLTags", "alwaysMergeEmptyNamespace", "updateFields", "hdrShapeDefaults", "footnotePr",
+            "endnotePr", "compat", "docVars", "rsids", "mathPr", "attachedSchema", "themeFontLang", "clrSchemeMapping",
+            "doNotIncludeSubdocsInStats", "doNotAutoCompressPictures", "forceUpgrade", "captions", "readModeInkLockDown",
+            "smartTagType", "schemaLibrary", "shapeDefaults", "doNotEmbedSmartTags", "decimalSymbol", "listSeparator",
+        )
 
         const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         const val HYPERLINK_REL = "$REL_NS/hyperlink"
@@ -4095,6 +6154,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             "docPr", "cNvGraphicFramePr", "graphic",
         )
         const val PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+        const val WPG_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+        const val WPS_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+        const val MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
         /**
          * Dirección como la completa Word: "www.x.com" → "http://www.x.com", "a@b.es" →
