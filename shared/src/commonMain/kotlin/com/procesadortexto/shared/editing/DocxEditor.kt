@@ -3712,7 +3712,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     enum class RefContent { TEXT, LABEL_NUMBER, PAGE }
 
     /** Elemento al que se puede hacer referencia: párrafo y texto que se ve en la lista. */
-    data class RefTarget(val paragraph: Int, val text: String)
+    data class RefTarget(val paragraph: Int, val text: String, val element: XmlElement? = null)
 
     /** Campo SEQ de un título: rótulo, párrafo, w:t de su resultado y run de su w:fldChar end. */
     private class SeqField(val label: String, val p: XmlElement, val results: List<XmlElement>, val endRun: XmlElement?)
@@ -3730,7 +3730,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val out = ArrayList<FieldInfo>()
         for (p in container.descendantsAndSelf().filter { it.localName == "p" }.toList()) {
             val stack = ArrayList<OpenField>()
-            for (e in p.descendantsAndSelf()) {
+            for (e in ownNodes(p)) {
                 when (e.localName) {
                     "fldChar" -> when (attr(e, "fldCharType")) {
                         "begin" -> stack += OpenField(beginRun = OoxmlEdit.runOf(e))
@@ -3743,6 +3743,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             }
         }
         return out
+    }
+
+    /**
+     * [p] y sus descendientes sin entrar en los párrafos de otros cuadros de texto que tenga dentro
+     * (wps:txbx de un grupo, p. ej. el título de una imagen flotante, RF-043): esos son otro párrafo.
+     */
+    private fun ownNodes(p: XmlElement): Sequence<XmlElement> = sequence {
+        val stack = ArrayDeque<XmlElement>()
+        stack.addLast(p)
+        while (stack.isNotEmpty()) {
+            val e = stack.removeLast()
+            yield(e)
+            val kids = e.childElements
+            for (k in kids.indices.reversed()) kids[k].takeIf { it.localName != "p" && it.localName != "txbxContent" }?.let { stack.addLast(it) }
+        }
     }
 
     /** Campos SEQ de [container], en el orden del documento. */
@@ -3957,6 +3972,19 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             val i = s.start.paragraph
             val imageSelected = !s.isCollapsed && s.start.paragraph == s.end.paragraph && s.end.offset - s.start.offset == 1 &&
                 source(i).text.getOrNull(s.start.offset) == '\uFFFC' && element(i).parent === b
+            // Imagen flotante: el título va en un cuadro de texto agrupado con ella, para que se mueva
+            // con la imagen, como hace Word al agruparlos (revisión de la 0.30.1).
+            val floating = if (imageSelected) drawingAt(i, s.start.offset)?.takeIf { frameOf(it)?.localName == "anchor" } else null
+            if (floating != null) {
+                if (floating.descendantsAndSelf().any { it.localName == "txbxContent" }) {
+                    notice = "Esta imagen ya tiene un título."
+                    return@editIn null
+                }
+                groupWithCaption(floating, p, above, label.length + 3 + extra.length)
+                created = p
+                renumberCaptions()
+                return@editIn s
+            }
             var at = idx + if (above) 0 else 1
             if (imageSelected) {
                 val pe = element(i)
@@ -3983,13 +4011,127 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         return true
     }
 
+    /**
+     * Convierte la imagen flotante [d] (w:drawing con wp:anchor) en un grupo de Word (wpg:wgp) con
+     * la imagen y un cuadro de texto (wps:wsp/wps:txbx) con el párrafo [caption] debajo (o encima)
+     * de ella, dentro de mc:AlternateContent como lo escribe Word. El grupo se mueve y ajusta como
+     * una sola imagen. [chars] es la longitud aproximada del título, para el alto del cuadro.
+     */
+    private fun groupWithCaption(d: XmlElement, caption: XmlElement, above: Boolean, chars: Int) {
+        val anchor = frameOf(d) ?: return
+        val graphic = anchor.childElements.firstOrNull { it.localName == "graphic" } ?: return
+        val data = graphic.childElements.firstOrNull { it.localName == "graphicData" } ?: return
+        val pic = data.childElements.firstOrNull { it.localName == "pic" } ?: return
+        val extent = anchor.childElements.firstOrNull { it.localName == "extent" } ?: return
+        val cx = attr(extent, "cx")?.toLongOrNull() ?: return
+        val picH = attr(extent, "cy")?.toLongOrNull() ?: return
+        // Alto del cuadro: las líneas que ocupará el título con la letra de Descripción (9 pt).
+        val widthPt = cx / 12700f
+        val perLine = (widthPt / 4.6f).toInt().coerceAtLeast(1)
+        val lines = (chars + perLine - 1) / perLine
+        val boxH = (lines.coerceAtLeast(1) * 9f * 1.25f * 12700f + 3f * 12700f).roundToInt().toLong()
+        val totalH = picH + boxH
+        val a = prefixFor(A_NS, "a")
+        val wpg = prefixFor(WPG_NS, "wpg")
+        val wps = prefixFor(WPS_NS, "wps")
+        val mc = prefixFor(MC_NS, "mc")
+        fun e(n: String, vararg at: Pair<String, String>) = OoxmlEdit.element(n, *at)
+        fun xfrm(y: Long, h: Long, group: Boolean = false) = e("$a:xfrm").apply {
+            addChild(e("$a:off", "x" to "0", "y" to y.toString()))
+            addChild(e("$a:ext", "cx" to cx.toString(), "cy" to h.toString()))
+            if (group) {
+                addChild(e("$a:chOff", "x" to "0", "y" to "0"))
+                addChild(e("$a:chExt", "cx" to cx.toString(), "cy" to h.toString()))
+            }
+        }
+        // La imagen, dentro del grupo, en su sitio.
+        pic.childElements.firstOrNull { it.localName == "spPr" }?.let { spPr ->
+            spPr.childElements.firstOrNull { it.localName == "xfrm" }?.let { spPr.removeChild(it) }
+            spPr.addChild(xfrm(if (above) boxH else 0L, picH), 0)
+        }
+        val ids = allRoots().flatMap { it.descendantsAndSelf().filter { x -> x.localName == "docPr" || x.localName == "cNvPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        val boxId = ((ids.maxOrNull() ?: 0) + 1).toString()
+        val wsp = e("$wps:wsp").apply {
+            addChild(e("$wps:cNvPr", "id" to boxId, "name" to "Cuadro de texto $boxId"))
+            addChild(e("$wps:cNvSpPr", "txBox" to "1"))
+            addChild(e("$wps:spPr").apply {
+                addChild(xfrm(if (above) 0L else picH, boxH))
+                addChild(e("$a:prstGeom", "prst" to "rect").apply { addChild(e("$a:avLst")) })
+                addChild(e("$a:noFill"))
+                addChild(e("$a:ln").apply { addChild(e("$a:noFill")) })
+            })
+            addChild(e("$wps:txbx").apply {
+                addChild(XmlElement("${ns(caption)}txbxContent").apply { addChild(caption) })
+            })
+            addChild(e("$wps:bodyPr", "rot" to "0", "vert" to "horz", "wrap" to "square", "lIns" to "0", "tIns" to "0", "rIns" to "0", "bIns" to "0", "anchor" to "t", "anchorCtr" to "0").apply {
+                addChild(e("$a:spAutoFit"))
+            })
+        }
+        val group = e("$wpg:wgp").apply {
+            addChild(e("$wpg:cNvGrpSpPr"))
+            addChild(e("$wpg:grpSpPr").apply { addChild(xfrm(0L, totalH, group = true)) })
+            addChild(pic)
+            addChild(wsp)
+        }
+        data.setAttribute("uri", WPG_NS)
+        for (c in data.children.toList()) data.removeChild(c)
+        data.addChild(group)
+        extent.setAttribute(extent.attributes.first { it.localName == "cy" }.name, totalH.toString())
+        // Como Word: mc:AlternateContent con la opción que exige wpg.
+        val run = d.parent ?: return
+        if (run.localName != "Choice") {
+            val i = run.indexOf(d)
+            val alt = e("$mc:AlternateContent").apply {
+                addChild(e("$mc:Choice", "Requires" to wpg).apply { addChild(d) })
+            }
+            run.addChild(alt, i)
+        }
+    }
+
+    /** Deshace el grupo de imagen y título que contiene el párrafo [captionP]: queda la imagen sola. */
+    private fun ungroupCaption(captionP: XmlElement): Boolean {
+        val group = generateSequence(captionP) { it.parent }.firstOrNull { it.localName == "wgp" } ?: return false
+        val data = group.parent?.takeIf { it.localName == "graphicData" } ?: return false
+        val anchor = generateSequence(data) { it.parent }.firstOrNull { it.localName == "anchor" || it.localName == "inline" } ?: return false
+        val extent = anchor.childElements.firstOrNull { it.localName == "extent" } ?: return false
+        val pic = group.childElements.firstOrNull { it.localName == "pic" } ?: return false
+        val gx = group.childElements.firstOrNull { it.localName == "grpSpPr" }?.childElements?.firstOrNull { it.localName == "xfrm" }
+        val chExt = gx?.childElements?.firstOrNull { it.localName == "chExt" } ?: gx?.childElements?.firstOrNull { it.localName == "ext" }
+        val pxfrm = pic.childElements.firstOrNull { it.localName == "spPr" }?.childElements?.firstOrNull { it.localName == "xfrm" }
+        val pext = pxfrm?.childElements?.firstOrNull { it.localName == "ext" }
+        val ecx = attr(extent, "cx")?.toFloatOrNull() ?: return false
+        val ecy = attr(extent, "cy")?.toFloatOrNull() ?: return false
+        val sx = ecx / (chExt?.let { attr(it, "cx")?.toFloatOrNull() } ?: ecx)
+        val sy = ecy / (chExt?.let { attr(it, "cy")?.toFloatOrNull() } ?: ecy)
+        val w = ((pext?.let { attr(it, "cx")?.toFloatOrNull() } ?: ecx) * sx).roundToInt().toString()
+        val h = ((pext?.let { attr(it, "cy")?.toFloatOrNull() } ?: ecy) * sy).roundToInt().toString()
+        pxfrm?.childElements?.firstOrNull { it.localName == "off" }?.let { it.setAttribute("x", "0"); it.setAttribute("y", "0") }
+        pext?.let { it.setAttribute("cx", w); it.setAttribute("cy", h) }
+        data.removeChild(group)
+        data.setAttribute("uri", PIC_NS)
+        data.addChild(pic)
+        extent.setAttribute(extent.attributes.first { it.localName == "cx" }.name, w)
+        extent.setAttribute(extent.attributes.first { it.localName == "cy" }.name, h)
+        // Fuera de mc:AlternateContent: vuelve a ser un w:drawing normal.
+        val drawing = anchor.parent ?: return true
+        val choice = drawing.parent?.takeIf { it.localName == "Choice" } ?: return true
+        val alt = choice.parent?.takeIf { it.localName == "AlternateContent" } ?: return true
+        val run = alt.parent ?: return true
+        run.addChild(drawing, run.indexOf(alt))
+        run.removeChild(alt)
+        return true
+    }
+
     /** Elementos a los que se puede hacer referencia: títulos del documento ("Título") o títulos de un rótulo. */
     fun crossRefTargets(kind: String): List<RefTarget> {
         if (kind == HEADING_KIND) return headings().map { RefTarget(it.paragraph, it.text) }
         val b = body ?: return emptyList()
         return seqFields(b).filter { it.label.equals(kind, ignoreCase = true) }.mapNotNull { f ->
-            val i = paragraphs.indexOfFirst { it.source?.element === f.p }
-            if (i < 0) null else RefTarget(i, source(i).text.replace('\t', ' ').replace('\n', ' ').replace("\uFFFC", "").trim())
+            val i = paragraphOf(f.p)
+            if (i >= 0) return@mapNotNull RefTarget(i, source(i).text.replace('\t', ' ').replace('\n', ' ').replace("\uFFFC", "").trim())
+            // Título en el cuadro de texto de una imagen flotante.
+            val host = hostParagraph(f.p).takeIf { it >= 0 } ?: return@mapNotNull null
+            RefTarget(host, paragraphText(f.p), f.p)
         }
     }
 
@@ -4003,6 +4145,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     data class CaptionEntry(
         val index: Int, val label: String, val number: String, val text: String, val paragraph: Int,
         val start: Int, val end: Int, val empty: Boolean,
+        /** Título en un cuadro de texto agrupado con una imagen flotante: [start]..[end] es la imagen. */
+        val boxed: Boolean = false,
     ) {
         val display: String get() = if (empty) "$label (título vacío)" else "$label $number$text".trim()
     }
@@ -4034,12 +4178,58 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     private fun paragraphOf(e: XmlElement): Int = paragraphs.indexOfFirst { it.source?.element === e }
 
+    /** Párrafo del documento donde está [p]: el suyo o, en un cuadro de texto, el de su ancla (-1 si ninguno). */
+    private fun hostParagraph(p: XmlElement): Int {
+        var n: XmlElement? = p
+        while (n != null) {
+            if (n.localName == "p") paragraphOf(n).let { if (it >= 0) return it }
+            n = n.parent
+        }
+        return -1
+    }
+
+    /** Posición, en el párrafo [i], del objeto (imagen flotante agrupada) que contiene [e]. */
+    private fun objectOffset(i: Int, e: XmlElement): Int {
+        val ancestors = generateSequence(e) { it.parent }.toList()
+        return source(i).pieces.firstOrNull { pc -> ancestors.any { it === pc.node } }?.start ?: 0
+    }
+
+    /** Texto de los w:t (y tabulaciones) de [p] sin sus cuadros de texto, a partir de [after] si se da. */
+    private fun xmlText(p: XmlElement, after: XmlElement? = null): String {
+        val sb = StringBuilder()
+        var on = after == null
+        for (e in ownNodes(p)) {
+            if (!on) { if (e === after) on = true; continue }
+            when (e.localName) {
+                "t" -> sb.append(OoxmlEdit.textOf(e))
+                "tab" -> if (e.parent?.localName == "r") sb.append(' ')
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Texto limpio de un párrafo, esté en el documento o en un cuadro de texto. */
+    private fun paragraphText(p: XmlElement): String {
+        val i = paragraphOf(p)
+        val raw = if (i >= 0) source(i).text else xmlText(p)
+        return raw.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim()
+    }
+
     /** Todos los títulos (campos SEQ) del documento, en orden. */
     fun captions(): List<CaptionEntry> {
         val b = body ?: return emptyList()
         val out = ArrayList<CaptionEntry>()
         for ((k, f) in fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.withIndex()) {
-            val i = paragraphOf(f.p).takeIf { it >= 0 } ?: continue
+            if (paragraphOf(f.p) < 0) {
+                // Título en el cuadro de texto de una imagen flotante (se mueve con ella).
+                val host = hostParagraph(f.p).takeIf { it >= 0 } ?: continue
+                val at = objectOffset(host, f.p)
+                val number = f.results.joinToString("") { OoxmlEdit.textOf(it) }
+                val after = f.endRun?.let { xmlText(f.p, it) }.orEmpty().trimEnd()
+                out += CaptionEntry(k, f.parts[1].trim('"'), number, after, host, at, at + 1, empty = number.isBlank(), boxed = true)
+                continue
+            }
+            val i = paragraphOf(f.p)
             val (a, z) = fieldRange(i, f)
             val text = source(i).text
             val after = text.substring(z).replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ')
@@ -4052,13 +4242,18 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     /** Título del párrafo de [pos] (el primero si hay varios), o null. */
     fun captionAt(pos: DocPos = selection.focus): CaptionEntry? = captions().firstOrNull { it.paragraph == pos.paragraph }
 
-    private fun refContentOf(f: FieldInfo, bookmark: String, targetParagraph: Int?): RefContent = when {
+    private fun refContentOf(f: FieldInfo, bookmark: String, targetText: String?): RefContent = when {
         f.kind == "PAGEREF" -> RefContent.PAGE
-        targetParagraph == null -> RefContent.TEXT
-        else -> {
-            val all = source(targetParagraph).text.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim()
-            if (bookmarkText(bookmark) == all) RefContent.TEXT else RefContent.LABEL_NUMBER
-        }
+        targetText == null -> RefContent.TEXT
+        else -> if (bookmarkText(bookmark) == targetText) RefContent.TEXT else RefContent.LABEL_NUMBER
+    }
+
+    /** w:p donde empieza el marcador [name] (también dentro de un cuadro de texto), o null. */
+    private fun bookmarkParagraph(name: String): XmlElement? {
+        val start = root?.descendantsAndSelf()?.firstOrNull { it.localName == "bookmarkStart" && attr(it, "name") == name } ?: return null
+        var n: XmlElement? = start.parent
+        while (n != null && n.localName != "p") n = n.parent
+        return n
     }
 
     /** Todas las referencias cruzadas (campos REF y PAGEREF a marcadores) del documento, en orden. */
@@ -4071,9 +4266,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             val (a, z) = fieldRange(i, f)
             val name = f.parts[1]
             val target = bookmarkPosition(name)?.paragraph?.takeIf { !bookmarkText(name).isNullOrEmpty() }
-            val kind = target?.let { t -> seqParagraphs[element(t)] ?: HEADING_KIND }
-            val targetText = target?.let { source(it).text.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim() }
-            out += RefEntry(k, i, a, z, name, source(i).text.substring(a, z), refContentOf(f, name, target), target, targetText, kind)
+            // El párrafo del marcador: el del documento o el del cuadro de texto de una imagen.
+            val bp = target?.let { bookmarkParagraph(name) }
+            val kind = target?.let { t -> seqParagraphs[bp ?: element(t)] ?: HEADING_KIND }
+            val targetText = target?.let { t -> bp?.let { paragraphText(it) } ?: source(t).text.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim() }
+            out += RefEntry(k, i, a, z, name, source(i).text.substring(a, z), refContentOf(f, name, targetText), target, targetText, kind)
         }
         return out
     }
@@ -4106,6 +4303,17 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             if (editIn(b, 0, b.children.size - 1) { relabel(f, c.label, name); s }) steps++
         }
         val cur = captions().getOrNull(c.index) ?: return steps > 0
+        if (cur.boxed) {
+            if (cur.text != text) {
+                val f = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.getOrNull(c.index) ?: return steps > 0
+                val top = topLevel(f.p) ?: return steps > 0
+                val i0 = b.indexOf(top)
+                val s = selection
+                if (editIn(b, i0, i0) { setTextAfterField(f, text); s }) { if (steps++ > 0) undoStack.last().linked = true }
+            }
+            if (steps > 0 && updateFields()) undoStack.last().linked = true
+            return steps > 0
+        }
         val len = paragraphLength(cur.paragraph)
         val now = source(cur.paragraph).text.substring(cur.end)
         if (now != text) {
@@ -4130,6 +4338,23 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         if (steps > 0 && updateFields()) undoStack.last().linked = true
         return steps > 0
+    }
+
+    /**
+     * Cambia lo que va detrás del campo [f] en su párrafo (título en un cuadro de texto) por [text]:
+     * los finales de marcador se quedan al final, para que "todo el título" lo siga abarcando.
+     */
+    private fun setTextAfterField(f: FieldInfo, text: String) {
+        val end = f.endRun ?: return
+        val p = end.parent ?: return
+        val w = ns(p)
+        val after = p.children.drop(p.indexOf(end) + 1).filterIsInstance<XmlElement>()
+        val ends = after.filter { it.localName == "bookmarkEnd" }
+        val style = after.firstOrNull { it.localName == "r" && child(it, "t") != null } ?: f.results.firstOrNull()?.let { OoxmlEdit.runOf(it) }
+        val rPr = style?.let { child(it, "rPr") }?.deepCopy()
+        for (e in after) if (e.localName == "r" || e.localName == "bookmarkEnd" || e.localName == "proofErr") p.removeChild(e)
+        if (text.isNotEmpty()) p.addChild(OoxmlEdit.newRun(w, rPr).apply { addChild(OoxmlEdit.newText(w, text)) })
+        for (e in ends) p.addChild(e)
     }
 
     /** Cambia el rótulo del campo SEQ [f] de [old] a [name]: instrucción y texto delante del número. */
@@ -4161,6 +4386,15 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (readOnly || story != null) return false
         val b = body ?: return false
         val f = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.getOrNull(c.index) ?: return false
+        if (c.boxed) {
+            // Título de una imagen flotante: se deshace el grupo y queda la imagen sola.
+            val top = topLevel(f.p) ?: return false
+            val i0 = b.indexOf(top)
+            val s = selection
+            val ok = editIn(b, i0, i0) { if (ungroupCaption(f.p)) s else null }
+            if (ok && updateFields()) undoStack.last().linked = true
+            return ok
+        }
         val p = f.p
         val parent = p.parent ?: return false
         val src = source(c.paragraph)
@@ -4224,7 +4458,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun insertCrossReference(kind: String, target: RefTarget, content: RefContent): Boolean {
         if (readOnly || story != null || paragraphs.isEmpty()) return false
         val b = body ?: return false
-        val tp = element(target.paragraph)
+        val tp = target.element ?: element(target.paragraph)
         val s = selection
         val at = s.start
         val cur = element(at.paragraph)
@@ -5920,6 +6154,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             "docPr", "cNvGraphicFramePr", "graphic",
         )
         const val PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+        const val WPG_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+        const val WPS_NS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+        const val MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
         /**
          * Dirección como la completa Word: "www.x.com" → "http://www.x.com", "a@b.es" →

@@ -145,7 +145,12 @@ class ImageItem(
     val anchorRef: FloatArray? = null,
     /** Contorno de la imagen (a:ln), dibujado centrado en su borde como en Word. */
     val border: com.procesadortexto.shared.model.ImageBorder? = null,
-) : PageItem
+    /** Grupo (imagen con título, RF-043): dónde se dibuja la imagen (x, y, ancho, alto); el resto es el grupo. */
+    val picture: FloatArray? = null,
+) : PageItem {
+    /** Lo que se dibuja: la imagen en su sitio dentro del grupo, o la propia imagen. */
+    val drawn: ImageItem get() = picture?.let { r -> ImageItem(r[0], r[1], r[2], r[3], data, description, paragraph, offset, crop, floating, anchorRef, border) } ?: this
+}
 
 /**
  * Geometría de una línea para el cursor y la selección (RF-005); no se dibuja ni se imprime.

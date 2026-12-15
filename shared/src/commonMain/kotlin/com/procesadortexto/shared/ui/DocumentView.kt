@@ -487,7 +487,7 @@ private fun PageCanvas(
                 is RectItem -> drawRect(Color(item.color), Offset(item.x * s, item.y * s), Size(item.width * s, item.height * s))
                 is LineItem -> drawLineItem(item, s)
                 is TextItem -> texts[item]?.let { drawTextItem(item, it, s) }
-                is ImageItem -> drawImageItem(item, images[item], s)
+                is ImageItem -> drawImageItem(item.drawn, images[item], s)
                 is CaretLine, is CellBox, is EquationBox -> {}
             }
         }

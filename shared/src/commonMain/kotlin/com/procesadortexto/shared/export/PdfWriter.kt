@@ -106,7 +106,7 @@ class PdfWriter(private val decodeImage: (ByteArray) -> RgbaImage?) {
                 out.text("q ${rgb(item.color)} rg ${num(item.x)} ${num(h - item.y - item.height)} ${num(item.width)} ${num(item.height)} re f Q\n")
             }
             is LineItem -> line(item, h, out)
-            is ImageItem -> image(item, h, out)
+            is ImageItem -> image(item.drawn, h, out)
             else -> {}
         }
     }

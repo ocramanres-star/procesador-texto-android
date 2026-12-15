@@ -3555,6 +3555,12 @@ class AppState(
                 contextMenuAt = null
                 dragAnchor = null
                 e.select(sel)
+                // Doble clic en el título agrupado con la imagen (fuera de la imagen): Modificar título (RF-043).
+                val pic = item.picture
+                if (p.clicks >= 2 && pic != null && canEdit() && (y < pic[1] || y > pic[1] + pic[3])) e.captionAt()?.let {
+                    captionEdit = it
+                    imageDrag = null
+                }
                 // Seleccionar una imagen no mueve la vista (Ocram, 2026-12-11).
                 keepView = true
                 imagePressed = p.kind == PagePointer.Kind.PRESS && imageDrag == null

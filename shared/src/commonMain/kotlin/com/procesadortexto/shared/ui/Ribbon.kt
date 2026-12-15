@@ -94,14 +94,15 @@ fun Ribbon(
     val textStyle = TextStyle(fontFamily = font, fontSize = ui.textSize.sp)
     val buttonHeight = if (ui.touchMode) maxOf(ui.buttonSize, 48f) else ui.buttonSize
     val colors = MaterialTheme.colorScheme
-    // Si la cinta no cabe (p. ej. en un móvil), la barra de arriba con el nombre del documento se
-    // desliza junto con ella, para no ocupar sitio y ver más herramientas (Ocram, 2026-12-13).
-    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
-    val full = maxWidth
-    Column(Modifier.mouseScroll()) {
-        // Barra rápida, pestañas y nombre del documento.
+    // La barra de arriba (barra rápida, pestañas y nombre) y la cinta de herramientas se deslizan
+    // cada una por su cuenta, y solo si no caben en la ventana; el botón de pantalla completa se
+    // queda fijo a la derecha (Ocram, 2026-12-15).
+    Column(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
+        val full = maxWidth
         Row(
-            Modifier.widthIn(min = full).padding(horizontal = 4.dp),
+            Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -155,18 +156,20 @@ fun Ribbon(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 220.dp).padding(horizontal = 8.dp),
             )
-            // A la derecha del todo de la cinta: pantalla completa sí o no (RF-060).
-            if (handlers["pantallaCompleta"] != null) FullScreenButton(
-                on = version.let { handlers["pantallaCompleta"]?.checked?.invoke() == true },
-                size = if (ui.touchMode) 40.dp else 28.dp,
-                color = colors.onSurfaceVariant,
-            ) { onCommand("pantallaCompleta") }
             }
+        }
+        }
+        // A la derecha del todo, fijo: pantalla completa sí o no (RF-060).
+        if (handlers["pantallaCompleta"] != null) FullScreenButton(
+            on = version.let { handlers["pantallaCompleta"]?.checked?.invoke() == true },
+            size = if (ui.touchMode) 40.dp else 28.dp,
+            color = colors.onSurfaceVariant,
+        ) { onCommand("pantallaCompleta") }
         }
         // Grupos de la pestaña elegida.
         val tab = tabs[selected]
         Row(
-            Modifier.widthIn(min = full).background(colors.surface).padding(horizontal = 4.dp, vertical = 2.dp),
+            Modifier.fillMaxWidth().background(colors.surface).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.Top,
         ) {
             tab.groups.forEachIndexed { gi, group ->
@@ -185,7 +188,6 @@ fun Ribbon(
                 }
             }
         }
-    }
     }
 }
 
@@ -222,7 +224,7 @@ private fun FullScreenButton(on: Boolean, size: androidx.compose.ui.unit.Dp, col
  * se pulse ningún botón. Funciona igual con el modo táctil activado o no.
  */
 @Composable
-private fun Modifier.mouseScroll(): Modifier {
+internal fun Modifier.mouseScroll(): Modifier {
     val state = rememberScrollState()
     return this
         .pointerInput(state) {

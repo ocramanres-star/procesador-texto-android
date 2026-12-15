@@ -475,6 +475,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val h = a.child("positionH")
         val v = a.child("positionV")
         fun dist(n: String) = Ooxml.emu(a.attr(n)) ?: 0f
+        val group = group(a)
         out += FloatingImage(
             width, height, pictureData(a), props, a.child("docPr")?.attr("descr") ?: "", crop(a), wrap,
             hRelative = h?.attr("relativeFrom") ?: "column",
@@ -492,8 +493,49 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                 }.takeIf { it.size >= 3 }
             },
             border = border(a),
+            pictureRect = group?.first,
+            textBoxes = group?.second.orEmpty(),
         )
         return true
+    }
+
+    /**
+     * Grupo de Word (wpg:wgp, p. ej. imagen + cuadro de texto con su título, RF-043): rectángulo
+     * de la imagen y cuadros de texto, en fracciones del grupo (a:chOff/a:chExt del grupo).
+     */
+    private fun group(a: XmlElement): Pair<FloatArray?, List<FloatTextBox>>? {
+        val g = a.descendantsAndSelf().firstOrNull { it.localName == "wgp" } ?: return null
+        val xfrm = g.child("grpSpPr")?.child("xfrm")
+        fun num(e: XmlElement?, n: String) = e?.attr(n)?.toFloatOrNull()
+        val ext = xfrm?.child("ext")
+        val chOff = xfrm?.child("chOff")
+        val chExt = xfrm?.child("chExt") ?: ext
+        val ox = num(chOff, "x") ?: 0f
+        val oy = num(chOff, "y") ?: 0f
+        val cw = num(chExt, "cx")?.takeIf { it > 0f } ?: return null
+        val ch = num(chExt, "cy")?.takeIf { it > 0f } ?: return null
+        fun rect(spPr: XmlElement?): FloatArray? {
+            val x = spPr?.child("xfrm") ?: return null
+            val off = x.child("off")
+            val e = x.child("ext") ?: return null
+            return floatArrayOf(((num(off, "x") ?: 0f) - ox) / cw, ((num(off, "y") ?: 0f) - oy) / ch, (num(e, "cx") ?: 0f) / cw, (num(e, "cy") ?: 0f) / ch)
+        }
+        val picture = g.childElements.firstOrNull { it.localName == "pic" }?.let { rect(it.child("spPr")) }
+        val boxes = ArrayList<FloatTextBox>()
+        for (sp in g.childElements.filter { it.localName == "wsp" }) {
+            val r = rect(sp.child("spPr")) ?: continue
+            val content = sp.child("txbx")?.child("txbxContent") ?: continue
+            val body = sp.child("bodyPr")
+            fun inset(n: String, def: Float) = Ooxml.emu(body?.attr(n)) ?: def
+            val saved = paragraphCounter
+            val paras = content.childElements.filter { it.localName == "p" }.map { p ->
+                val par = paragraph(p, null)
+                Paragraph(par.props, par.inlines, par.markProps, par.listLabel, null, null)
+            }
+            paragraphCounter = saved
+            boxes += FloatTextBox(r[0], r[1], r[2], r[3], floatArrayOf(inset("lIns", 7.2f), inset("tIns", 3.6f), inset("rIns", 7.2f), inset("bIns", 3.6f)), paras)
+        }
+        return picture to boxes
     }
 
     // ---------------------------------------------------------------- Secciones

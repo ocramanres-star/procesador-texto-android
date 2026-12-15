@@ -109,6 +109,7 @@ import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
 import com.procesadortexto.shared.ui.PT_TO_DP
 import com.procesadortexto.shared.ui.Ribbon
+import com.procesadortexto.shared.ui.mouseScroll
 import com.procesadortexto.shared.ui.TextClipboard
 import com.procesadortexto.shared.ui.fitWidthZoom
 import com.procesadortexto.shared.ui.softKeyboardInput
@@ -830,10 +831,15 @@ private fun StatusBar(state: AppState) {
     @Suppress("UNUSED_VARIABLE") val v = state.version
     val hasDoc = state.doc != null
     val fs = state.ui.statusTextSize.sp
+    // La barra de abajo se desliza entera, y solo si no cabe en la ventana (Ocram, 2026-12-15).
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
+    val full = maxWidth
     Row(
-        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp),
+        modifier = Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             state.statusText(currentPage),
             fontSize = fs,
@@ -860,8 +866,8 @@ private fun StatusBar(state: AppState) {
                 modifier = Modifier.clickable(enabled = n > 0) { state.nextProofIssue() }.padding(end = 12.dp),
             )
         }
+        }
         Row(
-            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
@@ -879,6 +885,7 @@ private fun StatusBar(state: AppState) {
                 Text("${(state.zoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
             }
         }
+    }
     }
 }
 

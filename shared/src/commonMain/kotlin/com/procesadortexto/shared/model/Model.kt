@@ -235,7 +235,20 @@ class FloatingImage(
     /** Contorno para "Estrecho" (wp:wrapPolygon), en fracciones (0..1) del tamaño de la imagen. */
     val wrapPolygon: List<Pair<Float, Float>>? = null,
     val border: ImageBorder? = null,
+    /**
+     * Grupo de Word (wpg:wgp) con la imagen y cuadros de texto, p. ej. una imagen con su título
+     * (RF-043): dónde va la imagen dentro del grupo, en fracciones (x, y, ancho, alto) de su tamaño.
+     */
+    val pictureRect: FloatArray? = null,
+    /** Cuadros de texto del grupo (wps:txbx), que se mueven con la imagen. */
+    val textBoxes: List<FloatTextBox> = emptyList(),
 ) : Inline
+
+/**
+ * Cuadro de texto de un grupo flotante: posición y tamaño en fracciones del grupo, márgenes
+ * interiores en puntos (izquierda, arriba, derecha, abajo) y sus párrafos (solo para dibujar).
+ */
+class FloatTextBox(val x: Float, val y: Float, val width: Float, val height: Float, val insets: FloatArray, val paragraphs: List<Paragraph>)
 
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY, DISTRIBUTE }
 

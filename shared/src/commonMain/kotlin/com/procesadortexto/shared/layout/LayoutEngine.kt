@@ -1076,12 +1076,29 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
                 "bottom", "outside" -> v1 - f.height
                 else -> v0 + f.vOffset
             }
-            val item = ImageItem(x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true, anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border)
+            val picture = f.pictureRect?.let { r -> floatArrayOf(x + r[0] * f.width, y + r[1] * f.height, r[2] * f.width, r[3] * f.height) }
+            val item = ImageItem(x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true, anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border, picture = picture)
+            // Cuadros de texto del grupo (el título de la imagen, RF-043): se dibujan encima de ella.
+            val boxItems = ArrayList<PageItem>()
+            for (b in f.textBoxes) {
+                val bx = x + b.x * f.width + b.insets[0]
+                val bw = (b.width * f.width - b.insets[0] - b.insets[2]).coerceAtLeast(1f)
+                var by = y + b.y * f.height + b.insets[1]
+                for ((k, p) in b.paragraphs.withIndex()) {
+                    if (k > 0) by += p.props.spaceBefore
+                    for (l in breaker.lines(p, breaker.tokens(p), bw)) {
+                        emitLine(l, bx, by, boxItems)
+                        by += l.height
+                    }
+                    by += p.props.spaceAfter
+                }
+            }
             when (f.wrap) {
-                ImageWrap.BEHIND -> items.add(0, item)
-                ImageWrap.IN_FRONT -> front += item
+                ImageWrap.BEHIND -> { items.add(0, item); items.addAll(1, boxItems) }
+                ImageWrap.IN_FRONT -> { front += item; front += boxItems }
                 else -> {
                     front += item
+                    front += boxItems
                     val polygon = f.wrapPolygon?.takeIf { f.wrap == ImageWrap.TIGHT }?.map { (px, py) -> x + px * f.width to y + py * f.height }
                     floats += FloatBox(
                         x - f.distLeft, y - f.distTop, x + f.width + f.distRight, y + f.height + f.distBottom, f.wrap,
