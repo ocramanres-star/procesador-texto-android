@@ -91,4 +91,24 @@ class GestorTitulosTest {
         assertEquals(4, problems[0].offset)
         assertTrue(e.crossReferences()[0].broken)
     }
+
+    /** Revisión 8 de la 0.30.0: borrar el título a mano deja la referencia con el error, en rojo y negrita. */
+    @Test
+    fun borrarTituloAManoDejaErrorEnRojo() {
+        val e = doc()
+        // Se borra todo el párrafo del título 2 (su marcador se queda, vacío).
+        e.select(Selection(DocPos(3, 0), DocPos(3, e.paragraphLength(3)))); e.deleteSelection()
+        e.updateFields()
+        assertEquals("Ver " + DocxEditor.REF_ERROR, e.texts()[4])
+        val xml = e.document.mainDocument!!.root.toXmlString()
+        val run = xml.substringBefore(DocxEditor.REF_ERROR).substringAfterLast("<w:r>")
+        assertTrue("<w:b/>" in run && "FF0000" in run, run)
+        assertTrue(e.crossReferences()[0].broken)
+        assertEquals(1, e.fieldProblems().count { it.paragraph == 4 })
+        // Al apuntarla a otro título vuelve a su formato.
+        e.replaceCrossReference(e.crossReferences()[0], "Ilustración", e.crossRefTargets("Ilustración")[0], DocxEditor.RefContent.LABEL_NUMBER)
+        assertEquals("Ver Ilustración 1", e.texts()[4])
+        val after = e.document.mainDocument!!.root.toXmlString()
+        assertTrue("FF0000" !in after, after)
+    }
 }

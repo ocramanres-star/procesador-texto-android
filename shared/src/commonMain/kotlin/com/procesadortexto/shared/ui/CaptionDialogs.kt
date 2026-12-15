@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import com.procesadortexto.shared.editing.DocxEditor
@@ -84,14 +85,8 @@ fun CaptionDialog(state: AppState) {
             TextButton(onClick = accept) { Text("Aceptar") }
         },
     ) {
-        OutlinedTextField(
-            value = extra,
-            onValueChange = { extra = it },
-            label = { Text("Título") },
-            prefix = { Text("$label $number") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        // Rótulo y número siempre a la vista, y al día al cambiar el rótulo o la posición (Ocram, 2026-12-15).
+        CaptionTextRow("$label $number", extra) { extra = it }
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pick("Rótulo", labels, label) { label = it }
             TextButton(onClick = { labelEdit = false; labelName = "" }) { Text("Nuevo rótulo…") }
@@ -197,6 +192,7 @@ fun CrossReferenceDialog(state: AppState, replacing: DocxEditor.RefEntry? = null
 /** Modificar título (clic derecho en un título o desde Administrar títulos): rótulo y texto tras el número. */
 @Composable
 fun CaptionEditDialog(state: AppState, c: DocxEditor.CaptionEntry) {
+    val all = remember { state.editor?.captions().orEmpty() }
     val labels = remember { state.captionLabels().let { if (it.any { l -> l.equals(c.label, ignoreCase = true) }) it else listOf(c.label) + it } }
     var label by remember { mutableStateOf(c.label) }
     var text by remember { mutableStateOf(c.text) }
@@ -211,14 +207,10 @@ fun CaptionEditDialog(state: AppState, c: DocxEditor.CaptionEntry) {
         },
     ) {
         Pick("Rótulo", labels, label) { label = it }
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it.replace("\n", " ") },
-            label = { Text("Título") },
-            prefix = { Text("$label ${c.number.ifBlank { "?" }}") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        // Con otro rótulo, el número que tendrá entre los títulos de ese rótulo.
+        val number = if (label.equals(c.label, ignoreCase = true)) c.number.ifBlank { "?" }
+        else (1 + all.count { it.label.equals(label, ignoreCase = true) && it.index < c.index }).toString()
+        CaptionTextRow("$label $number", text) { text = it.replace("\n", " ") }
         Text(
             "Las referencias cruzadas a este título se actualizan al aceptar.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
@@ -335,5 +327,25 @@ fun CrossRefManagerDialog(state: AppState) {
                 )
             }
         }
+    }
+}
+
+/**
+ * Campo del título: delante, "Ilustración 3" (rótulo y número, que no se escriben), y el texto
+ * que sigue. Se enfoca al abrir el cuadro para escribir directamente.
+ */
+@Composable
+private fun CaptionTextRow(labelNumber: String, value: String, onChange: (String) -> Unit) {
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(labelNumber, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text("Texto del título") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).focusRequester(focus),
+        )
     }
 }

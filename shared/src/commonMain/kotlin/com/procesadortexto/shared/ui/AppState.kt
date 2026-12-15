@@ -974,10 +974,19 @@ class AppState(
                     } catch (e: Exception) {
                         return@withContext "No se ha guardado: el resultado no se podría volver a abrir (${e.message})."
                     }
-                    writer(bytes)
+                    try {
+                        writer(bytes)
+                    } catch (e: Exception) {
+                        // No se puede escribir el archivo (OneDrive, solo lectura…): queda una copia local en
+                        // el historial hasta que se guarde de verdad (Ocram, 2026-12-15).
+                        d.location?.let { loc -> runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, LOCAL_COPY_NOTE) } }
+                        throw e
+                    }
                     d.savedBytes = bytes
                     // Historial (RF-032): cada guardado deja una copia en el almacenamiento de la app.
                     (newLocation ?: d.location)?.let { loc ->
+                        // Guardado de verdad: fuera las copias locales de cuando no se podía.
+                        runCatching { documents.removeVersions(loc) { it.note == LOCAL_COPY_NOTE } }
                         runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions) }
                         cleanHistory()
                     }
@@ -1110,6 +1119,9 @@ class AppState(
     /** La carpeta del documento no admite crear archivos (o es nuevo): se ofrece elegir carpeta. */
     var pdfNeedsFolder by mutableStateOf(false)
 
+    /** Nota de las versiones que son solo copia local: el archivo no se pudo guardar. */
+    private val LOCAL_COPY_NOTE = "Copia local (el archivo no se pudo guardar)"
+
     // ------------------------------------------- Limpieza del historial (RF-032, Ocram 2026-12-14)
 
     /** Tope de 500 MB y fuera los historiales de documentos sin abrir en 90 días; una vez por sesión y tras guardar. */
@@ -1177,7 +1189,10 @@ class AppState(
             if (folder.isNotBlank()) runCatching { clipboard?.setText(folder.trim()) }
             if (!send.pdf) {
                 d.savedBytes = bytes
-                d.location?.let { loc -> runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions) } }
+                d.location?.let { loc ->
+                    runCatching { documents.removeVersions(loc) { it.note == LOCAL_COPY_NOTE } }
+                    runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, "Enviada a OneDrive") }
+                }
                 documents.clearAutosave(d.slot)
                 d.autosavedRevision = d.editor.revision
                 d.editor.modified = false

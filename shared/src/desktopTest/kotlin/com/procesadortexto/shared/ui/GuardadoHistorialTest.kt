@@ -151,4 +151,24 @@ class GuardadoHistorialTest {
         again.openRecent(again.recentDocuments().first { it.name == "b.docx" })
         assertEquals(listOf("a.docx"), again.recentDocuments().map { it.name })
     }
+
+    /** Ocram (2026-12-15): si el archivo no se puede guardar, queda una copia local en el historial, que se quita al guardar de verdad. */
+    @Test
+    fun copiaLocalCuandoNoSePuedeGuardar() {
+        val disco = Disco()
+        disco.archivos["mem:/nube.docx"] = BlankDocument.create()
+        val state = estado(disco, MemoryDataStore())
+        var falla = true
+        state.open(PickedFile("nube.docx", write = { if (falla) throw IllegalStateException("solo lectura") else disco.archivos["mem:/nube.docx"] = it }, location = "mem:/nube.docx", place = "Pruebas") { disco.archivos["mem:/nube.docx"]!! }, ask = false)
+        esperar("abrir") { state.doc?.location == "mem:/nube.docx" && !state.busy }
+        state.editor!!.type("hola")
+        state.save()
+        esperar("fallo") { !state.busy && state.messageIsError }
+        assertEquals(1, state.versions().size)
+        assertTrue(state.versions().first().note.startsWith("Copia local"))
+        falla = false
+        state.guardar()
+        assertEquals(1, state.versions().size)
+        assertEquals("", state.versions().first().note)
+    }
 }

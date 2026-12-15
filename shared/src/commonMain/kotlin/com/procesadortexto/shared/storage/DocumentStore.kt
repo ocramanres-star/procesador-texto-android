@@ -117,6 +117,16 @@ class DocumentStore(private val store: AppDataStore) {
         return v
     }
 
+    /** Quita del historial de [location] las versiones que cumplan [drop]. */
+    fun removeVersions(location: String, drop: (SavedVersion) -> Boolean) {
+        val k = key(location)
+        val all = readIndex(k)
+        val gone = all.filter(drop)
+        if (gone.isEmpty()) return
+        for (v in gone) store.delete("$HISTORY/$k/${v.file}")
+        writeIndex(k, all - gone.toSet())
+    }
+
     fun versionBytes(location: String, version: SavedVersion): ByteArray? = store.read(folder(location) + "/" + version.file)
 
     // ---------------------------------------- Limpieza del historial (RF-032, Ocram 2026-12-14)

@@ -35,6 +35,8 @@ class RotuloEnElCuadroTest {
             e.select(Selection(DocPos(1, 3)))
             w.captionDialog = true
             setContent { CaptionDialog(w) }
+            // Rótulo y número a la vista nada más abrir (revisión de la 0.30.1).
+            onNodeWithText("Ilustración 2").assertExists()
             onNodeWithText("Cambiar nombre…").performClick()
             val field = onNode(hasSetTextAction() and hasText("Nuevo nombre", substring = true))
             field.performTextClearance(); field.performTextInput("Figura")
@@ -42,6 +44,7 @@ class RotuloEnElCuadroTest {
             waitForIdle()
             kotlin.test.assertEquals(listOf("A", "Figura 1 uno", "Ver Figura 1"), e.paragraphs.map { it.source!!.text })
             kotlin.test.assertEquals("Figura", w.captionLabels().first())
+            onNodeWithText("Figura 2").assertExists()
             // Renombrar a un rótulo que ya existe (Tabla) se permite: se unen.
             onNodeWithText("Cambiar nombre…").performClick()
             val f2 = onNode(hasSetTextAction() and hasText("Nuevo nombre", substring = true))

@@ -3806,14 +3806,20 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             changed = renumberCaptions()
             for (f in fieldsIn(b).filter { (it.kind == "REF" || it.kind == "PAGEREF") && it.parts.size >= 2 }) {
                 val name = f.parts[1]
-                val value = if (f.kind == "PAGEREF") {
+                // Un marcador que se ha quedado vacío (se borró el título al que apuntaba) cuenta como perdido:
+                // la referencia muestra el error en vez de desaparecer (revisión 8 de la 0.30.0).
+                val alive = !bookmarkText(name).isNullOrEmpty()
+                val value = if (!alive) null else if (f.kind == "PAGEREF") {
                     bookmarkPosition(name)?.let { pos -> (pageOfParagraph[pos.paragraph] ?: 1).toString() }
                 } else {
                     bookmarkText(name)
-                } ?: "¡Error! No se encuentra el origen de la referencia."
+                }
                 val first = f.results.firstOrNull() ?: continue
-                if (OoxmlEdit.textOf(first) != value) { OoxmlEdit.setText(first, value); changed = true }
+                val text = value ?: REF_ERROR
+                if (OoxmlEdit.textOf(first) != text) { OoxmlEdit.setText(first, text); changed = true }
                 for (t in f.results.drop(1)) if (OoxmlEdit.textOf(t).isNotEmpty()) { OoxmlEdit.setText(t, ""); changed = true }
+                // En rojo y negrita mientras no se arregle o se elimine (Ocram, 2026-12-15).
+                if (markFieldError(first, value == null)) changed = true
             }
             s
         }
@@ -3839,6 +3845,30 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
         if (ok && updateFields()) undoStack.last().linked = true
         return ok
+    }
+
+    /**
+     * Pone (o quita) el formato de error, rojo y negrita, al run del resultado [t] de una
+     * referencia cruzada. Solo quita el que puso la app: color FF0000 con negrita. true si cambia.
+     */
+    private fun markFieldError(t: XmlElement, error: Boolean): Boolean {
+        val run = OoxmlEdit.runOf(t) ?: return false
+        val w = ns(run)
+        val rPr = child(run, "rPr")
+        val red = rPr?.let { child(it, "color") }?.let { attr(it, "val")?.equals(ERROR_COLOR, ignoreCase = true) } == true
+        val bold = rPr?.let { child(it, "b") } != null
+        if (error) {
+            if (red && bold) return false
+            val pr = rPr ?: XmlElement("${w}rPr").also { run.addChild(it, 0) }
+            if (!bold) OoxmlEdit.setOrdered(pr, XmlElement("${w}b"), OoxmlEdit.RPR_ORDER)
+            if (!red) OoxmlEdit.setOrdered(pr, XmlElement("${w}color").also { it.setAttribute("${w}val", ERROR_COLOR) }, OoxmlEdit.RPR_ORDER)
+            return true
+        }
+        if (!(red && bold) || rPr == null) return false
+        child(rPr, "color")?.let { rPr.removeChild(it) }
+        child(rPr, "b")?.let { rPr.removeChild(it) }
+        if (rPr.childElements.isEmpty()) run.removeChild(rPr)
+        return true
     }
 
     /** Vuelve a numerar los títulos (campos SEQ) de cada rótulo en el orden del documento. */
@@ -4040,7 +4070,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             val i = paragraphOf(f.p).takeIf { it >= 0 } ?: continue
             val (a, z) = fieldRange(i, f)
             val name = f.parts[1]
-            val target = bookmarkPosition(name)?.paragraph
+            val target = bookmarkPosition(name)?.paragraph?.takeIf { !bookmarkText(name).isNullOrEmpty() }
             val kind = target?.let { t -> seqParagraphs[element(t)] ?: HEADING_KIND }
             val targetText = target?.let { source(it).text.replace("\uFFFC", "").replace('\t', ' ').replace('\n', ' ').trim() }
             out += RefEntry(k, i, a, z, name, source(i).text.substring(a, z), refContentOf(f, name, target), target, targetText, kind)
@@ -5828,6 +5858,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     companion object {
         /** Rótulos de título de Word en español (RF-043). */
         val CAPTION_LABELS = listOf("Ilustración", "Tabla", "Ecuación")
+
+        /** Texto de una referencia cruzada sin destino, como el de Word en español. */
+        const val REF_ERROR = "¡Error! No se encuentra el origen de la referencia."
+        private const val ERROR_COLOR = "FF0000"
 
         /** Campos que Actualizar campos pone al día. */
         private val UPDATABLE_FIELDS = setOf("SEQ", "REF", "PAGEREF")

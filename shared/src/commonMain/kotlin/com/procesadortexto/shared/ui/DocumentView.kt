@@ -654,6 +654,9 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
     }
 }
 
+/** Pulsación larga del modo táctil, en ms (RF-048). */
+const val LONG_PRESS_MS = 300L
+
 /** Radio de los tiradores de la selección táctil, en dp (RF-048). */
 const val TOUCH_HANDLE_DP = 11f
 
@@ -825,7 +828,8 @@ private suspend fun PointerInputScope.pagePointerInput(
                             onPointer(make(PagePointer.Kind.RELEASE, c.position, 1))
                             break
                         }
-                        if (c.positionChanged()) onPointer(make(PagePointer.Kind.DRAG, c.position, 1))
+                        // Ya consumido: positionChanged() daría false; se compara a mano.
+                        if (c.position != c.previousPosition) onPointer(make(PagePointer.Kind.DRAG, c.position, 1))
                     }
                     continue
                 }
@@ -838,7 +842,8 @@ private suspend fun PointerInputScope.pagePointerInput(
                 var longPress = false
                 var lastTime = downTime
                 while (true) {
-                    val wait = viewConfiguration.longPressTimeoutMillis - (lastTime - downTime)
+                    // Más corta que la del sistema (Ocram, 2026-12-15).
+                    val wait = minOf(viewConfiguration.longPressTimeoutMillis, LONG_PRESS_MS) - (lastTime - downTime)
                     val e = if (!moved && !longPress) withTimeoutOrNull(wait.coerceAtLeast(1L)) { awaitPointerEvent() } else awaitPointerEvent()
                     if (e == null) {
                         if (capturesTouch(make(PagePointer.Kind.LONG_PRESS, down, 1))) {
@@ -855,7 +860,8 @@ private suspend fun PointerInputScope.pagePointerInput(
                             onPointer(make(PagePointer.Kind.RELEASE, c.position, 1))
                             break
                         }
-                        if (c.positionChanged()) onPointer(make(PagePointer.Kind.DRAG, c.position, 1))
+                        // Ya consumido: positionChanged() daría false; se compara a mano.
+                        if (c.position != c.previousPosition) onPointer(make(PagePointer.Kind.DRAG, c.position, 1))
                         continue
                     }
                     if ((c.position - down).getDistance() > viewConfiguration.touchSlop || c.isConsumed) moved = true
