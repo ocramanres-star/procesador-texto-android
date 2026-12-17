@@ -192,16 +192,6 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                     TextButton(onClick = { state.reloadConfig() }) { Text("Recargar archivos", maxLines = 1) }
                     TextButton(onClick = { state.openConfigFolder() }) { Text("Abrir carpeta", maxLines = 1) }
                 }
-                Text("OneDrive (cuenta Microsoft)", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    ui.oneDriveClientId, { preview(ui.copy(oneDriveClientId = it.trim())) },
-                    label = { Text("Id. de aplicación (cliente)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    "Regístrala gratis en portal.azure.com > Registros de aplicaciones: cuentas de cualquier organización y personales, " +
-                        "\"Permitir flujos de clientes públicos\" = Sí y permiso delegado Files.ReadWrite. Pega aquí el Id. de aplicación.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
             }
         }
     }

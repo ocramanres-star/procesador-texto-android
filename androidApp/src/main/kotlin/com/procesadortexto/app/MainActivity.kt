@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity(), FileAccess {
         onImagePicked = null
     }
 
-    // Selector del sistema: almacenamiento, Drive, OneDrive y cualquier proveedor (RF-002).
+    // Selector del sistema (RF-002).
     private val openLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         onOpenPicked?.invoke(uri?.let(::pickedFile))
         onOpenPicked = null
@@ -196,9 +196,9 @@ class MainActivity : ComponentActivity(), FileAccess {
         return runCatching { startActivity(next) }.isSuccess
     }
 
-    /** "Abrir con" desde un gestor de archivos, Drive u OneDrive (RF-002). */
+    /** "Abrir con" desde un gestor de archivos (RF-002). */
     private fun handleViewIntent(intent: Intent?) {
-        // EDIT: la app que tiene el archivo (p. ej. OneDrive con "Abrir con") da permiso para guardar encima.
+        // EDIT: la app que tiene el archivo da permiso para guardar encima.
         if (intent?.action == Intent.ACTION_VIEW || intent?.action == Intent.ACTION_EDIT) intent.data?.let { incomingFile = pickedFile(it) }
     }
 
@@ -301,7 +301,7 @@ class MainActivity : ComponentActivity(), FileAccess {
         val authority = uri.authority ?: return onResult(null)
         if (!runCatching { DocumentsContract.isDocumentUri(this, uri) }.getOrDefault(false)) return onResult(null)
         val docId = DocumentsContract.getDocumentId(uri)
-        // Solo el almacenamiento del dispositivo dice cuál es la carpeta de un archivo; Drive, OneDrive… no.
+        // Solo el almacenamiento del dispositivo dice cuál es la carpeta de un archivo; otros proveedores no.
         if (authority != EXTERNAL_STORAGE) return onResult(null)
         val parentId = if ('/' in docId) docId.substringBeforeLast('/') else docId.substringBefore(':') + ":"
         val tree = contentResolver.persistedUriPermissions.firstOrNull { p ->
@@ -403,8 +403,6 @@ class MainActivity : ComponentActivity(), FileAccess {
         "com.android.externalstorage.documents" -> "Almacenamiento interno"
         "com.android.providers.downloads.documents" -> "Descargas"
         "com.google.android.apps.docs.storage", "com.google.android.apps.docs.storage.legacy" -> "Google Drive"
-        "com.microsoft.skydrive.content.StorageAccessProvider", "com.microsoft.skydrive.content.external",
-        "com.microsoft.skydrive.documents", "com.microsoft.skydrive.files.fileprovider" -> "OneDrive"
         "com.android.providers.media.documents" -> "Archivos"
         else -> uri.authority ?: ""
     }
@@ -414,11 +412,10 @@ class MainActivity : ComponentActivity(), FileAccess {
     }
 
     /**
-     * Escribe el archivo entero (RF-003). "wt" sustituye el contenido; algunos proveedores (OneDrive)
-     * no admiten ese modo y sí "rwt", "w" o "rw": entonces se recorta a mano el archivo antes de
-     * escribir, para no dejar restos del contenido anterior al final. OneDrive solo deja escribir
-     * los archivos que tiene descargados en el dispositivo ("Mantener siempre en este dispositivo"):
-     * si falla, se explica eso en lugar del error crudo ("EBADF").
+     * Escribe el archivo entero (RF-003). "wt" sustituye el contenido; algunos proveedores no
+     * admiten ese modo y sí "rwt", "w" o "rw": entonces se recorta a mano el archivo antes de
+     * escribir, para no dejar restos del contenido anterior al final. Si no se puede, se explica
+     * en lugar del error crudo ("EBADF").
      */
     private fun writeUri(uri: Uri, bytes: ByteArray, asked: Boolean = false) {
         var first: Throwable? = null
@@ -573,25 +570,6 @@ class MainActivity : ComponentActivity(), FileAccess {
         folderGrant = null
     }
 
-    override fun sendToOneDrive(name: String, mimeType: String, bytes: ByteArray): Boolean = runCatching {
-        val dir = File(cacheDir, "enviar").apply { deleteRecursively(); mkdirs() }
-        val file = File(dir, name.replace('/', '_'))
-        file.writeBytes(bytes)
-        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.archivos", file)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TITLE, name)
-            clipData = android.content.ClipData.newRawUri(name, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        // Directamente a la app de OneDrive; si no está, el menú Compartir del sistema.
-        val oneDrive = Intent(send).setPackage(ONEDRIVE_PACKAGE)
-        if (oneDrive.resolveActivity(packageManager) != null) startActivity(oneDrive)
-        else startActivity(Intent.createChooser(send, "Enviar a OneDrive"))
-        true
-    }.getOrDefault(false)
-
     /** El proveedor anuncia que el documento se puede escribir (FLAG_SUPPORTS_WRITE). */
     private fun supportsWrite(uri: Uri): Boolean = runCatching {
         contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use { c ->
@@ -613,7 +591,6 @@ class MainActivity : ComponentActivity(), FileAccess {
         const val EXTRA_CONFIG_FILE = "archivoConfiguracion"
         const val EXTRA_OWN_WINDOW = "ventanaPropia"
         const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
-        const val ONEDRIVE_PACKAGE = "com.microsoft.skydrive"
         const val PREFS = "procesador"
         const val CRASH_FILE = "ultimo-error.txt"
         const val PREF_CONFIG_TREE = "carpetaConfiguracion"
