@@ -12,7 +12,7 @@ class PickedFile(
     val write: ((ByteArray) -> Unit)? = null,
     /** Dónde está, para volver a abrirlo desde Recientes (RF-040) y para su historial (RF-032): URI o ruta; null si no se puede. */
     val location: String? = null,
-    /** Dónde está, para mostrarlo (carpeta, Drive, OneDrive…). */
+    /** Dónde está, para mostrarlo (carpeta, Descargas…). */
     val place: String = "",
     val read: () -> ByteArray,
 )
@@ -28,7 +28,7 @@ class SiblingFile(val exists: Boolean, val target: SaveTarget)
 
 /**
  * Selectores de archivos de cada plataforma: en Android, el selector del sistema
- * (almacenamiento, Drive, OneDrive…; RF-002, RF-003); en escritorio, el diálogo de Windows.
+ * (almacenamiento del dispositivo; RF-002, RF-003); en escritorio, el diálogo de Windows.
  */
 interface FileAccess {
     fun pickFileToOpen(onPicked: (PickedFile?) -> Unit)
@@ -85,10 +85,4 @@ interface FileAccess {
      * false si la plataforma no puede (p. ej. la carpeta privada de la app en Android).
      */
     fun openConfigFolder(storage: com.procesadortexto.shared.config.ConfigStorage): Boolean = false
-
-    /**
-     * Envía una copia de [bytes] como [name] a la app de OneDrive (Compartir → OneDrive), que deja
-     * elegir carpeta y sustituir el archivo. false si la plataforma no puede (RF-003, Ocram 2026-12-14).
-     */
-    fun sendToOneDrive(name: String, mimeType: String, bytes: ByteArray): Boolean = false
 }

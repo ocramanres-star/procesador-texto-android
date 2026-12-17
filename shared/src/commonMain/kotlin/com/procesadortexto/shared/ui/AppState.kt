@@ -61,9 +61,6 @@ interface TextClipboard {
     fun setText(text: String)
 }
 
-/** Para qué se abre el cuadro de OneDrive. */
-enum class OneDriveMode { OPEN, SAVE }
-
 /** Un documento abierto: su editor, de dónde viene y cómo se guarda encima (RF-003). */
 class OpenDocument(
     var name: String,
@@ -109,8 +106,6 @@ class AppState(
     private var storage: ConfigStorage,
     private val scope: CoroutineScope,
     private val dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
-    /** OneDrive para pruebas; null = el de verdad, con el id de aplicación de Opciones. */
-    private val oneDriveOverride: com.procesadortexto.shared.cloud.OneDriveClient? = null,
 ) : ButtonCustomizer {
     /** Autoguardado, recientes e historial de versiones (RF-004, RF-040, RF-032). */
     val documents = com.procesadortexto.shared.storage.DocumentStore(dataStore)
@@ -373,8 +368,8 @@ class AppState(
             val r = withContext(Dispatchers.Default) {
                 runCatching {
                     val (affUrl, dicUrl) = com.procesadortexto.shared.editing.ProofLanguages.urls(d)
-                    val aff = com.procesadortexto.shared.cloud.httpCall("GET", affUrl)
-                    val dic = com.procesadortexto.shared.cloud.httpCall("GET", dicUrl)
+                    val aff = com.procesadortexto.shared.net.httpCall("GET", affUrl)
+                    val dic = com.procesadortexto.shared.net.httpCall("GET", dicUrl)
                     if (!aff.ok || !dic.ok) error("el servidor ha respondido ${if (aff.ok) dic.code else aff.code}")
                     storeProofLanguage(d.code, aff.body, dic.body)
                 }
@@ -906,10 +901,6 @@ class AppState(
     fun save(then: (() -> Unit)? = null) {
         val d = doc ?: return
         val writer = d.writer
-        if (writer == null && isOneDrive(d)) {
-            oneDriveSend = OneDriveSend(d, pdf = false)
-            return
-        }
         if (writer == null) {
             saveAs(then)
             return
@@ -977,7 +968,7 @@ class AppState(
                     try {
                         writer(bytes)
                     } catch (e: Exception) {
-                        // No se puede escribir el archivo (OneDrive, solo lectura…): queda una copia local en
+                        // No se puede escribir el archivo (solo lectura…): queda una copia local en
                         // el historial hasta que se guarde de verdad (Ocram, 2026-12-15).
                         d.location?.let { loc -> runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, LOCAL_COPY_NOTE) } }
                         throw e
@@ -1010,17 +1001,11 @@ class AppState(
                 }
             } catch (e: com.procesadortexto.shared.ReadOnlyLocationException) {
                 busy = false
-                if (isOneDrive(d)) {
-                    // OneDrive no deja que otras apps lo sobrescriban: se envía una copia a su app (Ocram, 2026-12-14).
-                    oneDriveSend = OneDriveSend(d, pdf = false)
-                } else {
-                    // Último recurso (revisión 23 de la 0.29.0): se abre Guardar como directamente.
-                    show("No se puede guardar en ${d.name}: ${e.message}. Elige dónde guardarlo.", true)
-                    saveAs()
-                }
+                // Último recurso (revisión 23 de la 0.29.0): se abre Guardar como directamente.
+                show("No se puede guardar en ${d.name}: ${e.message}. Elige dónde guardarlo.", true)
+                saveAs()
             } catch (e: Exception) {
-                if (isOneDrive(d)) { busy = false; oneDriveSend = OneDriveSend(d, pdf = false) }
-                else show("No se ha podido guardar en ${d.name}: ${e.message}. Prueba con Guardar como.", true)
+                show("No se ha podido guardar en ${d.name}: ${e.message}. Prueba con Guardar como.", true)
             } finally {
                 busy = false
             }
@@ -1137,73 +1122,6 @@ class AppState(
         show("Historial vaciado.")
     }
 
-    // ------------------------------------------- Enviar a OneDrive (RF-003, Ocram 2026-12-14)
-
-    /** Documento abierto desde OneDrive con el selector del sistema (no por Microsoft Graph). */
-    fun isOneDrive(d: OpenDocument): Boolean =
-        d.place == "OneDrive" && d.location?.startsWith(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME) != true
-
-    /** Cuadro Guardar en OneDrive abierto: el documento y si se envía el PDF en vez del .docx. */
-    class OneDriveSend(val doc: OpenDocument, val pdf: Boolean)
-
-    var oneDriveSend by mutableStateOf<OneDriveSend?>(null)
-
-    private val oneDriveFoldersPath = "onedrive/carpetas.json"
-
-    /** Carpeta de OneDrive que se usó la última vez para el documento de [location] ("" si ninguna). */
-    fun oneDriveFolder(location: String?): String {
-        if (location == null) return ""
-        val map = runCatching { dataStore.read(oneDriveFoldersPath)?.decodeToString()?.let { Json.parse(it) } as? Map<*, *> }.getOrNull()
-        return (map?.get(location) as? String) ?: (map?.get("") as? String).orEmpty()
-    }
-
-    private fun rememberOneDriveFolder(location: String?, folder: String) {
-        val map = LinkedHashMap<String, Any?>()
-        runCatching { (dataStore.read(oneDriveFoldersPath)?.decodeToString()?.let { Json.parse(it) } as? Map<*, *>)?.forEach { (k, v) -> map[k.toString()] = v } }
-        if (location != null) map[location] = folder
-        map[""] = folder // la última, para documentos nuevos
-        runCatching { dataStore.write(oneDriveFoldersPath, Json.write(map).encodeToByteArray()) }
-    }
-
-    /**
-     * Envía la copia a la app de OneDrive: recuerda la carpeta, la copia al portapapeles (para
-     * pegarla en el buscador de OneDrive) y lo dice en el aviso. El .docx queda como guardado.
-     */
-    fun sendToOneDrive(send: OneDriveSend, folder: String) {
-        oneDriveSend = null
-        val d = send.doc
-        rememberOneDriveFolder(d.location, folder.trim())
-        busy = true
-        scope.launch {
-            val result = withContext(Dispatchers.Default) {
-                runCatching {
-                    if (send.pdf) com.procesadortexto.shared.export.PdfExport.create(d.editor.pages, d.name.substringBeforeLast('.'))
-                    else d.editor.document.save()
-                }
-            }
-            busy = false
-            val bytes = result.getOrElse { return@launch show("No se ha podido preparar el archivo: ${it.message}", true) }
-            val name = if (send.pdf) com.procesadortexto.shared.export.PdfExport.pdfName(d.name) else d.name
-            val mime = if (send.pdf) "application/pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            if (!files.sendToOneDrive(name, mime, bytes)) return@launch show("No se ha podido abrir la app de OneDrive.", true)
-            if (folder.isNotBlank()) runCatching { clipboard?.setText(folder.trim()) }
-            if (!send.pdf) {
-                d.savedBytes = bytes
-                d.location?.let { loc ->
-                    runCatching { documents.removeVersions(loc) { it.note == LOCAL_COPY_NOTE } }
-                    runCatching { documents.addVersion(loc, bytes, com.procesadortexto.shared.nowMillis(), ui.historyVersions, "Enviada a OneDrive") }
-                }
-                documents.clearAutosave(d.slot)
-                d.autosavedRevision = d.editor.revision
-                d.editor.modified = false
-                changed()
-            }
-            show(
-                "Enviado a OneDrive: $name. " + if (folder.isNotBlank()) "Elige la carpeta ${folder.trim()} (copiada al portapapeles) y sustituye el archivo." else "Elige su carpeta y sustituye el archivo.",
-            )
-        }
-    }
-
     /** Imprimir a PDF: el usuario elige carpeta y nombre. */
     fun printToPdf() {
         val d = doc ?: return
@@ -1219,14 +1137,8 @@ class AppState(
             pdfNeedsFolder = true
             return
         }
-        if (location.startsWith(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME)) {
-            oneDrivePdfSibling(location.removePrefix(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME), com.procesadortexto.shared.export.PdfExport.pdfName(d.name))
-            return
-        }
         files.siblingFile(location, com.procesadortexto.shared.export.PdfExport.pdfName(d.name)) { s ->
             when {
-                // OneDrive no deja crear archivos: el PDF también se envía a su app.
-                s == null && isOneDrive(d) -> oneDriveSend = OneDriveSend(d, pdf = true)
                 s == null -> pdfNeedsFolder = true
                 s.exists -> confirmReplacePdf = s
                 else -> writePdf(s.target)
@@ -1284,10 +1196,6 @@ class AppState(
     }
 
     fun openRecent(r: com.procesadortexto.shared.storage.RecentDocument) {
-        if (r.location.startsWith(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME)) {
-            openFromOneDrive(r.location.removePrefix(com.procesadortexto.shared.cloud.OneDriveClient.SCHEME), r.name)
-            return
-        }
         val picked = runCatching { files.reopen(r.location) }.getOrNull()
         if (picked == null) {
             documents.removeRecent(r.location)
@@ -1296,143 +1204,6 @@ class AppState(
             return
         }
         open(picked)
-    }
-
-    // ------------------------------------------------------------ OneDrive (Microsoft Graph)
-
-    private var oneDriveCache: com.procesadortexto.shared.cloud.OneDriveClient? = null
-
-    /** OneDrive, si Opciones tiene el id de la aplicación registrada en Microsoft; null si no. */
-    val oneDrive: com.procesadortexto.shared.cloud.OneDriveClient?
-        get() {
-            oneDriveOverride?.let { return it }
-            val id = config.ui.oneDriveClientId.ifBlank { return null }
-            oneDriveCache?.takeIf { it.clientIdIs(id) }?.let { return it }
-            return com.procesadortexto.shared.cloud.OneDriveClient(id, dataStore).also { oneDriveCache = it }
-        }
-
-    /** Cuadro de OneDrive abierto: para abrir o para guardar (o null). */
-    var oneDriveMode by mutableStateOf<OneDriveMode?>(null)
-
-    /** Inicio de sesión en curso: el código que hay que escribir en la página de Microsoft. */
-    var oneDriveLogin by mutableStateOf<com.procesadortexto.shared.cloud.DeviceLogin?>(null)
-
-    /** Cambia al entrar o salir de OneDrive (redibuja el cuadro). */
-    var oneDriveVersion by mutableIntStateOf(0)
-
-    fun openOneDriveDialog(mode: OneDriveMode) {
-        if (oneDrive == null) {
-            show("Para usar OneDrive, pon el id de la aplicación de Microsoft en Opciones > Archivos.", true)
-            return
-        }
-        oneDriveMode = mode
-    }
-
-    /** Entrar en OneDrive: muestra el código y espera a que se escriba en la página de Microsoft. */
-    fun signInOneDrive() {
-        val client = oneDrive ?: return
-        scope.launch {
-            try {
-                val login = withContext(Dispatchers.Default) { client.startLogin() }
-                oneDriveLogin = login
-                uriOpener?.invoke(login.url)
-                while (oneDriveLogin === login) {
-                    kotlinx.coroutines.delay(login.interval * 1000L)
-                    if (oneDriveLogin !== login) break
-                    if (withContext(Dispatchers.Default) { client.pollLogin(login) }) {
-                        oneDriveLogin = null
-                        oneDriveVersion++
-                        show("Has entrado en OneDrive${client.account?.let { " como $it" } ?: ""}.")
-                    }
-                }
-            } catch (e: Exception) {
-                oneDriveLogin = null
-                show("No se ha podido entrar en OneDrive: ${e.message}", true)
-            }
-        }
-    }
-
-    fun cancelOneDriveLogin() {
-        oneDriveLogin = null
-    }
-
-    fun signOutOneDrive() {
-        oneDrive?.signOut()
-        oneDriveVersion++
-        show("Has salido de OneDrive.")
-    }
-
-    /** Contenido de una carpeta de OneDrive, fuera del hilo de la interfaz. */
-    suspend fun oneDriveList(folderId: String?): List<com.procesadortexto.shared.cloud.DriveItem> {
-        val client = oneDrive ?: return emptyList()
-        return withContext(Dispatchers.Default) { client.list(folderId) }
-    }
-
-    /** Un archivo de OneDrive como archivo abierto: Guardar lo sobrescribe en OneDrive. */
-    private fun oneDriveFile(client: com.procesadortexto.shared.cloud.OneDriveClient, id: String, name: String, bytes: ByteArray) = PickedFile(
-        name,
-        write = { b -> client.overwrite(id, b) },
-        location = com.procesadortexto.shared.cloud.OneDriveClient.SCHEME + id,
-        place = "OneDrive",
-    ) { bytes }
-
-    /** Abre el archivo [id] de OneDrive en una pestaña (o lo trae al frente si ya está abierto). */
-    fun openFromOneDrive(id: String, name: String) {
-        val client = oneDrive ?: return show("Para usar OneDrive, pon el id de la aplicación de Microsoft en Opciones > Archivos.", true)
-        oneDriveMode = null
-        val location = com.procesadortexto.shared.cloud.OneDriveClient.SCHEME + id
-        if (activateOpen(location)) return
-        busy = true
-        show("Descargando $name de OneDrive…")
-        scope.launch {
-            val bytes = withContext(Dispatchers.Default) { runCatching { client.download(id) } }
-            busy = false
-            bytes.fold(
-                onSuccess = { open(oneDriveFile(client, id, name, it)) },
-                onFailure = { show("No se ha podido abrir $name de OneDrive: ${it.message}", true) },
-            )
-        }
-    }
-
-    /**
-     * Guardar como en OneDrive: el documento activo con el nombre [name] en la carpeta [folderId]
-     * (null = raíz). Luego Guardar lo sobrescribe allí y Exportar a PDF lo deja a su lado.
-     */
-    fun saveToOneDrive(folderId: String?, name: String) {
-        val client = oneDrive ?: return
-        val d = doc ?: return
-        oneDriveMode = null
-        val fileName = if (name.lowercase().endsWith(".docx") || name.lowercase().endsWith(".dotx")) name else "$name.docx"
-        var id: String? = null
-        val writer: (ByteArray) -> Unit = { b -> id = (id?.let { client.overwrite(it, b) } ?: client.upload(folderId, fileName, b)).id }
-        write(d, fileName, writer, then = {
-            id?.let {
-                d.location = com.procesadortexto.shared.cloud.OneDriveClient.SCHEME + it
-                d.place = "OneDrive"
-                documents.addRecent(com.procesadortexto.shared.storage.RecentDocument(fileName, d.location!!, "OneDrive", com.procesadortexto.shared.nowMillis()))
-                recentsVersion++
-            }
-        }, newWriter = writer)
-    }
-
-    /** Exportar a PDF junto a un documento de OneDrive: en su misma carpeta, preguntando si ya existe. */
-    private fun oneDrivePdfSibling(id: String, pdfName: String) {
-        val client = oneDrive ?: return show("Para usar OneDrive, pon el id de la aplicación de Microsoft en Opciones > Archivos.", true)
-        busy = true
-        scope.launch {
-            val r = withContext(Dispatchers.Default) {
-                runCatching {
-                    val parent = client.item(id).parentId
-                    val exists = client.find(parent, pdfName) != null
-                    com.procesadortexto.shared.SiblingFile(exists, SaveTarget(pdfName, null, "OneDrive") { b -> client.upload(parent, pdfName, b) })
-                }
-            }
-            busy = false
-            r.fold(
-                onSuccess = { s -> if (s.exists) confirmReplacePdf = s else writePdf(s.target) },
-                onFailure = { show("No se ha podido preparar el PDF en OneDrive: ${it.message}", true) },
-            )
-        }
     }
 
     // ------------------------------------------------------------ Historial de versiones (RF-032)
@@ -2774,8 +2545,6 @@ class AppState(
             },
         )
         m["cerrarDocumento"] = CommandHandler(enabled = { doc != null }) { closeDocument() }
-        m["abrirOneDrive"] = CommandHandler { openOneDriveDialog(OneDriveMode.OPEN) }
-        m["guardarOneDrive"] = CommandHandler(enabled = hasDoc) { openOneDriveDialog(OneDriveMode.SAVE) }
         m["nuevaVentana"] = CommandHandler(enabled = { InstanceRegistry.openWindow != null }) { InstanceRegistry.openWindow?.invoke(null) }
         // Dentro de una ecuación, deshacer y rehacer van paso a paso por lo escrito en ella (RF-019).
         m["deshacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canUndo == true } }) {

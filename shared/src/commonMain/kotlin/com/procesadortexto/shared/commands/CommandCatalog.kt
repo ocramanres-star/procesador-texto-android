@@ -145,8 +145,6 @@ object CommandCatalog {
         CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
         CommandInfo("cerrarDocumento", "Cerrar documento", "✕", "RF-044"),
         CommandInfo("nuevaVentana", "Nueva ventana", null, "RF-051"),
-        CommandInfo("abrirOneDrive", "Abrir desde OneDrive", null, "RF-002"),
-        CommandInfo("guardarOneDrive", "Guardar en OneDrive", null, "RF-003"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
         // Vista > Revisión (RF-034).
@@ -186,4 +184,10 @@ object CommandCatalog {
     fun info(id: String): CommandInfo? = byId[id]
 
     val ids: Set<String> = byId.keys
+
+    /**
+     * Comandos que ya no existen (abrir y guardar en la nube, quitados por Ocram el 2026-12-17: el
+     * guardado es solo local). Si aún están en cinta.json o atajos.json se quitan sin avisar.
+     */
+    val RETIRED: Set<String> = setOf("abrirOneDrive", "guardarOneDrive")
 }

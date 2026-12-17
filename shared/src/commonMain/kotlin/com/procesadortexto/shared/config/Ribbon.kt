@@ -64,6 +64,17 @@ class RibbonConfig(
         return if (missing.isEmpty()) this else RibbonConfig(quickAccess, tabs + missing, version, icons)
     }
 
+    /** Sin los comandos [ids] en ningún sitio (barra rápida, pestañas e iconos). */
+    fun withoutCommands(ids: Set<String>): RibbonConfig {
+        if (allCommands().none { it in ids } && icons.keys.none { it in ids }) return this
+        return RibbonConfig(
+            quickAccess.filter { it !in ids },
+            tabs.map { t -> RibbonTab(t.name, t.groups.map { g -> RibbonGroup(g.name, g.commands.filter { it !in ids }) }, t.context) },
+            version,
+            icons.filterKeys { it !in ids },
+        )
+    }
+
     fun allCommands(): Set<String> = (quickAccess + tabs.flatMap { t -> t.groups.flatMap { it.commands } }).toSet()
 
     companion object {
@@ -116,8 +127,6 @@ class RibbonConfig(
             NewButton(10, "Referencias", "Títulos", "actualizarCampos", null),
             NewButton(10, "Archivo", "Configuración", "archivosConfiguracion", "recargarConfiguracion"),
             NewButton(11, "Vista", "Ventana", "nuevaVentana", null),
-            NewButton(11, "Archivo", "Documento", "abrirOneDrive", "recientes"),
-            NewButton(11, "Archivo", "Documento", "guardarOneDrive", "guardarComoPlantilla"),
             // Opciones, el primero de Archivo y aparte de Configuración (Ocram, 2026-12-13).
             NewButton(12, "Archivo", "Opciones", "opciones", null, newGroup = true),
             NewButton(12, "Vista", "Revisión", "revisarOrtografia", null, newGroup = true, last = "Apariencia"),
@@ -139,8 +148,6 @@ class RibbonConfig(
             // Ocram (2026-12-11): Recargar configuración pasa al panel Archivos de configuración (RF-025).
             RemovedButton(10, "Archivo", "Configuración", "recargarConfiguracion"),
             RemovedButton(12, "Archivo", "Configuración", "opciones"),
-            // Ocram (2026-12-14): un solo Guardar; con un documento de OneDrive abre el envío a OneDrive.
-            RemovedButton(13, "Archivo", "Documento", "guardarOneDrive"),
         )
 
         /** Grupo quitado: desde qué versión ya no está, pestaña y grupo. */
@@ -189,8 +196,6 @@ data class UiConfig(
     /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
     val verticalScrollbar: Boolean = true,
     val horizontalScrollbar: Boolean = true,
-    /** Id de la aplicación registrada en Microsoft (Azure) para entrar en OneDrive; vacío = sin OneDrive. */
-    val oneDriveClientId: String = "",
     /** Cómo se ven los botones de la cinta (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
     val buttonMode: String = "icono",
     /** Revisor (RF-034): subrayar la ortografía y la gramática mientras se escribe, como en Word. */
@@ -219,7 +224,6 @@ data class UiConfig(
             "tamanoTextoBarraInferior" to statusTextSize,
             "barraDesplazamientoVertical" to verticalScrollbar,
             "barraDesplazamientoHorizontal" to horizontalScrollbar,
-            "oneDriveIdAplicacion" to oneDriveClientId,
             "modoBotones" to buttonMode,
             "revisarOrtografia" to spellCheck,
             "revisarGramatica" to grammarCheck,
@@ -279,7 +283,6 @@ data class UiConfig(
                     ?: throw ConfigException("\"barraDesplazamientoVertical\" debe ser true o false"),
                 horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
                     ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
-                oneDriveClientId = (o["oneDriveIdAplicacion"] ?: "").asText("\"oneDriveIdAplicacion\"").trim(),
                 spellCheck = (o["revisarOrtografia"] ?: d.spellCheck) as? Boolean ?: throw ConfigException("\"revisarOrtografia\" debe ser true o false"),
                 grammarCheck = (o["revisarGramatica"] ?: d.grammarCheck) as? Boolean ?: throw ConfigException("\"revisarGramatica\" debe ser true o false"),
                 proofLanguage = (o["idiomaRevision"] ?: d.proofLanguage).asText("\"idiomaRevision\"").trim().ifEmpty { d.proofLanguage },

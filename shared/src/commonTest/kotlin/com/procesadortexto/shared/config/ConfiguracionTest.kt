@@ -53,16 +53,39 @@ class ConfiguracionTest {
         assertTrue("panelSimbolos" !in r.tabs.first { it.name == "Vista" }.groups.flatMap { it.commands })
     }
 
-    /** Versión 13 (Ocram, 2026-12-14): gestores de títulos y referencias; un solo Guardar (sin Guardar en OneDrive). */
+    /** Versión 13 (Ocram, 2026-12-14): gestores de títulos y referencias. */
     @Test
-    fun cintaVersion12RecibeGestoresYPierdeGuardarEnOneDrive() {
+    fun cintaVersion12RecibeGestores() {
         val old = Defaults.CINTA.replace("\"version\": 13", "\"version\": 12")
-            .replace("\"guardarComo\", \"guardarComoPlantilla\"", "\"guardarComo\", \"guardarOneDrive\", \"guardarComoPlantilla\"")
             .replace("\"actualizarCampos\", \"administrarTitulos\", \"administrarReferencias\"]", "\"actualizarCampos\"]")
         val r = RibbonConfig.parse(Json.parse(old)).withNewButtons()
         val titulos = r.tabs.first { it.name == "Referencias" }.groups.first { it.name == "Títulos" }.commands
         assertEquals(listOf("insertarTitulo", "referenciaCruzada", "actualizarCampos", "administrarTitulos", "administrarReferencias"), titulos)
-        assertTrue("guardarOneDrive" !in r.tabs.first { it.name == "Archivo" }.groups.flatMap { it.commands })
+    }
+
+    /** Guardado solo local (Ocram, 2026-12-17): los comandos retirados se quitan sin avisar de cinta.json y atajos.json. */
+    @Test
+    fun comandosRetiradosSeQuitanSinAvisar() {
+        val storage = MemoryConfigStorage()
+        storage.files["cinta.json"] = Defaults.CINTA
+            .replace("\"abrir\", \"recientes\"", "\"abrir\", \"abrirOneDrive\", \"recientes\"")
+            .replace("\"guardarComo\", \"guardarComoPlantilla\"", "\"guardarComo\", \"guardarOneDrive\", \"guardarComoPlantilla\"")
+        storage.files["atajos.json"] = "{ \"atajos\": { \"negrita\": [\"Ctrl+B\"], \"guardarOneDrive\": \"Ctrl+Alt+F12\" } }"
+        assertTrue("abrirOneDrive" in storage.files["cinta.json"]!! && "guardarOneDrive" in storage.files["cinta.json"]!!)
+        val c = AppConfig.load(storage, CommandCatalog.ids)
+        assertTrue(c.errors.isEmpty(), c.errors.toString())
+        assertTrue(CommandCatalog.RETIRED.none { it in c.ribbon.allCommands() || it in c.shortcuts.bindings })
+        assertTrue(CommandCatalog.RETIRED.none { it in CommandCatalog.ids })
+        val documento = c.ribbon.tabs.first { it.name == "Archivo" }.groups.first { it.name == "Documento" }.commands
+        assertTrue("abrir" in documento && "guardarComo" in documento)
+    }
+
+    /** interfaz.json con la clave antigua del id. de aplicación de la nube: se ignora y no la vuelve a escribir. */
+    @Test
+    fun interfazConClaveAntiguaSeLeeSinError() {
+        val ui = UiConfig.parse(Json.parse("{ \"oneDriveIdAplicacion\": \"abc\", \"regla\": true }"))
+        assertTrue(ui.ruler)
+        assertTrue("oneDrive" !in ui.toJson())
     }
 
     @Test

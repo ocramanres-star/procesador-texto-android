@@ -1,5 +1,7 @@
 package com.procesadortexto.shared.config
 
+import com.procesadortexto.shared.commands.CommandCatalog
+
 /**
  * Dónde se guardan los archivos de configuración (atajos.json, teclado.json, cinta.json,
  * interfaz.json…): una carpeta accesible desde el gestor de archivos (DT-006).
@@ -129,7 +131,9 @@ class AppConfig(
                 }
             }
             val shortcuts = file(ATAJOS, Defaults.ATAJOS, ShortcutConfig::parse).withMissingDefaults(ShortcutConfig.parse(Json.parse(Defaults.ATAJOS)))
+                .let { s -> if (s.bindings.keys.none { it in CommandCatalog.RETIRED }) s else ShortcutConfig(s.bindings.filterKeys { it !in CommandCatalog.RETIRED }, s.problems) }
             val ribbon = file(CINTA, Defaults.CINTA, RibbonConfig::parse).withNewButtons().withMissingContextTabs(RibbonConfig.parse(Json.parse(Defaults.CINTA)))
+                .withoutCommands(CommandCatalog.RETIRED)
             val ui = file(INTERFAZ, Defaults.INTERFAZ, UiConfig::parse)
             val keyboard = file(TECLADO, Defaults.TECLADO, KeyboardConfig::parse)
             val styles = file(ESTILOS, Defaults.ESTILOS, StylesConfig::parse)

@@ -1,4 +1,4 @@
-package com.procesadortexto.shared.cloud
+package com.procesadortexto.shared.net
 
 import java.net.HttpURLConnection
 import java.net.URL

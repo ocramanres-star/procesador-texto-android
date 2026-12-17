@@ -294,10 +294,8 @@ fun App(
             }
             if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
             if (state.configFilesDialog) com.procesadortexto.shared.ui.ConfigFilesDialog(state)
-            state.oneDriveMode?.let { com.procesadortexto.shared.ui.OneDriveDialog(state, it) }
             if (state.captionDialog) com.procesadortexto.shared.ui.CaptionDialog(state)
             if (state.crossRefDialog) com.procesadortexto.shared.ui.CrossReferenceDialog(state)
-            state.oneDriveSend?.let { com.procesadortexto.shared.ui.OneDriveSendDialog(state, it) }
             if (state.captionManager) com.procesadortexto.shared.ui.CaptionManagerDialog(state)
             if (state.crossRefManager) com.procesadortexto.shared.ui.CrossRefManagerDialog(state)
             state.captionEdit?.let { com.procesadortexto.shared.ui.CaptionEditDialog(state, it) }
