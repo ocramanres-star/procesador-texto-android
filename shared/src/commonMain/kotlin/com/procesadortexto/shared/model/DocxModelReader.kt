@@ -199,6 +199,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     // ---------------------------------------------------------------- Párrafos
 
     private fun paragraph(p: XmlElement, tableStyle: TableStyleInfo?): Paragraph {
+        // El número se toma antes de leer el contenido: los párrafos de un cuadro de texto anclado
+        // aquí (título de una imagen flotante) van justo detrás de este.
+        val index = paragraphCounter++
         val pPr = p.child("pPr")
         val styleId = pPr?.child("pStyle")?.value ?: styles.defaultParagraphStyleId
         val chain = styles.chain(styleId)
@@ -251,7 +254,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         // Una ecuación sola en su párrafo se presenta en su propia línea, centrada, como en Word.
         inlines.singleOrNull()?.let { only -> if (only is EquationInline && !only.equation.display) inlines[0] = EquationInline(only.equation.copy(display = true), only.props) }
         val sectionEnd = pPr?.child("sectPr")?.let { section(it) }
-        val source = ParagraphSource(p, paragraphCounter++, src.pieces, src.text.toString(), story)
+        val source = ParagraphSource(p, index, src.pieces, src.text.toString(), story)
         return Paragraph(props, inlines, markProps, label, sectionEnd, source)
     }
 
@@ -527,12 +530,12 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             val content = sp.child("txbx")?.child("txbxContent") ?: continue
             val body = sp.child("bodyPr")
             fun inset(n: String, def: Float) = Ooxml.emu(body?.attr(n)) ?: def
-            val saved = paragraphCounter
+            // Sus párrafos se pueden seleccionar y editar (revisión de la 0.31.0): llevan su origen y
+            // su número, que va justo antes del párrafo del ancla.
             val paras = content.childElements.filter { it.localName == "p" }.map { p ->
                 val par = paragraph(p, null)
-                Paragraph(par.props, par.inlines, par.markProps, par.listLabel, null, null)
+                Paragraph(par.props, par.inlines, par.markProps, par.listLabel, null, par.source)
             }
-            paragraphCounter = saved
             boxes += FloatTextBox(r[0], r[1], r[2], r[3], floatArrayOf(inset("lIns", 7.2f), inset("tIns", 3.6f), inset("rIns", 7.2f), inset("bIns", 3.6f)), paras)
         }
         return picture to boxes

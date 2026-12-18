@@ -211,6 +211,7 @@ class AppState(
         message = text
         messageIsError = error
         messageLink = null
+        messageFolder = null
         messageLinks = emptyList()
         messageId++
     }
@@ -219,10 +220,15 @@ class AppState(
     var messageLink by mutableStateOf<Pair<String, () -> Unit>?>(null)
         private set
 
-    /** Aviso [text] seguido de [link], que se puede pulsar para hacer [action]. */
-    fun showLink(text: String, link: String, action: () -> Unit) {
+    /** Icono de carpeta junto al vínculo del aviso y lo que hace (abrir la carpeta del PDF, RF-049), o null. */
+    var messageFolder by mutableStateOf<(() -> Unit)?>(null)
+        private set
+
+    /** Aviso [text] seguido de [link], que se puede pulsar para hacer [action]; [folder]: icono de carpeta al lado. */
+    fun showLink(text: String, link: String, folder: (() -> Unit)? = null, action: () -> Unit) {
         show(text)
         messageLink = link to action
+        messageFolder = folder
     }
 
     /** Vínculos de un aviso con una lista (p. ej. los errores de Actualizar campos), uno por línea. */
@@ -1167,7 +1173,11 @@ class AppState(
                     // El nombre es un vínculo que abre el PDF con la app predeterminada (Ocram, 2026-12-13).
                     val at = target.location
                     if (at != null && files.canOpenFile(at)) {
-                        showLink("PDF guardado: ", target.name) { if (!files.openFile(at, "application/pdf")) show("No hay ninguna app para abrir ${target.name}.", true) }
+                        // Al lado, un icono de carpeta abre la carpeta del PDF en el explorador (Ocram, 2026-12-18).
+                        val folder = if (files.canOpenFolderOf(at)) {
+                            { if (!files.openFolderOf(at)) show("No se ha podido abrir la carpeta de ${target.name}.", true) }
+                        } else null
+                        showLink("PDF guardado: ", target.name, folder) { if (!files.openFile(at, "application/pdf")) show("No hay ninguna app para abrir ${target.name}.", true) }
                     } else show("PDF guardado: ${target.name}")
                 },
                 onFailure = { show("No se ha podido crear el PDF: ${it.message ?: it::class.simpleName}", error = true) },
@@ -2001,9 +2011,9 @@ class AppState(
         changed()
     }
 
-    fun editCaption(c: DocxEditor.CaptionEntry, label: String, text: String) {
+    fun editCaption(c: DocxEditor.CaptionEntry, label: String, text: String, styleId: String? = null, align: String? = null) {
         captionEdit = null
-        editing { editCaption(c, label, text) }
+        editing { editCaption(c, label, text, styleId, align) }
     }
 
     fun deleteCaption(c: DocxEditor.CaptionEntry) { editing { deleteCaption(c) } }
@@ -3202,8 +3212,15 @@ class AppState(
     /** Posición del texto donde caerá la imagen en línea que se arrastra (RF-012). */
     var imageDropCaret by mutableStateOf<DocPos?>(null)
 
+    /**
+     * Imagen bajo el punto. En una imagen agrupada con su título solo cuenta la imagen: sobre el
+     * título se pone el cursor para seleccionar o cambiar su texto (revisión de la 0.31.0).
+     */
     private fun imageAt(page: Int, x: Float, y: Float): ImageItem? =
-        editor?.pages?.getOrNull(page)?.items?.lastOrNull { it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height } as ImageItem?
+        editor?.pages?.getOrNull(page)?.items?.lastOrNull {
+            it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height &&
+                it.picture.let { r -> r == null || (y >= r[1] && y <= r[1] + r[3]) }
+        } as ImageItem?
 
     /** Tirador de la imagen seleccionada bajo el puntero ([touch]: zona mayor para el dedo). */
     private fun imageHandleAt(page: Int, x: Float, y: Float, touch: Boolean): ImageDrag? {
@@ -3324,12 +3341,6 @@ class AppState(
                 contextMenuAt = null
                 dragAnchor = null
                 e.select(sel)
-                // Doble clic en el título agrupado con la imagen (fuera de la imagen): Modificar título (RF-043).
-                val pic = item.picture
-                if (p.clicks >= 2 && pic != null && canEdit() && (y < pic[1] || y > pic[1] + pic[3])) e.captionAt()?.let {
-                    captionEdit = it
-                    imageDrag = null
-                }
                 // Seleccionar una imagen no mueve la vista (Ocram, 2026-12-11).
                 keepView = true
                 imagePressed = p.kind == PagePointer.Kind.PRESS && imageDrag == null

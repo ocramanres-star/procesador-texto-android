@@ -45,6 +45,18 @@ private object DesktopFileAccess : FileAccess {
     override fun openFile(location: String, mimeType: String): Boolean =
         runCatching { java.awt.Desktop.getDesktop().open(File(location)) }.isSuccess
 
+    override fun canOpenFolderOf(location: String): Boolean = File(location).parentFile?.isDirectory == true
+
+    /** Explorador de Windows con el PDF seleccionado (RF-049); si no, la carpeta. */
+    override fun openFolderOf(location: String): Boolean {
+        val f = File(location)
+        val dir = f.parentFile ?: return false
+        if (System.getProperty("os.name").orEmpty().startsWith("Windows") &&
+            runCatching { ProcessBuilder("explorer.exe", "/select,", f.absolutePath).start() }.isSuccess
+        ) return true
+        return runCatching { java.awt.Desktop.getDesktop().open(dir) }.isSuccess
+    }
+
     override fun pickFile(mimeTypes: List<String>, onPicked: (PickedFile?) -> Unit) {
         val dialog = FileDialog(null as Frame?, "Abrir", FileDialog.LOAD)
         dialog.isVisible = true

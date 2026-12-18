@@ -80,6 +80,12 @@ interface FileAccess {
     /** Abre el archivo de [location] con la app predeterminada para [mimeType]; false si no se puede. */
     fun openFile(location: String, mimeType: String): Boolean = false
 
+    /** Se puede abrir en el explorador de archivos la carpeta que contiene [location] (RF-049). */
+    fun canOpenFolderOf(location: String): Boolean = false
+
+    /** Abre en el explorador de archivos la carpeta que contiene el archivo de [location]; false si no se puede. */
+    fun openFolderOf(location: String): Boolean = false
+
     /**
      * Abre la carpeta de la configuración [storage] en el explorador del sistema (RF-025).
      * false si la plataforma no puede (p. ej. la carpeta privada de la app en Android).

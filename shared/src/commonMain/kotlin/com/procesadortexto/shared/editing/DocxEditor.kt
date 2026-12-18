@@ -152,7 +152,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val out = ArrayList<Paragraph>()
         fun visit(blocks: List<Block>) {
             for (b in blocks) when (b) {
-                is Paragraph -> if (b.source != null) out += b
+                is Paragraph -> if (b.source != null) {
+                    out += b
+                    // Párrafos de los cuadros de texto de una imagen flotante agrupada (su título, RF-043).
+                    for (f in b.inlines) if (f is com.procesadortexto.shared.model.FloatingImage) for (t in f.textBoxes) visit(t.paragraphs)
+                }
                 is Table -> b.rows.forEach { r -> r.cells.forEach { c -> visit(c.blocks) } }
             }
         }
@@ -3941,7 +3945,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * tabla o la imagen del cursor, con "Rótulo " + campo { SEQ Rótulo \* ARABIC } + [extra], como
      * Word. Los títulos siguientes del mismo rótulo se renumeran.
      */
-    fun insertCaption(label: String, extra: String, above: Boolean): Boolean {
+    fun insertCaption(label: String, typed: String, above: Boolean): Boolean {
+        val extra = captionTail(typed)
         if (readOnly || story != null || paragraphs.isEmpty()) return false
         val b = body ?: return false
         val top = topLevel(element(selection.focus.paragraph)) ?: return false
@@ -4128,7 +4133,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val b = body ?: return emptyList()
         return seqFields(b).filter { it.label.equals(kind, ignoreCase = true) }.mapNotNull { f ->
             val i = paragraphOf(f.p)
-            if (i >= 0) return@mapNotNull RefTarget(i, source(i).text.replace('\t', ' ').replace('\n', ' ').replace("\uFFFC", "").trim())
+            if (i >= 0 && !inTextBox(f.p)) return@mapNotNull RefTarget(i, source(i).text.replace('\t', ' ').replace('\n', ' ').replace("\uFFFC", "").trim())
             // Título en el cuadro de texto de una imagen flotante.
             val host = hostParagraph(f.p).takeIf { it >= 0 } ?: return@mapNotNull null
             RefTarget(host, paragraphText(f.p), f.p)
@@ -4147,6 +4152,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val start: Int, val end: Int, val empty: Boolean,
         /** Título en un cuadro de texto agrupado con una imagen flotante: [start]..[end] es la imagen. */
         val boxed: Boolean = false,
+        /** Párrafo del propio título (en un cuadro de texto, distinto de [paragraph]); -1 si no se sabe. */
+        val own: Int = paragraph,
     ) {
         val display: String get() = if (empty) "$label (título vacío)" else "$label $number$text".trim()
     }
@@ -4180,7 +4187,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     /** Párrafo del documento donde está [p]: el suyo o, en un cuadro de texto, el de su ancla (-1 si ninguno). */
     private fun hostParagraph(p: XmlElement): Int {
-        var n: XmlElement? = p
+        var n: XmlElement? = p.parent
         while (n != null) {
             if (n.localName == "p") paragraphOf(n).let { if (it >= 0) return it }
             n = n.parent
@@ -4220,13 +4227,13 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val b = body ?: return emptyList()
         val out = ArrayList<CaptionEntry>()
         for ((k, f) in fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.withIndex()) {
-            if (paragraphOf(f.p) < 0) {
+            if (inTextBox(f.p) || paragraphOf(f.p) < 0) {
                 // Título en el cuadro de texto de una imagen flotante (se mueve con ella).
                 val host = hostParagraph(f.p).takeIf { it >= 0 } ?: continue
                 val at = objectOffset(host, f.p)
                 val number = f.results.joinToString("") { OoxmlEdit.textOf(it) }
                 val after = f.endRun?.let { xmlText(f.p, it) }.orEmpty().trimEnd()
-                out += CaptionEntry(k, f.parts[1].trim('"'), number, after, host, at, at + 1, empty = number.isBlank(), boxed = true)
+                out += CaptionEntry(k, f.parts[1].trim('"'), number, after, host, at, at + 1, empty = number.isBlank(), boxed = true, own = paragraphOf(f.p))
                 continue
             }
             val i = paragraphOf(f.p)
@@ -4240,7 +4247,14 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     /** Título del párrafo de [pos] (el primero si hay varios), o null. */
-    fun captionAt(pos: DocPos = selection.focus): CaptionEntry? = captions().firstOrNull { it.paragraph == pos.paragraph }
+    fun captionAt(pos: DocPos = selection.focus): CaptionEntry? =
+        captions().let { all -> all.firstOrNull { it.boxed && it.own == pos.paragraph } ?: all.firstOrNull { !it.boxed && it.paragraph == pos.paragraph } ?: all.firstOrNull { it.paragraph == pos.paragraph } }
+
+    /** [p] está en un cuadro de texto (w:txbxContent), p. ej. el título de una imagen flotante. */
+    private fun inTextBox(p: XmlElement): Boolean = generateSequence(p.parent) { it.parent }.any { it.localName == "txbxContent" }
+
+    /** El cursor está en el párrafo de un cuadro de texto (título de una imagen flotante, RF-043). */
+    fun inTextBox(): Boolean = paragraphs.getOrNull(selection.focus.paragraph)?.source?.element?.let { inTextBox(it) } == true
 
     private fun refContentOf(f: FieldInfo, bookmark: String, targetText: String?): RefContent = when {
         f.kind == "PAGEREF" -> RefContent.PAGE
@@ -4291,12 +4305,67 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
      * Modifica el título [c]: rótulo (solo el de este título) y texto tras el número, y vuelve a
      * numerar. Un paso de deshacer.
      */
-    fun editCaption(c: CaptionEntry, label: String, text: String): Boolean {
+    fun editCaption(c: CaptionEntry, label: String, text: String, styleId: String? = null, align: String? = null): Boolean {
         if (readOnly || story != null) return false
         val name = label.trim()
         if (name.isEmpty() || name.any { it.isWhitespace() || it == '"' || it == '\\' }) return false
+        val changed = editCaptionText(c, name, text, 0)
+        // Estilo y alineación: a todos los títulos del rótulo (Ocram, 2026-12-18), en el mismo paso de deshacer.
+        if ((styleId != null || align != null) && formatCaptions(name, styleId, align)) {
+            if (changed) undoStack.last().linked = true
+            return true
+        }
+        return changed
+    }
+
+    /**
+     * Estilo de párrafo y alineación (left, center, right) de un título; null si no se encuentra.
+     * La alineación es la del párrafo, que en un título debajo de una imagen la centra respecto a ella.
+     */
+    fun captionFormat(c: CaptionEntry): Pair<String?, String>? {
+        val b = body ?: return null
+        val f = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.getOrNull(c.index) ?: return null
+        val own = paragraphOf(f.p)
+        val props = paragraphs.getOrNull(own)?.props
+        val style = props?.styleId ?: attr(child(child(f.p, "pPr") ?: f.p, "pStyle"), "val")
+        val align = when (props?.alignment) {
+            com.procesadortexto.shared.model.Alignment.CENTER -> "center"
+            com.procesadortexto.shared.model.Alignment.RIGHT -> "right"
+            com.procesadortexto.shared.model.Alignment.JUSTIFY, com.procesadortexto.shared.model.Alignment.DISTRIBUTE -> "both"
+            else -> when (attr(child(child(f.p, "pPr") ?: f.p, "jc"), "val")) {
+                "center" -> "center"
+                "right", "end" -> "right"
+                else -> "left"
+            }
+        }
+        return style to align
+    }
+
+    /**
+     * Pone el estilo [styleId] (id de [styleList]) y la alineación [align] (left, center, right,
+     * both; w:jc como Word) a todos los títulos del rótulo [label]. Un paso de deshacer.
+     */
+    fun formatCaptions(label: String, styleId: String?, align: String?): Boolean {
+        if (readOnly || story != null) return false
         val b = body ?: return false
-        var steps = 0
+        val targets = seqFields(b).filter { it.label.equals(label, ignoreCase = true) }.map { it.p }.distinct()
+        if (targets.isEmpty()) return false
+        val real = styleId?.let { resolveStyleId(it) ?: return false }
+        val s = selection
+        return editIn(b, 0, b.children.size - 1) {
+            for (p in targets) {
+                val w = ns(p)
+                val pPr = OoxmlEdit.ensurePPr(p)
+                if (real != null) OoxmlEdit.setOrdered(pPr, OoxmlEdit.element("${w}pStyle", "${w}val" to real), OoxmlEdit.PPR_ORDER)
+                if (align != null) OoxmlEdit.setOrdered(pPr, OoxmlEdit.element("${w}jc", "${w}val" to align), OoxmlEdit.PPR_ORDER)
+            }
+            s
+        }
+    }
+
+    private fun editCaptionText(c: CaptionEntry, name: String, text: String, stepsBefore: Int): Boolean {
+        val b = body ?: return false
+        var steps = stepsBefore
         if (!name.equals(c.label, ignoreCase = false)) {
             val f = fieldsIn(b).filter { it.kind == "SEQ" && it.parts.size >= 2 }.getOrNull(c.index) ?: return false
             val s = selection
@@ -5190,11 +5259,18 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         // Sin un párrafo que empiece en esa página no hay dónde anclarla (Word la dibuja en la página de su ancla).
         val target = anchorParagraphAt(page, nx, ny) ?: img.paragraph.takeIf { imageBox(it, img.offset)?.page == page } ?: return false
         var at = DocPos(img.paragraph, img.offset)
+        val boxParagraphs = d.descendantsAndSelf().count { it.localName == "p" && ancestor(it, "txbxContent") != null }
         val ok = edit(listOf(element(img.paragraph), element(target)).distinct()) {
             if (target != img.paragraph) at = relocateDrawingRaw(img.paragraph, img.offset, DocPos(target, 0)) ?: return@edit null
             Selection(at, DocPos(at.paragraph, at.offset + 1))
         }
         if (!ok) return false
+        // Con un título agrupado, su párrafo va detrás del del ancla y los números cambian al
+        // moverla: se busca otra vez dónde ha quedado el dibujo.
+        if (boxParagraphs > 0 && target > img.paragraph) {
+            at = DocPos(at.paragraph - boxParagraphs, at.offset)
+            selection = Selection(at, DocPos(at.paragraph, at.offset + 1))
+        }
         placeAnchorAt(at.paragraph, at.offset, page, nx, ny)
         return true
     }
@@ -5210,7 +5286,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val earlier = HashSet<Int>()
         for (k in 0 until page) for (item in pages[k].items) if (item is CaretLine) earlier += item.paragraph
         for (l in lines) if (l.paragraph !in earlier && l.paragraph !in starts && l.paragraph in paragraphs.indices &&
-            ancestor(element(l.paragraph), "tc") == null) starts[l.paragraph] = l
+            ancestor(element(l.paragraph), "tc") == null && ancestor(element(l.paragraph), "txbxContent") == null) starts[l.paragraph] = l
         if (starts.isEmpty()) return null
         val sec = sectionOf(starts.keys.first())
         fun column(px: Float): Int {
@@ -6090,6 +6166,16 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     class ClipParagraph(val pPr: XmlElement?, val runs: List<XmlElement>, val lengths: List<Int>)
 
     companion object {
+        /**
+         * Texto que sigue al número de un título nuevo (RF-043): siempre hay un espacio entre el
+         * rótulo y lo que escribe el usuario (Ocram, 2026-12-18), salvo si empieza por un signo
+         * que va pegado al número (": texto", ". texto").
+         */
+        fun captionTail(typed: String): String = when {
+            typed.isEmpty() -> typed
+            typed.first().isWhitespace() || typed.first() in ".,:;)]}»”’-–—" -> typed
+            else -> " $typed"
+        }
         /** Rótulos de título de Word en español (RF-043). */
         val CAPTION_LABELS = listOf("Ilustración", "Tabla", "Ecuación")
 

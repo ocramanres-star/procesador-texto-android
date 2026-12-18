@@ -51,8 +51,9 @@ class TituloFlotanteTest {
         assertTrue("<mc:AlternateContent><mc:Choice Requires=\"wpg\"><w:drawing>" in xml, xml)
         assertTrue("<wpg:wgp>" in xml && "<wps:txbx><w:txbxContent><w:p>" in xml, xml)
         assertTrue(" SEQ Figura \\* ARABIC " in xml)
-        // No hay párrafo nuevo en el documento: el título está en el cuadro.
-        assertEquals(before, e.paragraphs.size)
+        // El título está en el cuadro; su párrafo se puede editar y va justo detrás del del ancla.
+        assertEquals(before + 1, e.paragraphs.size)
+        assertEquals("Figura 1: Gato", e.paragraphs[1].source!!.text)
         val c = e.captions().single()
         assertTrue(c.boxed)
         assertEquals("1", c.number)
@@ -82,13 +83,14 @@ class TituloFlotanteTest {
         val e = documento()
         assertTrue(e.insertCaption("Figura", ": Gato", above = false))
         // Un título normal detrás: es la figura 2.
-        e.select(com.procesadortexto.shared.editing.Selection(DocPos(1, e.paragraphs[1].source!!.length)))
+        // (el párrafo 1 es el del título de la imagen; el texto que la rodea es el 2)
+        e.select(com.procesadortexto.shared.editing.Selection(DocPos(2, e.paragraphs[2].source!!.length)))
         assertTrue(e.insertCaption("Figura", ": Otra", above = false))
         assertEquals(listOf("1", "2"), e.captions().map { it.number })
         // Referencia cruzada al título de la imagen.
         val target = e.crossRefTargets("Figura").first()
         assertEquals("Figura 1: Gato", target.text)
-        e.select(com.procesadortexto.shared.editing.Selection(DocPos(1, 0)))
+        e.select(com.procesadortexto.shared.editing.Selection(DocPos(2, 0)))
         assertTrue(e.insertCrossReference("Figura", target, DocxEditor.RefContent.TEXT))
         val ref = e.crossReferences().single()
         assertEquals("Figura 1: Gato", ref.shown)
@@ -111,5 +113,35 @@ class TituloFlotanteTest {
         // Deshacer lo devuelve todo.
         e.undo()
         assertEquals(2, e.captions().size)
+    }
+
+    /** Revisión de la 0.31.0: el título de una imagen flotante se puede seleccionar y cambiar. */
+    @Test
+    fun elTituloDeLaImagenFlotanteSeSeleccionaYSeEdita() {
+        val e = documento()
+        assertTrue(e.insertCaption("Figura", ": Gato", above = false))
+        val label = e.pages[0].items.filterIsInstance<TextItem>().first { it.text.startsWith("Figura") }
+        // Un clic sobre el texto del título pone el cursor en su párrafo.
+        val pos = assertNotNull(CaretMap(e.caretPages).hit(0, label.x + 2f, label.baseline - 3f))
+        assertEquals(1, pos.paragraph)
+        assertTrue(e.inTextBox())
+        e.select(Selection(pos))
+        assertTrue(e.inTextBox())
+        assertNotNull(e.captionAt())
+        assertTrue(e.captionAt()!!.boxed)
+        // Seleccionar todo el título y cambiarle el tamaño de letra.
+        e.select(Selection(DocPos(1, 0), DocPos(1, e.paragraphs[1].source!!.length)))
+        assertTrue(e.setSize(14f))
+        assertTrue("<w:sz w:val=\"28\"/>" in e.xml())
+        // Escribir al final del título.
+        e.select(Selection(DocPos(1, e.paragraphs[1].source!!.length)))
+        assertTrue(e.type(" negro"))
+        assertEquals(": Gato negro", e.captions().single().text)
+        // Retroceso al principio del título no lo une con el párrafo de la imagen.
+        e.select(Selection(DocPos(1, 0)))
+        assertFalse(e.backspace())
+        assertEquals(1, e.captions().size)
+        // La imagen sigue siendo la del párrafo 0.
+        assertNotNull(e.imageSelection(0, 0))
     }
 }

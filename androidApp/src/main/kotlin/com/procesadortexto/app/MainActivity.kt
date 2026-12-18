@@ -223,6 +223,28 @@ class MainActivity : ComponentActivity(), FileAccess {
         return runCatching { startActivity(intent) }.isSuccess
     }
 
+    /** Carpeta del PDF guardado (RF-049): solo el almacenamiento del dispositivo dice cuál es la carpeta de un archivo. */
+    override fun canOpenFolderOf(location: String): Boolean = folderUriOf(location) != null
+
+    override fun openFolderOf(location: String): Boolean {
+        val folder = folderUriOf(location) ?: return false
+        val dir = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { startActivity(dir) }.isSuccess ||
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(folder, "resource/folder") }) }.isSuccess
+    }
+
+    /** URI de la carpeta que contiene [location] en el gestor de archivos del sistema, o null. */
+    private fun folderUriOf(location: String): Uri? {
+        val uri = Uri.parse(location)
+        if (uri.scheme != "content" || uri.authority != EXTERNAL_STORAGE) return null
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val parentId = if ('/' in docId) docId.substringBeforeLast('/') else docId.substringBefore(':') + ":"
+        return DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE, parentId)
+    }
+
     override fun pickFile(mimeTypes: List<String>, onPicked: (PickedFile?) -> Unit) {
         onAnyPicked = onPicked
         anyLauncher.launch((mimeTypes + "*/*").toTypedArray())

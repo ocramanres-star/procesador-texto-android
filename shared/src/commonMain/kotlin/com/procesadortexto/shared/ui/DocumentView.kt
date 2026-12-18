@@ -256,7 +256,22 @@ fun DocumentView(
                     val fingers = e.changes.filter { it.pressed && it.type == PointerType.Touch }
                     if (fingers.size < 2) continue
                     var previous = (fingers[0].position - fingers[1].position).getDistance()
-                    e.changes.forEach { it.consume() }
+                    // Dos dedos quietos son un toque (= clic derecho, Ocram 2026-12-18): el pellizco
+                    // empieza solo cuando la distancia entre ellos cambia de verdad.
+                    val start = previous
+                    var pinching = false
+                    while (!pinching) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val now = ev.changes.filter { it.pressed }
+                        if (now.size < 2) break
+                        val d = (now[0].position - now[1].position).getDistance()
+                        if (kotlin.math.abs(d - start) > viewConfiguration.touchSlop) {
+                            pinching = true
+                            previous = d
+                            ev.changes.forEach { it.consume() }
+                        }
+                    }
+                    if (!pinching) continue
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
                         val now = ev.changes.filter { it.pressed }
@@ -327,7 +342,7 @@ fun DocumentView(
             contentPadding = PaddingValues(vertical = 24.dp),
         ) {
             itemsIndexed(pages) { index, page ->
-                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it).also { c -> touchCaptured[0] = c } }) { pointer.value(it) }
+                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it).also { c -> touchCaptured[0] = c } }, { pinchEnabled.value }) { pointer.value(it) }
             }
         }
         if (verticalScrollbar) {
@@ -417,6 +432,7 @@ private fun PageCanvas(
     zoom: Float,
     overlay: Overlay,
     capturesTouch: (PagePointer) -> Boolean,
+    twoFingerMenu: () -> Boolean = { false },
     onPointer: (PagePointer) -> Unit,
 ) {
     val texts = remember(page, families) {
@@ -468,7 +484,7 @@ private fun PageCanvas(
     val currentPage = rememberUpdatedState(page)
     val pointerModifier = Modifier
         .pointerHoverIcon(overlay.pointerIcon)
-        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, onPointer) }
+        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, twoFingerMenu, onPointer) }
     val storyLabels = remember(page, overlay.story) {
         if (overlay.story == null || overlay.notesStory) emptyMap() else page.stories.associate { a ->
             a.partName + a.header to measurer.measure(
@@ -767,6 +783,7 @@ private suspend fun PointerInputScope.pagePointerInput(
     index: Int,
     page: () -> PageLayout,
     capturesTouch: (PagePointer) -> Boolean,
+    twoFingerMenu: () -> Boolean,
     onPointer: (PagePointer) -> Unit,
 ) {
     var lastPressTime = 0L
@@ -841,10 +858,22 @@ private suspend fun PointerInputScope.pagePointerInput(
                 var moved = false
                 var longPress = false
                 var lastTime = downTime
+                // Modo táctil: tocar con dos dedos a la vez es el clic derecho (Ocram, 2026-12-18).
+                var twoFingers = false
                 while (true) {
                     // Más corta que la del sistema (Ocram, 2026-12-15).
                     val wait = minOf(viewConfiguration.longPressTimeoutMillis, LONG_PRESS_MS) - (lastTime - downTime)
-                    val e = if (!moved && !longPress) withTimeoutOrNull(wait.coerceAtLeast(1L)) { awaitPointerEvent() } else awaitPointerEvent()
+                    val e = if (!moved && !longPress && !twoFingers) withTimeoutOrNull(wait.coerceAtLeast(1L)) { awaitPointerEvent() } else awaitPointerEvent()
+                    if (e != null && !longPress && twoFingerMenu() && e.changes.count { it.pressed } >= 2) twoFingers = true
+                    if (twoFingers && e != null) {
+                        // Se mueven (desplazar, pellizcar) o el pellizco se los queda: no es un toque.
+                        for (k in e.changes) if (k.isConsumed || (k.id == change.id && (k.position - down).getDistance() > viewConfiguration.touchSlop)) moved = true
+                        if (e.changes.none { it.pressed }) {
+                            if (!moved) onPointer(make(PagePointer.Kind.SECONDARY, down, 1))
+                            break
+                        }
+                        continue
+                    }
                     if (e == null) {
                         if (capturesTouch(make(PagePointer.Kind.LONG_PRESS, down, 1))) {
                             longPress = true
