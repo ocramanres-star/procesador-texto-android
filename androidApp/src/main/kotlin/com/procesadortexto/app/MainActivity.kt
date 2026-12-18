@@ -255,6 +255,14 @@ class MainActivity : ComponentActivity(), FileAccess {
         imageLauncher.launch(arrayOf("image/png", "image/jpeg", "image/gif"))
     }
 
+    /** Texto con formato copiado en otra app (Chrome, Gmail, Word…): su HTML (RF-005). */
+    override fun clipboardHtml(): String? {
+        val cm = getSystemService(android.content.ClipboardManager::class.java) ?: return null
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return null
+        if (clip.description?.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_HTML) != true) return null
+        return (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).htmlText }.joinToString("").ifBlank { null }
+    }
+
     /** Imagen copiada en otra app: el portapapeles lleva su dirección content:// (RF-012). */
     override fun clipboardImage(): PickedFile? {
         val cm = getSystemService(android.content.ClipboardManager::class.java) ?: return null

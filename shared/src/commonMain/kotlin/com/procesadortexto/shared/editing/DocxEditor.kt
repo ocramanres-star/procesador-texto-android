@@ -946,6 +946,234 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
+    /**
+     * Pegar HTML de otra app (RF-005): [blocks] de [HtmlImport.convert] en el cursor, en lugar de
+     * lo seleccionado, con los elementos de Word: párrafos, títulos (estilos Título 1-6), listas
+     * (w:numPr), tablas (w:tbl), vínculos (w:hyperlink) e imágenes ([images]: bytes de cada
+     * dirección ya descargada; las que falten no se pegan). [keepSource] = Mantener formato de
+     * origen; si no, Combinar formato: el texto toma el formato del destino y conserva negrita,
+     * cursiva, subrayado, vínculos, listas y tablas. Un paso de deshacer.
+     */
+    fun pasteHtml(blocks: List<HtmlImport.Block>, images: Map<String, ByteArray> = emptyMap(), keepSource: Boolean = true): Boolean {
+        if (readOnly || paragraphs.isEmpty() || blocks.isEmpty()) return false
+        val s = selection
+        val w = ns(element(s.start.paragraph))
+        // Lo que va fuera del paso de deshacer (como al insertar una imagen): estilos, listas, partes.
+        val linkStyle = withDefinitions { it.ensureHyperlinkStyle() }
+        val headingStyles = HashMap<Int, String?>()
+        val listIds = HashMap<Int, String?>()
+        val imageRefs = HashMap<String, Triple<String, Int, Int>?>()
+        fun headingStyle(n: Int) = headingStyles.getOrPut(n) { withDefinitions { it.ensureStyle("heading $n") } }
+        fun listNum(l: HtmlImport.ListRef) = listIds.getOrPut(l.id) { withDefinitions { it.createList(bullet = !l.ordered) } }
+        fun imageRef(src: String): Triple<String, Int, Int>? = imageRefs.getOrPut(src) {
+            val bytes = images[src] ?: dataUri(src) ?: return@getOrPut null
+            val format = ImageFormats.format(bytes) ?: return@getOrPut null
+            val px = ImageFormats.pixelSize(bytes) ?: return@getOrPut null
+            val pkg = document.pkg
+            var k = 1
+            while (pkg.part("/word/media/image$k.${format.extension}") != null) k++
+            val partName = "/word/media/image$k.${format.extension}"
+            pkg.addPart(partName, format.contentType, bytes, storyPartName, "$REL_NS/image")
+            extraParts += partName.removePrefix("/")
+            extraParts += "[Content_Types].xml"
+            extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(storyPartName).removePrefix("/")
+            Triple(pkg.relationships(storyPartName).first { it.targetPartName.equals(partName, ignoreCase = true) }.id, px.first, px.second)
+        }
+        val linkIds = HashMap<String, String>()
+        fun linkRel(address: String): String = linkIds.getOrPut(address) {
+            extraParts += com.procesadortexto.shared.docx.opc.OpcPackage.relationshipsPartName(storyPartName).removePrefix("/")
+            document.pkg.addExternalRelationship(storyPartName, HYPERLINK_REL, address)
+        }
+        val newDrawings = ArrayList<XmlElement>()
+        val columnPt = currentSection().columnWidth
+
+        fun rPrFor(f: HtmlImport.Format, base: XmlElement?): XmlElement? {
+            val pr = base?.deepCopy() ?: XmlElement("${w}rPr")
+            fun set(e: XmlElement) = OoxmlEdit.setOrdered(pr, e, OoxmlEdit.RPR_ORDER)
+            fun on(n: String) = set(XmlElement("$w$n"))
+            if (f.bold) { on("b"); on("bCs") }
+            if (f.italic) { on("i"); on("iCs") }
+            if (f.underline) set(OoxmlEdit.element("${w}u", "${w}val" to "single"))
+            if (f.link != null && linkStyle != null) set(OoxmlEdit.element("${w}rStyle", "${w}val" to linkStyle))
+            if (keepSource) {
+                if (f.strike) on("strike")
+                if (f.superscript || f.subscript) set(OoxmlEdit.element("${w}vertAlign", "${w}val" to if (f.superscript) "superscript" else "subscript"))
+                f.font?.let { set(OoxmlEdit.element("${w}rFonts", "${w}ascii" to it, "${w}hAnsi" to it, "${w}cs" to it)) }
+                f.color?.takeIf { f.link == null }?.let { set(OoxmlEdit.element("${w}color", "${w}val" to it)) }
+                f.size?.let { pt ->
+                    val half = (pt * 2).roundToInt().coerceIn(2, 3276).toString()
+                    set(OoxmlEdit.element("${w}sz", "${w}val" to half)); set(OoxmlEdit.element("${w}szCs", "${w}val" to half))
+                }
+                f.highlight?.let { set(OoxmlEdit.element("${w}shd", "${w}val" to "clear", "${w}color" to "auto", "${w}fill" to it)) }
+            }
+            return pr.takeIf { it.children.isNotEmpty() }
+        }
+
+        /** Hijos del w:p (runs y vínculos) para [inlines] y cuántas posiciones ocupan. */
+        fun content(inlines: List<HtmlImport.Inline>, base: XmlElement?): Pair<List<XmlElement>, Int> {
+            val out = ArrayList<XmlElement>()
+            var length = 0
+            var link: Pair<String, XmlElement>? = null
+            for (item in inlines) {
+                val f = when (item) {
+                    is HtmlImport.Text -> item.format
+                    is HtmlImport.Break -> item.format
+                    is HtmlImport.Image -> item.format
+                }
+                val run = OoxmlEdit.newRun(w, rPrFor(f, base))
+                when (item) {
+                    is HtmlImport.Text -> { run.addChild(OoxmlEdit.newText(w, item.text)); length += item.text.length }
+                    is HtmlImport.Break -> { run.addChild(XmlElement("${w}br")); length += 1 }
+                    is HtmlImport.Image -> {
+                        val ref = imageRef(item.src) ?: continue
+                        var wPt = item.width ?: (ref.second * 0.75f)
+                        var hPt = item.height ?: if (item.width != null) item.width * ref.third / ref.second.coerceAtLeast(1) else ref.third * 0.75f
+                        if (wPt > columnPt) { hPt *= columnPt / wPt; wPt = columnPt }
+                        val d = drawingElement(w, ref.first, wPt, hPt, item.alt.ifBlank { "Imagen" })
+                        newDrawings += d
+                        run.addChild(d)
+                        length += 1
+                    }
+                }
+                val address = f.link?.let { normalizeAddress(it) }?.takeIf { it.isNotEmpty() }
+                if (address == null) { link = null; out += run; continue }
+                if (link?.first != address) {
+                    val h = XmlElement("${w}hyperlink")
+                    if (address.startsWith("#")) h.setAttribute("${w}anchor", address.substring(1))
+                    else h.setAttribute("${relPrefix()}:id", linkRel(address))
+                    h.setAttribute("${w}history", "1")
+                    out += h
+                    link = address to h
+                }
+                link!!.second.addChild(run)
+            }
+            return out to length
+        }
+
+        fun pPrFor(para: HtmlImport.Paragraph): XmlElement? {
+            val pr = XmlElement("${w}pPr")
+            fun set(e: XmlElement) = OoxmlEdit.setOrdered(pr, e, OoxmlEdit.PPR_ORDER)
+            if (keepSource) para.heading?.let { headingStyle(it) }?.let { set(OoxmlEdit.element("${w}pStyle", "${w}val" to it)) }
+            para.list?.let { l ->
+                listNum(l)?.let { id ->
+                    set(XmlElement("${w}numPr").apply {
+                        addChild(OoxmlEdit.element("${w}ilvl", "${w}val" to l.level.toString()))
+                        addChild(OoxmlEdit.element("${w}numId", "${w}val" to id))
+                    })
+                }
+            }
+            if (keepSource && para.quote && para.list == null) set(OoxmlEdit.element("${w}ind", "${w}left" to "720"))
+            if (keepSource) para.align?.takeIf { it != "left" }?.let { set(OoxmlEdit.element("${w}jc", "${w}val" to it)) }
+            return pr.takeIf { it.children.isNotEmpty() }
+        }
+
+        fun paragraphElement(para: HtmlImport.Paragraph): XmlElement = XmlElement("${w}p").apply {
+            pPrFor(para)?.let { addChild(it) }
+            for (c in content(para.inlines, null).first) addChild(c)
+        }
+
+        fun tableElement(t: HtmlImport.Table, widthDxa: Int): XmlElement {
+            val cols = t.columns.coerceIn(1, 63)
+            val colW = widthDxa / cols
+            val tbl = XmlElement("${w}tbl")
+            tbl.addChild(XmlElement("${w}tblPr").apply {
+                withDefinitions { it.ensureTableGrid() }?.let { addChild(OoxmlEdit.element("${w}tblStyle", "${w}val" to it)) }
+                addChild(OoxmlEdit.element("${w}tblW", "${w}w" to "0", "${w}type" to "auto"))
+                addChild(OoxmlEdit.element("${w}tblLook", "${w}val" to "04A0", "${w}firstRow" to "1", "${w}lastRow" to "0", "${w}firstColumn" to "1", "${w}lastColumn" to "0", "${w}noHBand" to "0", "${w}noVBand" to "1"))
+            })
+            tbl.addChild(XmlElement("${w}tblGrid").apply { repeat(cols) { addChild(OoxmlEdit.element("${w}gridCol", "${w}w" to colW.toString())) } })
+            for (row in t.rows) {
+                val tr = XmlElement("${w}tr")
+                var used = 0
+                for (cell in row) {
+                    if (used >= cols) break
+                    val span = cell.colspan.coerceAtMost(cols - used)
+                    used += span
+                    val tc = XmlElement("${w}tc")
+                    tc.addChild(XmlElement("${w}tcPr").apply {
+                        addChild(OoxmlEdit.element("${w}tcW", "${w}w" to (colW * span).toString(), "${w}type" to "dxa"))
+                        if (span > 1) addChild(OoxmlEdit.element("${w}gridSpan", "${w}val" to span.toString()))
+                    })
+                    var lastWasP = false
+                    for (b in cell.blocks) when (b) {
+                        is HtmlImport.Paragraph -> { tc.addChild(paragraphElement(b)); lastWasP = true }
+                        is HtmlImport.Table -> { tc.addChild(tableElement(b, colW * span - 216)); lastWasP = false }
+                    }
+                    if (!lastWasP) tc.addChild(XmlElement("${w}p"))
+                    tr.addChild(tc)
+                }
+                while (used < cols) { tr.addChild(newCell(w, colW)); used++ }
+                tbl.addChild(tr)
+            }
+            return tbl
+        }
+
+        // Un solo párrafo sin lista ni título: se pega dentro de la línea, como un texto.
+        val inline = blocks.size == 1 && (blocks[0] as? HtmlImport.Paragraph)?.let { it.list == null && it.heading == null } == true
+        val ok = edit(selectionElements(s)) {
+            var pos = deleteSelectionRaw(s) ?: return@edit null
+            var previous: HtmlImport.Paragraph? = null
+            for ((k, b) in blocks.withIndex()) {
+                when (b) {
+                    is HtmlImport.Paragraph -> {
+                        if (k > 0 && previous != null) {
+                            pos = splitRaw(pos)
+                            val parent = pos.p.parent
+                            (parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement)?.takeIf { it.localName == "p" }?.let { applyPastedPPr(it, pPrFor(previous)) }
+                        }
+                        pos = insertNodesRaw(pos, emptyList(), 0, emptyList())
+                        val holder = lastInsertedRun
+                        if (holder != null) {
+                            val (nodes, length) = content(b.inlines, if (keepSource) null else child(holder, "rPr"))
+                            for (n in nodes) OoxmlEdit.insertBefore(holder, n)
+                            holder.parent?.removeChild(holder)
+                            pos = RawPos(pos.p, pos.offset + length, pos.index)
+                        }
+                        previous = b
+                    }
+                    is HtmlImport.Table -> {
+                        if (pos.offset > 0 || previous != null) {
+                            pos = splitRaw(pos)
+                            val parent = pos.p.parent
+                            if (previous != null) (parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement)?.takeIf { it.localName == "p" }?.let { applyPastedPPr(it, pPrFor(previous)) }
+                        }
+                        val tbl = tableElement(b, availableWidth(pos.p))
+                        OoxmlEdit.insertBefore(pos.p, tbl)
+                        pos = RawPos(pos.p, 0, pos.index + tbl.descendantsAndSelf().count { it.localName == "p" })
+                        previous = null
+                    }
+                }
+            }
+            // El último párrafo pegado también lleva su formato si era de una lista o un título.
+            if (!inline) previous?.takeIf { it.list != null || it.heading != null || keepSource }?.let { last -> applyPastedPPr(pos.p, pPrFor(last), keepSource) }
+            Selection(pos.docPos)
+        }
+        if (ok && newDrawings.isNotEmpty()) {
+            // Cada imagen con su número de dibujo (wp:docPr id) distinto, como exige Word.
+            val fresh = newDrawings.flatMap { it.descendantsAndSelf().filter { e -> e.localName == "docPr" }.toList() }.toSet()
+            var next = (allRoots().flatMap { it.descendantsAndSelf().filter { e -> e.localName == "docPr" && e !in fresh }.toList() }
+                .mapNotNull { attr(it, "id")?.toIntOrNull() }.maxOrNull() ?: 0) + 1
+            for (d in fresh) d.setAttribute(d.attributes.first { it.localName == "id" }.name, (next++).toString())
+        }
+        return ok
+    }
+
+    /** Formato de párrafo pegado desde HTML; [replace] = sustituye el del destino (Mantener formato de origen). */
+    private fun applyPastedPPr(p: XmlElement, pPr: XmlElement?, replace: Boolean = true) {
+        if (replace) return setParagraphProps(p, pPr, same = true)
+        if (pPr == null) return
+        val target = OoxmlEdit.ensurePPr(p)
+        for (e in pPr.childElements) OoxmlEdit.setOrdered(target, e.deepCopy(), OoxmlEdit.PPR_ORDER)
+    }
+
+    /** Bytes de una imagen en una dirección data: (base64), o null. */
+    private fun dataUri(src: String): ByteArray? {
+        if (!src.startsWith("data:", ignoreCase = true)) return null
+        val comma = src.indexOf(',')
+        if (comma < 0 || !src.substring(0, comma).contains(";base64", ignoreCase = true)) return null
+        return runCatching { kotlin.io.encoding.Base64.Default.decode(src.substring(comma + 1).filter { !it.isWhitespace() }) }.getOrNull()
+    }
+
     /** Pone en [p] el formato de párrafo copiado (sin su salto de sección, que es del destino). */
     private fun setParagraphProps(p: XmlElement, pPr: XmlElement?, same: Boolean) {
         val old = child(p, "pPr")

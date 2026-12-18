@@ -55,6 +55,9 @@ interface FileAccess {
     /** Imagen del portapapeles del sistema (copiada en otra app), o null si no hay ninguna (RF-012). */
     fun clipboardImage(): PickedFile? = null
 
+    /** HTML del portapapeles del sistema (copiado con formato en otra app, RF-005), o null si no hay. */
+    fun clipboardHtml(): String? = null
+
     /** El arrastre trae imágenes o archivos que se pueden soltar en el documento (RF-012). */
     fun acceptsDrop(event: DragAndDropEvent): Boolean = false
 

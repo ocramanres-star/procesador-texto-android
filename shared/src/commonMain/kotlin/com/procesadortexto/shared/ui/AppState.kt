@@ -3002,11 +3002,50 @@ class AppState(
             editing { if (drawing != null) pasteDrawing(drawing) else insertImage(own) }
             return
         }
+        // Contenido con formato copiado en otra app (Chrome, Gmail, Word, OneNote…): su HTML (RF-005).
+        if (mode != PasteMode.TEXT_ONLY) {
+            val html = runCatching { files.clipboardHtml() }.getOrNull()
+            if (!html.isNullOrBlank()) {
+                val blocks = runCatching { com.procesadortexto.shared.editing.HtmlImport.convert(html) }.getOrNull().orEmpty()
+                if (blocks.isNotEmpty()) {
+                    pasteHtml(blocks, keepSource = mode == PasteMode.KEEP_SOURCE)
+                    return
+                }
+            }
+        }
         if (text.isNullOrEmpty()) {
             files.clipboardImage()?.let { insertImages(listOf(it)); return }
             return
         }
         withMemoryGuard { editing { type(text) } }
+    }
+
+    /**
+     * Pega lo convertido del HTML (RF-005). Las imágenes que están en internet se descargan antes,
+     * fuera del hilo de la interfaz; las que no se pueden descargar se quedan fuera, con un aviso.
+     */
+    private fun pasteHtml(blocks: List<com.procesadortexto.shared.editing.HtmlImport.Block>, keepSource: Boolean) {
+        val remote = com.procesadortexto.shared.editing.HtmlImport.imageSources(blocks)
+            .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }.distinct()
+        if (remote.isEmpty()) {
+            withMemoryGuard { editing { pasteHtml(blocks, emptyMap(), keepSource) } }
+            return
+        }
+        val target = editor ?: return
+        busy = true
+        scope.launch {
+            val images = withContext(Dispatchers.Default) {
+                remote.mapNotNull { url ->
+                    runCatching { com.procesadortexto.shared.net.httpCall("GET", url) }.getOrNull()
+                        ?.takeIf { it.ok && it.body.isNotEmpty() && it.body.size < 30_000_000 }?.let { url to it.body }
+                }.toMap()
+            }
+            busy = false
+            if (editor !== target) return@launch
+            withMemoryGuard { editing { pasteHtml(blocks, images, keepSource) } }
+            val missing = remote.count { it !in images }
+            if (missing > 0) show("No se ha podido descargar $missing imagen(es) de lo pegado: se han quedado fuera.", true)
+        }
     }
 
     /**
