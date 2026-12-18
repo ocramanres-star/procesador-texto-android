@@ -87,6 +87,11 @@ fun CaptionDialog(state: AppState) {
     ) {
         // Rótulo y número siempre a la vista, y al día al cambiar el rótulo o la posición (Ocram, 2026-12-15).
         CaptionTextRow("$label $number", extra) { extra = it }
+        // Cómo quedará, con el espacio entre el rótulo y el texto (Ocram, 2026-12-18).
+        if (extra.isNotEmpty()) Text(
+            "Vista previa: $label $number" + DocxEditor.captionTail(extra),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+        )
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pick("Rótulo", labels, label) { label = it }
             TextButton(onClick = { labelEdit = false; labelName = "" }) { Text("Nuevo rótulo…") }
@@ -196,7 +201,16 @@ fun CaptionEditDialog(state: AppState, c: DocxEditor.CaptionEntry) {
     val labels = remember { state.captionLabels().let { if (it.any { l -> l.equals(c.label, ignoreCase = true) }) it else listOf(c.label) + it } }
     var label by remember { mutableStateOf(c.label) }
     var text by remember { mutableStateOf(c.text) }
-    val accept = { state.editCaption(c, label, text) }
+    // Estilo y alineación respecto a la imagen, para todos los títulos del rótulo (Ocram, 2026-12-18).
+    val styles = remember { state.editor?.styleList().orEmpty().filter { !it.character } }
+    val format = remember { state.editor?.captionFormat(c) }
+    val startStyle = format?.first
+    val startAlign = format?.second ?: "left"
+    var styleId by remember { mutableStateOf(startStyle) }
+    var align by remember { mutableStateOf(startAlign) }
+    val accept = {
+        state.editCaption(c, label, text, styleId?.takeIf { it != startStyle }, align.takeIf { it != startAlign })
+    }
     MovableDialog(
         title = "Modificar título",
         onDismiss = { state.captionEdit = null },
@@ -211,6 +225,18 @@ fun CaptionEditDialog(state: AppState, c: DocxEditor.CaptionEntry) {
         val number = if (label.equals(c.label, ignoreCase = true)) c.number.ifBlank { "?" }
         else (1 + all.count { it.label.equals(label, ignoreCase = true) && it.index < c.index }).toString()
         CaptionTextRow("$label $number", text) { text = it.replace("\n", " ") }
+        val styleName = styles.firstOrNull { it.id == styleId }?.name ?: styleId ?: "Normal"
+        Pick("Estilo", styles.map { it.name }, styleName) { n -> styles.firstOrNull { it.name == n }?.let { styleId = it.id } }
+        Text("Alineación respecto a la imagen o la tabla", style = MaterialTheme.typography.labelMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((v, name) in listOf("left" to "Izquierda", "center" to "Centrada", "right" to "Derecha")) {
+                FilterChip(selected = align == v, onClick = { align = v }, label = { Text(name) })
+            }
+        }
+        Text(
+            "El estilo y la alineación se aplican a todos los títulos de \"$label\".",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+        )
         Text(
             "Las referencias cruzadas a este título se actualizan al aceptar.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,

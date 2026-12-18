@@ -223,6 +223,28 @@ class MainActivity : ComponentActivity(), FileAccess {
         return runCatching { startActivity(intent) }.isSuccess
     }
 
+    /** Carpeta del PDF guardado (RF-049): solo el almacenamiento del dispositivo dice cuál es la carpeta de un archivo. */
+    override fun canOpenFolderOf(location: String): Boolean = folderUriOf(location) != null
+
+    override fun openFolderOf(location: String): Boolean {
+        val folder = folderUriOf(location) ?: return false
+        val dir = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { startActivity(dir) }.isSuccess ||
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(folder, "resource/folder") }) }.isSuccess
+    }
+
+    /** URI de la carpeta que contiene [location] en el gestor de archivos del sistema, o null. */
+    private fun folderUriOf(location: String): Uri? {
+        val uri = Uri.parse(location)
+        if (uri.scheme != "content" || uri.authority != EXTERNAL_STORAGE) return null
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val parentId = if ('/' in docId) docId.substringBeforeLast('/') else docId.substringBefore(':') + ":"
+        return DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE, parentId)
+    }
+
     override fun pickFile(mimeTypes: List<String>, onPicked: (PickedFile?) -> Unit) {
         onAnyPicked = onPicked
         anyLauncher.launch((mimeTypes + "*/*").toTypedArray())
@@ -231,6 +253,14 @@ class MainActivity : ComponentActivity(), FileAccess {
     override fun pickImage(onPicked: (PickedFile?) -> Unit) {
         onImagePicked = onPicked
         imageLauncher.launch(arrayOf("image/png", "image/jpeg", "image/gif"))
+    }
+
+    /** Texto con formato copiado en otra app (Chrome, Gmail, Word…): su HTML (RF-005). */
+    override fun clipboardHtml(): String? {
+        val cm = getSystemService(android.content.ClipboardManager::class.java) ?: return null
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return null
+        if (clip.description?.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_HTML) != true) return null
+        return (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).htmlText }.joinToString("").ifBlank { null }
     }
 
     /** Imagen copiada en otra app: el portapapeles lleva su dirección content:// (RF-012). */

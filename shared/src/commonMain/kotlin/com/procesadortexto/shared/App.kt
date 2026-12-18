@@ -193,7 +193,9 @@ fun App(
         }
         return
     }
+    val panelHost = remember { com.procesadortexto.shared.ui.PanelHost() }
     MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
+        androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalPanelHost provides panelHost) {
         Surface(
             modifier = Modifier.fillMaxSize().onKeyEvent { state.onShortcut(it) },
         ) {
@@ -395,6 +397,9 @@ fun App(
                     maxWidth = 460,
                 ) { Text("¿Quieres guardar los cambios de ${state.doc?.name}?") }
             }
+            // Paneles fijados con el pin (Ocram, 2026-12-18): encima de todo, dentro de la ventana.
+            panelHost.Panels()
+        }
         }
     }
 }
@@ -478,6 +483,12 @@ private fun Banners(state: AppState) {
                             style = MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
                             modifier = Modifier.clickable { link.second() },
                         )
+                        // Icono de carpeta: abre en el explorador la carpeta del archivo (RF-049, Ocram 2026-12-18).
+                        state.messageFolder?.let { openFolder ->
+                            Box(
+                                Modifier.padding(start = 8.dp).clickable { openFolder() }.padding(2.dp),
+                            ) { com.procesadortexto.shared.ui.FlatIcon("abrir", 20.dp) }
+                        }
                     }
                 } else androidx.compose.foundation.text.selection.SelectionContainer {
                     Text(
@@ -757,8 +768,9 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             // Editar títulos y referencias cruzadas con el clic derecho (Ocram, 2026-12-14).
                             (if (state.editor?.crossRefAt() != null) listOf("modificarReferencia" to "Modificar referencia cruzada…") else emptyList()) +
                             (if (state.editor?.captionAt() != null) listOf("modificarTitulo" to "Modificar título…") else emptyList()) +
-                            // Insertar título también desde el clic derecho, como en Word (Ocram, 2026-12-14).
-                            (if (state.editor?.story == null) listOf("insertarTitulo" to "Insertar título…") else emptyList()) +
+                            // Insertar título también desde el clic derecho, como en Word (Ocram, 2026-12-14),
+                            // pero solo con una imagen seleccionada o en una tabla (Ocram, 2026-12-18).
+                            (if (state.editor?.story == null && (onImage || state.editor?.inTable() == true)) listOf("insertarTitulo" to "Insertar título…") else emptyList()) +
                             (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
                         val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.

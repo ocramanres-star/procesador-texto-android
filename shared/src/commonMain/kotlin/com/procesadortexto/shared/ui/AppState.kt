@@ -23,6 +23,7 @@ import com.procesadortexto.shared.layout.EquationBox
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.layout.ImageItem
+import com.procesadortexto.shared.layout.CaretLine
 import kotlin.math.abs
 import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.commands.CommandCatalog
@@ -211,6 +212,7 @@ class AppState(
         message = text
         messageIsError = error
         messageLink = null
+        messageFolder = null
         messageLinks = emptyList()
         messageId++
     }
@@ -219,10 +221,15 @@ class AppState(
     var messageLink by mutableStateOf<Pair<String, () -> Unit>?>(null)
         private set
 
-    /** Aviso [text] seguido de [link], que se puede pulsar para hacer [action]. */
-    fun showLink(text: String, link: String, action: () -> Unit) {
+    /** Icono de carpeta junto al vínculo del aviso y lo que hace (abrir la carpeta del PDF, RF-049), o null. */
+    var messageFolder by mutableStateOf<(() -> Unit)?>(null)
+        private set
+
+    /** Aviso [text] seguido de [link], que se puede pulsar para hacer [action]; [folder]: icono de carpeta al lado. */
+    fun showLink(text: String, link: String, folder: (() -> Unit)? = null, action: () -> Unit) {
         show(text)
         messageLink = link to action
+        messageFolder = folder
     }
 
     /** Vínculos de un aviso con una lista (p. ej. los errores de Actualizar campos), uno por línea. */
@@ -1167,7 +1174,11 @@ class AppState(
                     // El nombre es un vínculo que abre el PDF con la app predeterminada (Ocram, 2026-12-13).
                     val at = target.location
                     if (at != null && files.canOpenFile(at)) {
-                        showLink("PDF guardado: ", target.name) { if (!files.openFile(at, "application/pdf")) show("No hay ninguna app para abrir ${target.name}.", true) }
+                        // Al lado, un icono de carpeta abre la carpeta del PDF en el explorador (Ocram, 2026-12-18).
+                        val folder = if (files.canOpenFolderOf(at)) {
+                            { if (!files.openFolderOf(at)) show("No se ha podido abrir la carpeta de ${target.name}.", true) }
+                        } else null
+                        showLink("PDF guardado: ", target.name, folder) { if (!files.openFile(at, "application/pdf")) show("No hay ninguna app para abrir ${target.name}.", true) }
                     } else show("PDF guardado: ${target.name}")
                 },
                 onFailure = { show("No se ha podido crear el PDF: ${it.message ?: it::class.simpleName}", error = true) },
@@ -2001,9 +2012,9 @@ class AppState(
         changed()
     }
 
-    fun editCaption(c: DocxEditor.CaptionEntry, label: String, text: String) {
+    fun editCaption(c: DocxEditor.CaptionEntry, label: String, text: String, styleId: String? = null, align: String? = null) {
         captionEdit = null
-        editing { editCaption(c, label, text) }
+        editing { editCaption(c, label, text, styleId, align) }
     }
 
     fun deleteCaption(c: DocxEditor.CaptionEntry) { editing { deleteCaption(c) } }
@@ -2992,11 +3003,50 @@ class AppState(
             editing { if (drawing != null) pasteDrawing(drawing) else insertImage(own) }
             return
         }
+        // Contenido con formato copiado en otra app (Chrome, Gmail, Word, OneNote…): su HTML (RF-005).
+        if (mode != PasteMode.TEXT_ONLY) {
+            val html = runCatching { files.clipboardHtml() }.getOrNull()
+            if (!html.isNullOrBlank()) {
+                val blocks = runCatching { com.procesadortexto.shared.editing.HtmlImport.convert(html) }.getOrNull().orEmpty()
+                if (blocks.isNotEmpty()) {
+                    pasteHtml(blocks, keepSource = mode == PasteMode.KEEP_SOURCE)
+                    return
+                }
+            }
+        }
         if (text.isNullOrEmpty()) {
             files.clipboardImage()?.let { insertImages(listOf(it)); return }
             return
         }
         withMemoryGuard { editing { type(text) } }
+    }
+
+    /**
+     * Pega lo convertido del HTML (RF-005). Las imágenes que están en internet se descargan antes,
+     * fuera del hilo de la interfaz; las que no se pueden descargar se quedan fuera, con un aviso.
+     */
+    private fun pasteHtml(blocks: List<com.procesadortexto.shared.editing.HtmlImport.Block>, keepSource: Boolean) {
+        val remote = com.procesadortexto.shared.editing.HtmlImport.imageSources(blocks)
+            .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }.distinct()
+        if (remote.isEmpty()) {
+            withMemoryGuard { editing { pasteHtml(blocks, emptyMap(), keepSource) } }
+            return
+        }
+        val target = editor ?: return
+        busy = true
+        scope.launch {
+            val images = withContext(Dispatchers.Default) {
+                remote.mapNotNull { url ->
+                    runCatching { com.procesadortexto.shared.net.httpCall("GET", url) }.getOrNull()
+                        ?.takeIf { it.ok && it.body.isNotEmpty() && it.body.size < 30_000_000 }?.let { url to it.body }
+                }.toMap()
+            }
+            busy = false
+            if (editor !== target) return@launch
+            withMemoryGuard { editing { pasteHtml(blocks, images, keepSource) } }
+            val missing = remote.count { it !in images }
+            if (missing > 0) show("No se ha podido descargar $missing imagen(es) de lo pegado: se han quedado fuera.", true)
+        }
     }
 
     /**
@@ -3202,8 +3252,25 @@ class AppState(
     /** Posición del texto donde caerá la imagen en línea que se arrastra (RF-012). */
     var imageDropCaret by mutableStateOf<DocPos?>(null)
 
-    private fun imageAt(page: Int, x: Float, y: Float): ImageItem? =
-        editor?.pages?.getOrNull(page)?.items?.lastOrNull { it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height } as ImageItem?
+    /**
+     * Imagen bajo el punto. En una imagen agrupada con su título solo cuenta la imagen: sobre el
+     * título se pone el cursor para seleccionar o cambiar su texto (revisión de la 0.31.0).
+     */
+    private fun imageAt(page: Int, x: Float, y: Float): ImageItem? {
+        val items = editor?.pages?.getOrNull(page)?.items ?: return null
+        val hit = items.lastOrNull {
+            it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height &&
+                it.picture.let { r -> r == null || (y >= r[1] && y <= r[1] + r[3]) }
+        } as ImageItem? ?: return null
+        // Forma con texto (DOCX-013): sobre una línea de su texto se pone el cursor, como en Word.
+        if (hit.hasText && hit.picture == null && items.any {
+                it is CaretLine && y >= it.top && y <= it.top + it.height && it.top >= hit.y && it.top + it.height <= hit.y + hit.height + 1f &&
+                    it.xs.isNotEmpty() && x >= it.xs.first() - 2f && x <= maxOf(it.xs.last(), it.xs.first() + 6f) + 2f &&
+                    it.xs.first() >= hit.x && it.xs.first() <= hit.x + hit.width
+            }
+        ) return null
+        return hit
+    }
 
     /** Tirador de la imagen seleccionada bajo el puntero ([touch]: zona mayor para el dedo). */
     private fun imageHandleAt(page: Int, x: Float, y: Float, touch: Boolean): ImageDrag? {
@@ -3324,12 +3391,6 @@ class AppState(
                 contextMenuAt = null
                 dragAnchor = null
                 e.select(sel)
-                // Doble clic en el título agrupado con la imagen (fuera de la imagen): Modificar título (RF-043).
-                val pic = item.picture
-                if (p.clicks >= 2 && pic != null && canEdit() && (y < pic[1] || y > pic[1] + pic[3])) e.captionAt()?.let {
-                    captionEdit = it
-                    imageDrag = null
-                }
                 // Seleccionar una imagen no mueve la vista (Ocram, 2026-12-11).
                 keepView = true
                 imagePressed = p.kind == PagePointer.Kind.PRESS && imageDrag == null

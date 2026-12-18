@@ -50,7 +50,7 @@ class StoryArea(
     val bottom: Float,
     val items: List<PageItem>,
 ) {
-    val drawItems: List<PageItem> by lazy { items.filter { it is TextItem || it is LineItem || it is RectItem || it is ImageItem } }
+    val drawItems: List<PageItem> by lazy { items.filter { it is TextItem || it is LineItem || it is RectItem || it is ImageItem || it is ShapeItem } }
     val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
 }
 
@@ -147,9 +147,19 @@ class ImageItem(
     val border: com.procesadortexto.shared.model.ImageBorder? = null,
     /** Grupo (imagen con título, RF-043): dónde se dibuja la imagen (x, y, ancho, alto); el resto es el grupo. */
     val picture: FloatArray? = null,
+    /**
+     * Sin imagen que dibujar, un marco gris la sustituye; false en los dibujos que son solo formas
+     * (DOCX-013), que se dibujan aparte como [ShapeItem].
+     */
+    val placeholder: Boolean = true,
+    /** Lleva cuadros de texto: un clic sobre su texto pone el cursor en vez de seleccionar el dibujo. */
+    val hasText: Boolean = false,
 ) : PageItem {
     /** Lo que se dibuja: la imagen en su sitio dentro del grupo, o la propia imagen. */
     val drawn: ImageItem get() = picture?.let { r -> ImageItem(r[0], r[1], r[2], r[3], data, description, paragraph, offset, crop, floating, anchorRef, border) } ?: this
+
+    /** Hay algo que dibujar de la propia imagen (bits o el marco gris). */
+    val drawsPicture: Boolean get() = data != null || placeholder
 }
 
 /**

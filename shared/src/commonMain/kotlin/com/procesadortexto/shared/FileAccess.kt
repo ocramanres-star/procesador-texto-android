@@ -55,6 +55,9 @@ interface FileAccess {
     /** Imagen del portapapeles del sistema (copiada en otra app), o null si no hay ninguna (RF-012). */
     fun clipboardImage(): PickedFile? = null
 
+    /** HTML del portapapeles del sistema (copiado con formato en otra app, RF-005), o null si no hay. */
+    fun clipboardHtml(): String? = null
+
     /** El arrastre trae imágenes o archivos que se pueden soltar en el documento (RF-012). */
     fun acceptsDrop(event: DragAndDropEvent): Boolean = false
 
@@ -79,6 +82,12 @@ interface FileAccess {
 
     /** Abre el archivo de [location] con la app predeterminada para [mimeType]; false si no se puede. */
     fun openFile(location: String, mimeType: String): Boolean = false
+
+    /** Se puede abrir en el explorador de archivos la carpeta que contiene [location] (RF-049). */
+    fun canOpenFolderOf(location: String): Boolean = false
+
+    /** Abre en el explorador de archivos la carpeta que contiene el archivo de [location]; false si no se puede. */
+    fun openFolderOf(location: String): Boolean = false
 
     /**
      * Abre la carpeta de la configuración [storage] en el explorador del sistema (RF-025).

@@ -1077,28 +1077,51 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
                 else -> v0 + f.vOffset
             }
             val picture = f.pictureRect?.let { r -> floatArrayOf(x + r[0] * f.width, y + r[1] * f.height, r[2] * f.width, r[3] * f.height) }
-            val item = ImageItem(x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true, anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border, picture = picture)
-            // Cuadros de texto del grupo (el título de la imagen, RF-043): se dibujan encima de ella.
-            val boxItems = ArrayList<PageItem>()
+            val shapesOnly = f.shapes.isNotEmpty() && f.pictureRect == null
+            val item = ImageItem(
+                x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true,
+                anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border, picture = picture,
+                placeholder = !shapesOnly, hasText = f.textBoxes.isNotEmpty(),
+            )
+            // Formas (DOCX-013): las de debajo de la imagen del grupo, la imagen y las de encima.
+            val drawing = ArrayList<PageItem>()
+            for ((k, g) in f.shapes.withIndex()) {
+                if (k == f.shapesBelowPicture) drawing += item
+                drawing += ShapeGeometry.place(g, x, y, f.width, f.height)
+            }
+            if (f.shapesBelowPicture >= f.shapes.size) drawing += item
+            // Cuadros de texto del grupo o de las formas (el título de la imagen, RF-043): encima de todo.
             for (b in f.textBoxes) {
                 val bx = x + b.x * f.width + b.insets[0]
                 val bw = (b.width * f.width - b.insets[0] - b.insets[2]).coerceAtLeast(1f)
-                var by = y + b.y * f.height + b.insets[1]
-                for ((k, p) in b.paragraphs.withIndex()) {
+                val top = y + b.y * f.height + b.insets[1]
+                val lines = b.paragraphs.map { p -> p to breaker.lines(p, breaker.tokens(p), bw) }
+                var total = 0f
+                for ((k, pl) in lines.withIndex()) {
+                    if (k > 0) total += pl.first.props.spaceBefore
+                    total += pl.second.sumOf { it.height.toDouble() }.toFloat() + pl.first.props.spaceAfter
+                }
+                val room = b.height * f.height - b.insets[1] - b.insets[3]
+                var by = top + when (b.verticalAnchor) {
+                    "ctr" -> ((room - total) / 2).coerceAtLeast(0f)
+                    "b" -> (room - total).coerceAtLeast(0f)
+                    else -> 0f
+                }
+                for ((k, pl) in lines.withIndex()) {
+                    val (p, ls) = pl
                     if (k > 0) by += p.props.spaceBefore
-                    for (l in breaker.lines(p, breaker.tokens(p), bw)) {
-                        emitLine(l, bx, by, boxItems)
+                    for (l in ls) {
+                        emitLine(l, bx, by, drawing)
                         by += l.height
                     }
                     by += p.props.spaceAfter
                 }
             }
             when (f.wrap) {
-                ImageWrap.BEHIND -> { items.add(0, item); items.addAll(1, boxItems) }
-                ImageWrap.IN_FRONT -> { front += item; front += boxItems }
+                ImageWrap.BEHIND -> items.addAll(0, drawing)
+                ImageWrap.IN_FRONT -> front += drawing
                 else -> {
-                    front += item
-                    front += boxItems
+                    front += drawing
                     val polygon = f.wrapPolygon?.takeIf { f.wrap == ImageWrap.TIGHT }?.map { (px, py) -> x + px * f.width to y + py * f.height }
                     floats += FloatBox(
                         x - f.distLeft, y - f.distTop, x + f.width + f.distRight, y + f.height + f.distBottom, f.wrap,
@@ -1369,7 +1392,9 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
                 TokenKind.TEXT -> if (t.text.isNotEmpty()) texts += TextItem(x, baseline - s.raise, t.text, s.face, s.size, s.color, pl.width, s.props.charSpacing)
                 TokenKind.TAB -> if (pl.leader != TabLeader.NONE) leader(pl, s, x, baseline, texts)
                 TokenKind.IMAGE -> t.image?.let { img ->
-                    texts += ImageItem(x, baseline - s.raise - img.height, img.width, img.height, img.data, img.description, line.paragraph, t.srcStart, img.crop, border = img.border)
+                    val iy = baseline - s.raise - img.height
+                    for (g in img.shapes) texts += ShapeGeometry.place(g, x, iy, img.width, img.height)
+                    texts += ImageItem(x, iy, img.width, img.height, img.data, img.description, line.paragraph, t.srcStart, img.crop, border = img.border, placeholder = img.shapes.isEmpty() || img.data != null)
                 }
                 TokenKind.EQUATION -> t.math?.let { box ->
                     for (item in box.items) texts += shiftItem(item, x, baseline)
@@ -1423,6 +1448,7 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
         is TextItem -> TextItem(item.x + dx, item.baseline + dy, item.text, item.face, item.sizePt, item.color, item.width, item.letterSpacing, item.scaleY)
         is LineItem -> LineItem(item.x1 + dx, item.y1 + dy, item.x2 + dx, item.y2 + dy, item.thickness, item.color, item.style)
         is RectItem -> RectItem(item.x + dx, item.y + dy, item.width, item.height, item.color)
+        is ShapeItem -> item.shifted(dx, dy)
         else -> item
     }
 

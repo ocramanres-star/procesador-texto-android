@@ -53,6 +53,12 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     private var equations = 0
     private var paragraphCounter = 0
 
+    /** Formas de dibujo (DOCX-013), con los colores del tema. */
+    private val shapeReader by lazy { ShapeReader(partByRelType("/theme")) }
+
+    /** Color del texto de la forma que se está leyendo (wps:style/a:fontRef), para el texto sin color propio. */
+    private var shapeTextColor: Long? = null
+
     /** Texto visible del párrafo que se está leyendo y de qué elementos sale (para editar). */
     private class SourceBuilder {
         val pieces = ArrayList<TextPiece>()
@@ -105,7 +111,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val footnotes = readNotes("footnote", footnotesPartName, footnoteNumbers)
         val endnotes = readNotes("endnote", endnotesPartName, endnoteNumbers)
         val notices = buildList {
-            if (anchoredDrawings > 0) add("Hay $anchoredDrawings imagen(es) o forma(s) flotante(s) que todavía no se dibujan (Fase 4).")
+            if (anchoredDrawings > 0) add("Hay $anchoredDrawings gráfico(s), SmartArt u objeto(s) de dibujo que todavía no se dibujan; se conservan al guardar.")
             if (vmlObjects > 0) add("Hay $vmlObjects objeto(s) antiguo(s) (VML) que todavía no se dibujan.")
         }
         return DocumentModel(blocks, finalSection, notices, defaultTabStop, fontFamilies, compatibilityMode, evenAndOddHeaders, footnotes, endnotes)
@@ -199,6 +205,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
     // ---------------------------------------------------------------- Párrafos
 
     private fun paragraph(p: XmlElement, tableStyle: TableStyleInfo?): Paragraph {
+        // El número se toma antes de leer el contenido: los párrafos de un cuadro de texto anclado
+        // aquí (título de una imagen flotante) van justo detrás de este.
+        val index = paragraphCounter++
         val pPr = p.child("pPr")
         val styleId = pPr?.child("pStyle")?.value ?: styles.defaultParagraphStyleId
         val chain = styles.chain(styleId)
@@ -251,7 +260,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         // Una ecuación sola en su párrafo se presenta en su propia línea, centrada, como en Word.
         inlines.singleOrNull()?.let { only -> if (only is EquationInline && !only.equation.display) inlines[0] = EquationInline(only.equation.copy(display = true), only.props) }
         val sectionEnd = pPr?.child("sectPr")?.let { section(it) }
-        val source = ParagraphSource(p, paragraphCounter++, src.pieces, src.text.toString(), story)
+        val source = ParagraphSource(p, index, src.pieces, src.text.toString(), story)
         return Paragraph(props, inlines, markProps, label, sectionEnd, source)
     }
 
@@ -320,7 +329,8 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val rPr = r.child("rPr")
         var props = paragraphRun
         rPr?.child("rStyle")?.value?.let { id -> for (s in styles.chain(id)) props = styles.applyRunProps(props, s.rPr) }
-        return styles.applyRunProps(props, rPr)
+        val result = styles.applyRunProps(props, rPr)
+        return shapeTextColor?.takeIf { result.color == null }?.let { result.copy(color = it) } ?: result
     }
 
     private fun run(r: XmlElement, paragraphRun: RunProps, out: MutableList<Inline>, fields: FieldState, src: SourceBuilder) {
@@ -412,19 +422,32 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         }
     }
 
-    /** Devuelve true si ha añadido una imagen (en línea o flotante). */
+    /** Devuelve true si ha añadido una imagen o una forma (en línea o flotante). */
     private fun drawing(d: XmlElement, props: RunProps, out: MutableList<Inline>): Boolean {
         val inline = d.child("inline")
         if (inline == null) {
             val anchor = d.child("anchor") ?: return false
             return anchor(anchor, props, out).also { if (!it) anchoredDrawings++ }
         }
+        if (!isSupportedDrawing(inline)) {
+            anchoredDrawings++
+            return false
+        }
         val extent = inline.child("extent")
         val width = Ooxml.emu(extent?.attr("cx")) ?: return false
         val height = Ooxml.emu(extent?.attr("cy")) ?: return false
         val description = inline.child("docPr")?.attr("descr") ?: ""
-        out += InlineImage(width, height, pictureData(inline), props, description, crop(inline), border(inline))
+        // Formas en línea (DOCX-013): se dibujan; su texto, de momento, no (se conserva en el XML).
+        val content = drawingContent(inline, withText = false)
+        val data = if (content.shapes.isNotEmpty() && content.pictureRect == null) null else pictureData(inline)
+        out += InlineImage(width, height, data, props, description, crop(inline), border(inline), content.shapes)
         return true
+    }
+
+    /** Imagen (pic:pic), forma (wps:wsp) o grupo (wpg:wgp); los gráficos, SmartArt y lienzos todavía no. */
+    private fun isSupportedDrawing(frame: XmlElement): Boolean {
+        val data = frame.child("graphic")?.child("graphicData") ?: return false
+        return data.childElements.any { it.localName == "pic" || it.localName == "wsp" || it.localName == "wgp" }
     }
 
     private fun pictureData(frame: XmlElement): ByteArray? {
@@ -459,9 +482,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         return ImageBorder(width, 0xFF000000L or rgb, ln.child("prstDash")?.attr("val") ?: "solid", ln.attr("cmpd") ?: "sng")
     }
 
-    /** Imagen flotante (wp:anchor con pic:pic); las formas y gráficos todavía no se dibujan. */
+    /** Imagen, forma o grupo flotante (wp:anchor, DOCX-006, DOCX-013); los gráficos y SmartArt todavía no se dibujan. */
     private fun anchor(a: XmlElement, props: RunProps, out: MutableList<Inline>): Boolean {
-        if (a.descendantsAndSelf().none { it.localName == "pic" }) return false
+        if (!isSupportedDrawing(a)) return false
         val extent = a.child("extent")
         val width = Ooxml.emu(extent?.attr("cx")) ?: return false
         val height = Ooxml.emu(extent?.attr("cy")) ?: return false
@@ -475,9 +498,10 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         val h = a.child("positionH")
         val v = a.child("positionV")
         fun dist(n: String) = Ooxml.emu(a.attr(n)) ?: 0f
-        val group = group(a)
+        val content = drawingContent(a, withText = true)
+        val data = if (content.shapes.isNotEmpty() && content.pictureRect == null) null else pictureData(a)
         out += FloatingImage(
-            width, height, pictureData(a), props, a.child("docPr")?.attr("descr") ?: "", crop(a), wrap,
+            width, height, data, props, a.child("docPr")?.attr("descr") ?: "", crop(a), wrap,
             hRelative = h?.attr("relativeFrom") ?: "column",
             hAlign = h?.child("align")?.textContent?.trim(),
             hOffset = Ooxml.emu(h?.child("posOffset")?.textContent) ?: 0f,
@@ -493,49 +517,100 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
                 }.takeIf { it.size >= 3 }
             },
             border = border(a),
-            pictureRect = group?.first,
-            textBoxes = group?.second.orEmpty(),
+            pictureRect = content.pictureRect,
+            textBoxes = content.textBoxes,
+            shapes = content.shapes,
+            shapesBelowPicture = content.shapesBelow,
         )
         return true
     }
 
+    /** Lo que hay dentro de un dibujo: imagen del grupo, formas, cuántas van bajo la imagen y cuadros de texto. */
+    private class DrawingContent(val pictureRect: FloatArray?, val shapes: List<ShapeGeom>, val shapesBelow: Int, val textBoxes: List<FloatTextBox>)
+
     /**
-     * Grupo de Word (wpg:wgp, p. ej. imagen + cuadro de texto con su título, RF-043): rectángulo
-     * de la imagen y cuadros de texto, en fracciones del grupo (a:chOff/a:chExt del grupo).
+     * Contenido de un dibujo (DOCX-013): una forma suelta (wps:wsp) ocupa todo el marco; un grupo
+     * (wpg:wgp, también anidado con wpg:grpSp) reparte imagen, formas y cuadros de texto según sus
+     * a:off/a:ext y los a:chOff/a:chExt del grupo, todo en fracciones del marco. Con [withText], el
+     * texto de las formas (wps:txbx) se lee como párrafos que se pueden seleccionar y editar.
      */
-    private fun group(a: XmlElement): Pair<FloatArray?, List<FloatTextBox>>? {
-        val g = a.descendantsAndSelf().firstOrNull { it.localName == "wgp" } ?: return null
-        val xfrm = g.child("grpSpPr")?.child("xfrm")
+    private fun drawingContent(frame: XmlElement, withText: Boolean): DrawingContent {
+        val data = frame.child("graphic")?.child("graphicData")
+        val shapes = ArrayList<ShapeGeom>()
+        val boxes = ArrayList<FloatTextBox>()
+        var picture: FloatArray? = null
+        var below = -1
         fun num(e: XmlElement?, n: String) = e?.attr(n)?.toFloatOrNull()
-        val ext = xfrm?.child("ext")
-        val chOff = xfrm?.child("chOff")
-        val chExt = xfrm?.child("chExt") ?: ext
-        val ox = num(chOff, "x") ?: 0f
-        val oy = num(chOff, "y") ?: 0f
-        val cw = num(chExt, "cx")?.takeIf { it > 0f } ?: return null
-        val ch = num(chExt, "cy")?.takeIf { it > 0f } ?: return null
-        fun rect(spPr: XmlElement?): FloatArray? {
+
+        /** Coordenadas de un hijo → fracciones del marco: v * s + t. */
+        class Xf(val sx: Float, val sy: Float, val tx: Float, val ty: Float)
+        fun rect(spPr: XmlElement?, xf: Xf): FloatArray? {
             val x = spPr?.child("xfrm") ?: return null
             val off = x.child("off")
             val e = x.child("ext") ?: return null
-            return floatArrayOf(((num(off, "x") ?: 0f) - ox) / cw, ((num(off, "y") ?: 0f) - oy) / ch, (num(e, "cx") ?: 0f) / cw, (num(e, "cy") ?: 0f) / ch)
+            return floatArrayOf((num(off, "x") ?: 0f) * xf.sx + xf.tx, (num(off, "y") ?: 0f) * xf.sy + xf.ty, (num(e, "cx") ?: 0f) * xf.sx, (num(e, "cy") ?: 0f) * xf.sy)
         }
-        val picture = g.childElements.firstOrNull { it.localName == "pic" }?.let { rect(it.child("spPr")) }
-        val boxes = ArrayList<FloatTextBox>()
-        for (sp in g.childElements.filter { it.localName == "wsp" }) {
-            val r = rect(sp.child("spPr")) ?: continue
-            val content = sp.child("txbx")?.child("txbxContent") ?: continue
+        fun textBox(sp: XmlElement, r: FloatArray) {
+            if (!withText) return
+            val content = sp.child("txbx")?.child("txbxContent") ?: return
             val body = sp.child("bodyPr")
             fun inset(n: String, def: Float) = Ooxml.emu(body?.attr(n)) ?: def
-            val saved = paragraphCounter
-            val paras = content.childElements.filter { it.localName == "p" }.map { p ->
-                val par = paragraph(p, null)
-                Paragraph(par.props, par.inlines, par.markProps, par.listLabel, null, null)
+            // Sus párrafos se pueden seleccionar y editar (revisión de la 0.31.0): llevan su origen y
+            // su número, que va justo antes del párrafo del ancla. El texto sin color toma el de la forma.
+            val previous = shapeTextColor
+            shapeTextColor = shapeReader.textColor(sp)
+            val paras = try {
+                content.childElements.filter { it.localName == "p" }.map { p ->
+                    val par = paragraph(p, null)
+                    Paragraph(par.props, par.inlines, par.markProps, par.listLabel, null, par.source)
+                }
+            } finally {
+                shapeTextColor = previous
             }
-            paragraphCounter = saved
-            boxes += FloatTextBox(r[0], r[1], r[2], r[3], floatArrayOf(inset("lIns", 7.2f), inset("tIns", 3.6f), inset("rIns", 7.2f), inset("bIns", 3.6f)), paras)
+            boxes += FloatTextBox(
+                r[0], r[1], r[2], r[3], floatArrayOf(inset("lIns", 7.2f), inset("tIns", 3.6f), inset("rIns", 7.2f), inset("bIns", 3.6f)), paras,
+                verticalAnchor = body?.attr("anchor") ?: "t",
+            )
         }
-        return picture to boxes
+        fun shape(sp: XmlElement, r: FloatArray) {
+            shapes += shapeReader.shape(sp, r)
+            textBox(sp, r)
+        }
+        fun walk(g: XmlElement, xf: Xf) {
+            for (c in g.childElements) {
+                when (c.localName) {
+                    "pic" -> if (picture == null) {
+                        picture = rect(c.child("spPr"), xf)
+                        below = shapes.size
+                    }
+                    "wsp" -> rect(c.child("spPr"), xf)?.let { shape(c, it) }
+                    "grpSp" -> {
+                        val gx = c.child("grpSpPr")?.child("xfrm") ?: continue
+                        val r = rect(c.child("grpSpPr"), xf) ?: continue
+                        val chOff = gx.child("chOff")
+                        val chExt = gx.child("chExt") ?: gx.child("ext")
+                        val cw = num(chExt, "cx")?.takeIf { it > 0f } ?: continue
+                        val ch = num(chExt, "cy")?.takeIf { it > 0f } ?: continue
+                        val sx = r[2] / cw
+                        val sy = r[3] / ch
+                        walk(c, Xf(sx, sy, r[0] - (num(chOff, "x") ?: 0f) * sx, r[1] - (num(chOff, "y") ?: 0f) * sy))
+                    }
+                }
+            }
+        }
+        val group = data?.child("wgp")
+        val lone = data?.child("wsp")
+        if (group != null) {
+            val xfrm = group.child("grpSpPr")?.child("xfrm")
+            val chOff = xfrm?.child("chOff")
+            val chExt = xfrm?.child("chExt") ?: xfrm?.child("ext")
+            val cw = num(chExt, "cx")?.takeIf { it > 0f }
+            val ch = num(chExt, "cy")?.takeIf { it > 0f }
+            if (cw != null && ch != null) walk(group, Xf(1f / cw, 1f / ch, -(num(chOff, "x") ?: 0f) / cw, -(num(chOff, "y") ?: 0f) / ch))
+        } else if (lone != null) {
+            shape(lone, floatArrayOf(0f, 0f, 1f, 1f))
+        }
+        return DrawingContent(picture, shapes, if (below < 0) shapes.size else below, boxes)
     }
 
     // ---------------------------------------------------------------- Secciones

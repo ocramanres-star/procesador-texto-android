@@ -9,6 +9,8 @@ import com.procesadortexto.shared.layout.LineStyle
 import com.procesadortexto.shared.layout.PageItem
 import com.procesadortexto.shared.layout.PageLayout
 import com.procesadortexto.shared.layout.RectItem
+import com.procesadortexto.shared.layout.ShapeItem
+import com.procesadortexto.shared.model.PathCommand
 import com.procesadortexto.shared.layout.TextItem
 
 /** Imagen ya descodificada: píxeles ARGB fila a fila. */
@@ -67,9 +69,10 @@ class PdfWriter(private val decodeImage: (ByteArray) -> RgbaImage?) {
             val contentId = reserve().also { set(it, stream("", content.toByteArray())) }
             val fontRefs = fonts.values.joinToString(" ") { "/${it.name} ${fontIds.getOrPut(it.name) { reserve() }} 0 R" }
             val imageRefs = images.values.filterNotNull().joinToString(" ") { "/${it.name} ${it.objectId} 0 R" }
+            val gsRefs = alphaStates.values.joinToString(" ") { (name, id) -> "/$name $id 0 R" }
             val id = add(
                 "<< /Type /Page /Parent $pagesId 0 R /MediaBox [0 0 ${num(page.width)} ${num(page.height)}] " +
-                    "/Resources << /Font << $fontRefs >> /XObject << $imageRefs >> >> /Contents $contentId 0 R >>",
+                    "/Resources << /Font << $fontRefs >> /XObject << $imageRefs >> /ExtGState << $gsRefs >> >> /Contents $contentId 0 R >>",
             )
             pageIds += id
         }
@@ -106,7 +109,8 @@ class PdfWriter(private val decodeImage: (ByteArray) -> RgbaImage?) {
                 out.text("q ${rgb(item.color)} rg ${num(item.x)} ${num(h - item.y - item.height)} ${num(item.width)} ${num(item.height)} re f Q\n")
             }
             is LineItem -> line(item, h, out)
-            is ImageItem -> image(item.drawn, h, out)
+            is ImageItem -> if (item.drawsPicture) image(item.drawn, h, out)
+            is ShapeItem -> shape(item, h, out)
             else -> {}
         }
     }
@@ -156,6 +160,37 @@ class PdfWriter(private val decodeImage: (ByteArray) -> RgbaImage?) {
             "${num(l.x1)} ${num(h - l.y1)} m ${num(l.x2)} ${num(h - l.y2)} l "
         }
         out.text("q ${num(w)} w $dash${rgb(l.color)} RG ${path}S Q\n")
+    }
+
+    /** Transparencias usadas (alfa 0..255 → nombre y objeto ExtGState). */
+    private val alphaStates = LinkedHashMap<Int, Pair<String, Int>>()
+
+    private fun alpha(argb: Long, stroke: Boolean): String {
+        val a = ((argb shr 24) and 0xFF).toInt()
+        if (a == 255) return ""
+        val (name, _) = alphaStates.getOrPut(a) { "GS${alphaStates.size + 1}" to add("<< /Type /ExtGState /ca ${num(a / 255f)} /CA ${num(a / 255f)} >>") }
+        return "/$name gs "
+    }
+
+    /** Forma de dibujo (DOCX-013): los mismos trazados que en pantalla. */
+    private fun shape(item: ShapeItem, h: Float, out: Bytes) {
+        for (o in item.outlines) {
+            val path = StringBuilder()
+            for (c in o.commands) when (c) {
+                is PathCommand.MoveTo -> path.append("${num(c.x)} ${num(h - c.y)} m ")
+                is PathCommand.LineTo -> path.append("${num(c.x)} ${num(h - c.y)} l ")
+                is PathCommand.CubicTo -> path.append("${num(c.x1)} ${num(h - c.y1)} ${num(c.x2)} ${num(h - c.y2)} ${num(c.x)} ${num(h - c.y)} c ")
+                PathCommand.Close -> path.append("h ")
+                else -> {}
+            }
+            if (path.isEmpty()) continue
+            o.fill?.takeIf { (it shr 24) and 0xFF != 0L }?.let { f -> out.text("q ${alpha(f, false)}${rgb(f)} rg ${path}f Q\n") }
+            o.stroke?.takeIf { (it.color shr 24) and 0xFF != 0L }?.let { st ->
+                val w = st.width.coerceAtLeast(0.5f)
+                val pattern = DASHES[st.dash]?.let { d -> d.joinToString(" ", "[", "] 0 d ") { num(it * w) } } ?: ""
+                out.text("q ${alpha(st.color, true)}${num(w)} w $pattern${rgb(st.color)} RG ${path}S Q\n")
+            }
+        }
     }
 
     private fun image(item: ImageItem, h: Float, out: Bytes) {
