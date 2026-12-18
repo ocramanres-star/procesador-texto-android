@@ -1,6 +1,6 @@
 # Especificación de requisitos: Procesador de texto Android compatible con Word
 
-Versión 0.44 · 2026-12-18 · Ocram
+Versión 0.45 · 2026-12-18 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -304,7 +304,7 @@ Ningún elemento puede tener nivel inferior a Conservar.
 | DOCX-010 | Control de cambios (inserciones, eliminaciones, cambios de formato) | Conservar | Las revisiones de un archivo de Word se conservan intactas al guardar; la app avisa de que el documento las contiene |
 | DOCX-011 | Notas al pie y al final | Editar | Las notas creadas en la app se numeran y colocan igual que en Word (RF-038) |
 | DOCX-012 | Campos (TOC, fecha, página, referencias cruzadas) | Mostrar (TOC: Editar) | Se muestra el último resultado guardado; el índice (TOC) se crea y actualiza en la app (RF-018) |
-| DOCX-013 | Cuadros de texto, formas y SmartArt | Mostrar | Se ven en su posición; si no se pueden dibujar, se muestra un marcador y se conservan |
+| DOCX-013 | Cuadros de texto, formas y SmartArt | Mostrar (formas: preparadas para Editar) | Las formas de dibujo (wps:wsp, también agrupadas) se ven en su posición, con su tamaño, giro y volteo, relleno y contorno (colores del tema y estilo por omisión de Word, trazo discontinuo, puntas de flecha) y su texto, que se puede editar en su sitio. Rectángulo, rectángulo redondeado, elipse, líneas y conectores, flechas, triángulos, polígonos, estrellas, bocadillos, formas de diagrama de flujo y formas libres se dibujan como en Word; las demás, como su rectángulo con el mismo relleno y contorno. Cada forma se guarda en un modelo propio (tipo, posición, tamaño, giro, relleno, contorno, texto) para poder editarlas y crearlas más adelante. Los gráficos y SmartArt muestran un aviso; todo se conserva al guardar | Un documento de Word con un rectángulo azul con texto, una flecha y una línea con punta se ve igual en la app y en el PDF que en Word, y guardarlo sin tocar no cambia su XML |
 | DOCX-014 | Ecuaciones (OMML) | Editar | Una ecuación creada en Word se edita en la app y viceversa, sin pérdidas (RF-019) |
 | DOCX-015 | Gráficos y objetos incrustados (Excel, OLE) | Conservar | Se muestra la imagen de vista previa guardada en el archivo |
 | DOCX-016 | Controles de contenido y formularios | Conservar | Se conservan al guardar |
@@ -377,6 +377,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-18 | 0.45 | DOCX-013 formas de dibujo: se ven en su sitio (tipo, tamaño, giro, relleno, contorno, flechas y texto editable), con un modelo preparado para editarlas y crearlas más adelante |
 | 2026-12-18 | 0.44 | RF-005 pegar HTML de otras apps (Chrome, Gmail, Word, OneNote): párrafos, títulos, listas, tablas, vínculos, imágenes y formato, con Mantener formato de origen, Combinar formato y Solo texto |
 | 2026-12-18 | 0.43 | Tras la revisión de la 0.31.0 y la 0.32.0 (Ocram): RF-049 icono de carpeta junto al vínculo del PDF; RF-043 "Insertar título" en el clic derecho solo con imagen o tabla, espacio entre rótulo y texto, título de imagen flotante seleccionable y editable, estilo y alineación en Modificar título para todos los títulos del rótulo; RF-056 pin en los paneles; RF-048 dos dedos = clic derecho |
 | 2026-12-17 | 0.42 | Guardado solo local (Ocram): se quita todo lo de OneDrive (Abrir desde OneDrive, Guardar en OneDrive, envío a la app de OneDrive, cuenta Microsoft y su Id. de aplicación en Opciones). RF-002, RF-003, RF-032, RF-040, pestaña Archivo e interfaz.json actualizados |

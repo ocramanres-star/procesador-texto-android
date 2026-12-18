@@ -193,6 +193,8 @@ class InlineImage(
     val crop: ImageCrop? = null,
     /** Contorno de la imagen (a:ln de pic:spPr), o null si no tiene. */
     val border: ImageBorder? = null,
+    /** Formas de dibujo (wps:wsp) del dibujo en línea, en fracciones de su marco (DOCX-013). */
+    val shapes: List<ShapeGeom> = emptyList(),
 ) : Inline
 
 /**
@@ -242,13 +244,80 @@ class FloatingImage(
     val pictureRect: FloatArray? = null,
     /** Cuadros de texto del grupo (wps:txbx), que se mueven con la imagen. */
     val textBoxes: List<FloatTextBox> = emptyList(),
+    /** Formas de dibujo (wps:wsp) del dibujo o del grupo, en orden de dibujo (DOCX-013). */
+    val shapes: List<ShapeGeom> = emptyList(),
+    /** Cuántas de [shapes] van debajo de la imagen del grupo (las demás se dibujan encima). */
+    val shapesBelowPicture: Int = shapes.size,
 ) : Inline
 
 /**
  * Cuadro de texto de un grupo flotante: posición y tamaño en fracciones del grupo, márgenes
  * interiores en puntos (izquierda, arriba, derecha, abajo) y sus párrafos (solo para dibujar).
  */
-class FloatTextBox(val x: Float, val y: Float, val width: Float, val height: Float, val insets: FloatArray, val paragraphs: List<Paragraph>)
+class FloatTextBox(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val insets: FloatArray,
+    val paragraphs: List<Paragraph>,
+    /** Alineación vertical del texto en el cuadro (a:bodyPr anchor): "t", "ctr" o "b". */
+    val verticalAnchor: String = "t",
+)
+
+/**
+ * Forma de dibujo de Word (DrawingML wps:wsp, DOCX-013). Es el modelo que se dibuja y el que se
+ * podrá editar o crear: geometría predefinida ([preset], p. ej. "rect", "ellipse", "rightArrow",
+ * con sus ajustes [adjust] de a:avLst en las unidades de Word) o libre ([custom]); posición y
+ * tamaño en fracciones (0..1) del marco del dibujo; giro en grados y volteos; relleno ARGB (null =
+ * sin relleno) y contorno (null = sin contorno). El XML original se conserva tal cual (DOCX-001).
+ */
+class ShapeGeom(
+    val preset: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val rotation: Float = 0f,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val fill: Long? = null,
+    val line: ShapeLine? = null,
+    val adjust: Map<String, Float> = emptyMap(),
+    val custom: List<ShapePath>? = null,
+)
+
+/**
+ * Contorno de una forma (a:ln): grosor en puntos, color ARGB, trazo (a:prstDash) y puntas de
+ * flecha al principio ([head], a:headEnd) y al final ([tail], a:tailEnd): "triangle", "stealth",
+ * "arrow", "oval", "diamond" o null; tamaño "sm", "med" o "lg".
+ */
+data class ShapeLine(
+    val width: Float,
+    val color: Long,
+    val dash: String = "solid",
+    val head: String? = null,
+    val headWidth: String = "med",
+    val headLength: String = "med",
+    val tail: String? = null,
+    val tailWidth: String = "med",
+    val tailLength: String = "med",
+)
+
+/**
+ * Trazado de una forma libre (a:custGeom/a:path): [w] y [h] son el sistema de coordenadas del
+ * trazado; [commands] en ese sistema; [filled] y [stroked] según los atributos fill y stroke.
+ */
+class ShapePath(val w: Float, val h: Float, val commands: List<PathCommand>, val filled: Boolean = true, val stroked: Boolean = true)
+
+/** Orden de un trazado: mover, línea, curva (cúbica), arco (a:arcTo, ángulos en grados) o cerrar. */
+sealed interface PathCommand {
+    data class MoveTo(val x: Float, val y: Float) : PathCommand
+    data class LineTo(val x: Float, val y: Float) : PathCommand
+    data class CubicTo(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val x: Float, val y: Float) : PathCommand
+    data class ArcTo(val wr: Float, val hr: Float, val start: Float, val sweep: Float) : PathCommand
+    data object Close : PathCommand
+}
 
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY, DISTRIBUTE }
 

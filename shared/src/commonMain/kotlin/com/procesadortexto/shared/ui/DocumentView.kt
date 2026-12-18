@@ -67,6 +67,7 @@ import com.procesadortexto.shared.layout.CellBox
 import com.procesadortexto.shared.layout.EquationBox
 import com.procesadortexto.shared.layout.CaretLine
 import com.procesadortexto.shared.layout.ImageItem
+import com.procesadortexto.shared.layout.ShapeItem
 import com.procesadortexto.shared.layout.LineItem
 import com.procesadortexto.shared.layout.LineStyle
 import com.procesadortexto.shared.layout.PageLayout
@@ -503,7 +504,8 @@ private fun PageCanvas(
                 is RectItem -> drawRect(Color(item.color), Offset(item.x * s, item.y * s), Size(item.width * s, item.height * s))
                 is LineItem -> drawLineItem(item, s)
                 is TextItem -> texts[item]?.let { drawTextItem(item, it, s) }
-                is ImageItem -> drawImageItem(item.drawn, images[item], s)
+                is ImageItem -> if (item.drawsPicture) drawImageItem(item.drawn, images[item], s)
+                is ShapeItem -> drawShapeItem(item, s)
                 is CaretLine, is CellBox, is EquationBox -> {}
             }
         }
@@ -971,6 +973,26 @@ private fun DrawScope.drawImageItem(item: ImageItem, bitmap: ImageBitmap?, s: Fl
         drawLine(gray, Offset(br.x, tl.y), Offset(tl.x, br.y))
     }
     item.border?.let { drawImageBorder(item, it, s) }
+}
+
+/** Forma de dibujo (DOCX-013): relleno y contorno de cada trazado, igual que en el PDF. */
+private fun DrawScope.drawShapeItem(item: ShapeItem, s: Float) {
+    for (o in item.outlines) {
+        val path = androidx.compose.ui.graphics.Path()
+        for (c in o.commands) when (c) {
+            is com.procesadortexto.shared.model.PathCommand.MoveTo -> path.moveTo(c.x * s, c.y * s)
+            is com.procesadortexto.shared.model.PathCommand.LineTo -> path.lineTo(c.x * s, c.y * s)
+            is com.procesadortexto.shared.model.PathCommand.CubicTo -> path.cubicTo(c.x1 * s, c.y1 * s, c.x2 * s, c.y2 * s, c.x * s, c.y * s)
+            com.procesadortexto.shared.model.PathCommand.Close -> path.close()
+            else -> {}
+        }
+        o.fill?.let { drawPath(path, Color(it.toInt())) }
+        o.stroke?.let { st ->
+            val w = maxOf(0.5f, st.width * s)
+            val effect = DASHES[st.dash]?.let { d -> PathEffect.dashPathEffect(FloatArray(d.size) { d[it] * w }) }
+            drawPath(path, Color(st.color.toInt()), style = Stroke(w, pathEffect = effect, join = androidx.compose.ui.graphics.StrokeJoin.Miter))
+        }
+    }
 }
 
 /** Trazos de a:prstDash, en múltiplos del grosor de la línea (como los dibuja Word). */

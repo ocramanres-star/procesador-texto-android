@@ -23,6 +23,7 @@ import com.procesadortexto.shared.layout.EquationBox
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.layout.ImageItem
+import com.procesadortexto.shared.layout.CaretLine
 import kotlin.math.abs
 import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.commands.CommandCatalog
@@ -3255,11 +3256,21 @@ class AppState(
      * Imagen bajo el punto. En una imagen agrupada con su título solo cuenta la imagen: sobre el
      * título se pone el cursor para seleccionar o cambiar su texto (revisión de la 0.31.0).
      */
-    private fun imageAt(page: Int, x: Float, y: Float): ImageItem? =
-        editor?.pages?.getOrNull(page)?.items?.lastOrNull {
+    private fun imageAt(page: Int, x: Float, y: Float): ImageItem? {
+        val items = editor?.pages?.getOrNull(page)?.items ?: return null
+        val hit = items.lastOrNull {
             it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height &&
                 it.picture.let { r -> r == null || (y >= r[1] && y <= r[1] + r[3]) }
-        } as ImageItem?
+        } as ImageItem? ?: return null
+        // Forma con texto (DOCX-013): sobre una línea de su texto se pone el cursor, como en Word.
+        if (hit.hasText && hit.picture == null && items.any {
+                it is CaretLine && y >= it.top && y <= it.top + it.height && it.top >= hit.y && it.top + it.height <= hit.y + hit.height + 1f &&
+                    it.xs.isNotEmpty() && x >= it.xs.first() - 2f && x <= maxOf(it.xs.last(), it.xs.first() + 6f) + 2f &&
+                    it.xs.first() >= hit.x && it.xs.first() <= hit.x + hit.width
+            }
+        ) return null
+        return hit
+    }
 
     /** Tirador de la imagen seleccionada bajo el puntero ([touch]: zona mayor para el dedo). */
     private fun imageHandleAt(page: Int, x: Float, y: Float, touch: Boolean): ImageDrag? {
