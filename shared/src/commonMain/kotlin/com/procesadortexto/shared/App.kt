@@ -941,7 +941,7 @@ private fun StatusCommand(state: AppState, command: String, enabled: Boolean) {
 
 /** Fuente de la interfaz elegida en interfaz.json (RF-046). */
 @Composable
-private fun rememberUiFont(name: String): FontFamily {
+internal fun rememberUiFont(name: String): FontFamily {
     if (name.equals("Sistema", ignoreCase = true)) return FontFamily.Default
     val prefix = name.trim().lowercase().replace(' ', '_')
     val res = Res.allFontResources

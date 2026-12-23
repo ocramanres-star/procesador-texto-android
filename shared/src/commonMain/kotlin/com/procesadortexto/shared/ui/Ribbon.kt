@@ -333,6 +333,8 @@ private fun RibbonButton(
         Box {
             Row(
                 Modifier
+                    // Sin texto a la vista, el lector de pantalla dice el nombre de la herramienta (RNF-010).
+                    .then(if (showLabel) Modifier else Modifier.semantics { contentDescription = tooltip })
                     .heightIn(min = height.dp)
                     .widthIn(min = height.dp)
                     .clip(RoundedCornerShape(4.dp))
