@@ -1,6 +1,6 @@
 # Instrucciones para Claude
 
-Procesador de texto para tablet Android, compatible con Word (.docx). Uso personal, código privado.
+PiWord: procesador de texto para tablet Android, compatible con Word (.docx). Uso personal, código privado.
 
 ## Fuente de verdad
 

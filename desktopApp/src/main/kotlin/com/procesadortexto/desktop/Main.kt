@@ -2,6 +2,7 @@ package com.procesadortexto.desktop
 
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.awtTransferable
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import com.procesadortexto.shared.App
@@ -184,6 +185,11 @@ fun main() {
         // Ventanas de la app (RF-051): Vista > Nueva ventana abre otra, cada una con sus pestañas.
         val windows = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf(DesktopWindow(0)) }
         com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file, ticket -> windows += DesktopWindow((windows.maxOfOrNull { it.id } ?: 0) + 1, file, ticket) }
+        val icon = androidx.compose.runtime.remember {
+            androidx.compose.ui.graphics.painter.BitmapPainter(
+                org.jetbrains.skia.Image.makeFromEncoded(DesktopFileAccess::class.java.getResource("/icono.png")!!.readBytes()).toComposeImageBitmap(),
+            )
+        }
         for (entry in windows) {
             val file = entry.configFile
             androidx.compose.runtime.key(entry.id) {
@@ -193,6 +199,7 @@ fun main() {
                         if (windows.isEmpty()) exitApplication()
                     },
                     title = file ?: AppInfo.NAME,
+                    icon = icon,
                 ) {
                     val frame = window
                     App(

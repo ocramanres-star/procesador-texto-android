@@ -3191,7 +3191,7 @@ class AppState(
         if (text.length > SYSTEM_CLIP_LIMIT) {
             // Android pasa el portapapeles entre apps en bloques de 1 MB como mucho: con más, copiar
             // se atasca y pegar cierra la app (revisión 34 de la 0.29.0). Se queda solo en la app.
-            val mark = "[${e.selectedParagraphCount()} párrafos copiados en el procesador de texto: demasiado texto para el portapapeles del sistema; se pegan solo dentro de la app]"
+            val mark = "[${e.selectedParagraphCount()} párrafos copiados en PiWord: demasiado texto para el portapapeles del sistema; se pegan solo dentro de la app]"
             copiedRich = copiedRich?.let { it.first to mark }
             bigTextClip = text.takeIf { copiedRich == null }?.let { mark to it }
             runCatching { clipboard?.setText(mark) }

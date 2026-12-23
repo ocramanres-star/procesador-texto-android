@@ -1,4 +1,4 @@
-# Especificación de requisitos: Procesador de texto Android compatible con Word
+# Especificación de requisitos: PiWord, procesador de texto Android compatible con Word
 
 Versión 0.49 · 2026-12-23 · Ocram
 
@@ -18,7 +18,9 @@ Estado actual (versión 0.22): todos los requisitos vigentes están **Confirmado
 
 ## Visión y alcance
 
-Una app de Android para crear, abrir, editar y guardar documentos de Word (.docx) sin perder nada del contenido ni del formato del archivo original.
+PiWord es una app de Android para crear, abrir, editar y guardar documentos de Word (.docx) sin perder nada del contenido ni del formato del archivo original.
+
+**Nombre e icono:** la app se llama PiWord y su icono es una hoja con una π y una tablet con una W sobre fondo morado (#7C3AED).
 
 **Objetivo principal:** que un documento abierto y guardado en la app se vea y se comporte igual al volver a abrirlo en Microsoft Word.
 
@@ -379,7 +381,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
-| 2026-12-23 | 0.49 | Tras la revisión de la 0.36.1 (Ocram): RF-063 el botón ☰ sigue a la vista en el modo visualización; RF-061 iconos de serie nuevos para todas las herramientas, también en los menús, y solo icono sin más textos; RF-044 vista doble; RF-051 pestañas que pasan a una ventana nueva; RF-049 la carpeta del PDF se abre en el explorador; RF-056 cuadros que cambian de tamaño por las esquinas; RF-043 título en imágenes agrupadas y formas flotantes; RF-027 fuera del clic derecho Recortar con medidas y Tamaño de imagen; DOCX-013 el texto gira con su forma, las formas se mueven, cambian de tamaño, de contorno y de relleno, y la punta de las flechas; RF-059 Opciones por grupos y fuente en un desplegable; RF-064 temas de la interfaz, anotado como idea |
+| 2026-12-23 | 0.49 | Tras la revisión de la 0.36.1 (Ocram): RF-063 el botón ☰ sigue a la vista en el modo visualización; RF-061 iconos de serie nuevos para todas las herramientas, también en los menús, y solo icono sin más textos; RF-044 vista doble; RF-051 pestañas que pasan a una ventana nueva; RF-049 la carpeta del PDF se abre en el explorador; RF-056 cuadros que cambian de tamaño por las esquinas; RF-043 título en imágenes agrupadas y formas flotantes; RF-027 fuera del clic derecho Recortar con medidas y Tamaño de imagen; DOCX-013 el texto gira con su forma, las formas se mueven, cambian de tamaño, de contorno y de relleno, y la punta de las flechas; RF-059 Opciones por grupos y fuente en un desplegable; RF-064 temas de la interfaz, anotado como idea; la app pasa a llamarse PiWord y estrena icono |
 | 2026-12-23 | 0.48 | RF-063 (Ocram): al entrar en el modo visualización se ocultan las barras y el menú ☰ |
 | 2026-12-23 | 0.47 | RF-063 (Ocram): menú ☰ en la barra inferior para ver u ocultar las barras, modo visualización en HTML con vínculos e índice, y nombre del archivo separado en la barra superior |
 | 2026-12-23 | 0.46 | RF-051 (Ocram): un documento abierto desde otra app se abre a pantalla completa, sin dividir la pantalla |

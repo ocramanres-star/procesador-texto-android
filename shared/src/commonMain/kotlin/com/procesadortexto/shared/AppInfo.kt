@@ -3,7 +3,7 @@ package com.procesadortexto.shared
 /** Datos básicos de la aplicación, compartidos por Android y escritorio (DT-001). */
 object AppInfo {
     /** Nombre visible de la aplicación (RNF-009: interfaz en español). */
-    const val NAME: String = "Procesador de texto"
+    const val NAME: String = "PiWord"
 
     /** Versión de la aplicación; debe coincidir con versionName de Android. */
     const val VERSION: String = "0.37.0"

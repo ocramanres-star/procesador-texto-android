@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 class AppInfoTest {
     @Test
     fun nombreEnEspanol() {
-        assertEquals("Procesador de texto", AppInfo.NAME)
+        assertEquals("PiWord", AppInfo.NAME)
     }
 
     @Test
