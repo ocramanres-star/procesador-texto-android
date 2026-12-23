@@ -170,7 +170,7 @@ internal object Defaults {
       "grupos": [
         { "nombre": "Mostrar", "botones": ["panelNavegacion", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
-        { "nombre": "Ventana", "botones": ["documentosAbiertos", "nuevaVentana", "vistaDoble"] },
+        { "nombre": "Ventana", "botones": ["documentosAbiertos", "nuevaVentana", "pasarAVentana", "vistaDoble"] },
         { "nombre": "Revisión", "botones": ["revisarOrtografia", "revisarGramatica", "diccionarioPersonal", "idiomaRevision"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
       ]

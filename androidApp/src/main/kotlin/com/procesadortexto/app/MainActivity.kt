@@ -161,6 +161,12 @@ class MainActivity : ComponentActivity(), FileAccess {
         folderLauncher.launch(null)
     }
 
+    /** Las ventanas nuevas las abre la que se está usando: la última creada puede haberse cerrado ya (RF-051). */
+    override fun onResume() {
+        super.onResume()
+        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file, ticket -> openNewWindow(file, ticket) }
+    }
+
     // Cerrar desde Recientes o con la ✕ de la ventana no pasa por la app: lo modificado se copia al
     // salir a segundo plano, y al volver a abrirla se ofrece recuperarlo (RF-004).
     override fun onStop() {

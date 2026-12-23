@@ -83,6 +83,10 @@ class OpenDocument(
         internal set
     val horizontalScroll = androidx.compose.foundation.ScrollState(0)
 
+    /** Vista de la vista doble en la que está su pestaña: 0, izquierda; 1, derecha (RF-044). */
+    var side by mutableStateOf(0)
+        internal set
+
     /** Sale hacia otra ventana (RF-051): su vista se vuelve a crear allí en el mismo sitio. */
     internal fun detachView() {
         listState = LazyListState(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
@@ -784,6 +788,8 @@ class AppState(
     private suspend fun setDocument(d: OpenDocument, replace: Boolean = false) {
         val current = doc
         val at = current?.let { docs.indexOf(it) } ?: -1
+        // Con la vista doble, se abre en la vista activa.
+        d.side = current?.side ?: 0
         if (at >= 0 && (replace || current!!.pristine)) {
             documents.clearAutosave(current!!.slot)
             docs[at] = d
@@ -810,16 +816,14 @@ class AppState(
         paragraphDialog = null
         composer.reset()
         desiredX = null
-        val inSplit = splitDocs?.let { (a, b) -> d === a || d === b } == true
-        // Con la vista doble puesta, otro documento ocupa el sitio del que estaba activo.
-        if (!inSplit) splitDocs = splitDocs?.let { (a, b) ->
-            if (previous === b) a to d else d to b
-        }
+        // Con la vista doble puesta, cada pestaña se enseña en su vista (Ocram, 2026-12-23).
+        val split = splitDocs
+        if (split != null) splitDocs = split.withShown(d)
         lastActive = previous
         doc = d
         // Se queda como estaba al salir de esta pestaña, sin ir a buscar el cursor.
         keepView = true
-        if (!inSplit && d.listState.firstVisibleItemIndex == 0 && d.listState.firstVisibleItemScrollOffset == 0) fitWidthPending = true
+        if (split == null && d.listState.firstVisibleItemIndex == 0 && d.listState.firstVisibleItemScrollOffset == 0) fitWidthPending = true
         focusRequests++
         changed()
     }
@@ -832,8 +836,10 @@ class AppState(
     /** Ctrl+Tab: la pestaña siguiente (o la anterior con [back]), en círculo (RF-044). */
     fun nextDocument(back: Boolean = false) {
         if (docs.size < 2) return
-        val i = docs.indexOf(doc).coerceAtLeast(0)
-        switchTo((i + (if (back) -1 else 1) + docs.size) % docs.size)
+        // Con la vista doble, primero las pestañas de la izquierda y luego las de la derecha.
+        val order = docs.sortedBy { it.side }
+        val i = order.indexOf(doc).coerceAtLeast(0)
+        activate(order[(i + (if (back) -1 else 1) + order.size) % order.size])
     }
 
     /**
@@ -858,13 +864,7 @@ class AppState(
             changed()
             return
         }
-        val wasActive = doc === d
-        leaveSplit(d)
-        docs.removeAt(i)
-        if (wasActive) {
-            doc = null
-            activate(docs[minOf(i, docs.size - 1)])
-        }
+        removeTab(d)
         InstanceRegistry.changed()
         changed()
     }
@@ -874,56 +874,78 @@ class AppState(
     /** La pestaña que estaba activa antes de la de ahora. */
     private var lastActive: OpenDocument? = null
 
-    /** Documentos de la vista doble, izquierda y derecha, o null. */
+    /** El documento que se ve en cada vista (izquierda y derecha) de la vista doble, o null. */
     private var splitDocs by mutableStateOf<Pair<OpenDocument, OpenDocument>?>(null)
 
     /** Vista doble (Ocram, 2026-12-23): los dos documentos que se ven a la vez; null si solo se ve uno. */
     val split: Pair<OpenDocument, OpenDocument>? get() = splitDocs?.takeIf { !viewing }
 
-    /** Parte de la ventana que ocupa el documento de la izquierda. */
+    /** Parte de la ventana que ocupa la vista de la izquierda. */
     var splitFraction by mutableFloatStateOf(0.5f)
 
     /** Al cambiar el sitio de los documentos, se ajustan otra vez al ancho. */
     var refitOnResize = false
 
-    fun inSplit(d: OpenDocument): Boolean = splitDocs?.let { (a, b) -> d === a || d === b } == true
+    /** Pestañas de una vista de la vista doble: 0, izquierda; 1, derecha. */
+    fun tabsOf(side: Int): List<OpenDocument> = docs.filter { it.side == side }
+
+    private fun Pair<OpenDocument, OpenDocument>.withShown(d: OpenDocument) = if (d.side == 0) d to second else first to d
+
+    /** La pestaña que queda a la vista al quitar [d] de su barra: la que se veía antes o la de al lado. */
+    private fun neighbour(d: OpenDocument): OpenDocument? {
+        val bar = tabsOf(d.side)
+        val rest = bar.filter { it !== d }
+        return lastActive?.takeIf { splitDocs != null && it in rest } ?: rest.getOrNull(minOf(bar.indexOf(d), rest.size - 1))
+    }
 
     /**
-     * Añadir [d] a la vista doble: junto al documento activo (o, si es el activo, junto al que se
-     * estaba viendo antes). Con la vista doble ya puesta, ocupa el lado que no está activo.
+     * Vista doble (Ocram, 2026-12-23): [d] pasa a la vista de la derecha y las demás pestañas se
+     * quedan en la de la izquierda. Con la vista doble ya puesta, [d] pasa a la otra vista.
      */
     fun addToSplit(d: OpenDocument) {
-        val active = doc ?: return
-        val now = splitDocs
-        if (now != null) {
-            if (d === now.first || d === now.second) return
-            splitDocs = if (active === now.first) now.first to d else d to now.second
-        } else {
-            val other = if (d !== active) d
-            else lastActive?.takeIf { it !== active && docs.any { o -> o === it } } ?: docs.firstOrNull { it !== active } ?: return
-            // En el orden de las pestañas, para que cada uno quede del lado de la suya.
-            splitDocs = if (docs.indexOf(active) < docs.indexOf(other)) active to other else other to active
-            splitFraction = 0.5f
-        }
+        if (splitDocs != null) return moveToOtherView(d)
+        val left = neighbourForSplit(d) ?: return
+        for (o in docs) o.side = if (o === d) 1 else 0
+        splitDocs = left to d
+        splitFraction = 0.5f
         refitOnResize = true
         focusRequests++
         changed()
     }
 
-    /** Vuelve a verse solo el documento activo. */
+    /** El documento que acompaña a [d] al empezar la vista doble: el activo o, si es él, el que se veía antes. */
+    private fun neighbourForSplit(d: OpenDocument): OpenDocument? =
+        doc?.takeIf { it !== d } ?: lastActive?.takeIf { it !== d && it in docs } ?: docs.firstOrNull { it !== d }
+
+    /** Pasa la pestaña [d] a la otra vista y la activa; si su vista se queda sin pestañas, se acaba la vista doble. */
+    fun moveToOtherView(d: OpenDocument) {
+        val pair = splitDocs ?: return
+        val next = neighbour(d)
+        if (next == null) {
+            activate(d)
+            closeSplit()
+            return
+        }
+        val left = if (pair.first === d || pair.second === d) pair.withShown(next) else pair
+        d.side = 1 - d.side
+        splitDocs = left.withShown(d)
+        activate(d)
+        focusRequests++
+        changed()
+    }
+
+    /** Vuelve a verse solo el documento activo, con todas las pestañas en una barra. */
     fun closeSplit() {
         if (splitDocs == null) return
-        splitDocs = null
-        refitOnResize = true
+        endSplit()
         focusRequests++
         changed()
     }
 
-    /** Quita [d] de la vista doble: se queda el otro, que pasa a ser el activo. */
-    fun hideFromSplit(d: OpenDocument) {
-        val (a, b) = splitDocs ?: return
-        if (doc === d) activate(if (d === a) b else a)
-        closeSplit()
+    private fun endSplit() {
+        splitDocs = null
+        for (o in docs) o.side = 0
+        refitOnResize = true
     }
 
     /** Ajusta otra vez las páginas al ancho del documento activo. */
@@ -931,12 +953,25 @@ class AppState(
         if (viewportWidth > 100f) zoom = minOf(1.5f, fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth))
     }
 
-    /** [d] se cierra o se va a otra ventana: se acaba la vista doble si estaba en ella. */
-    private fun leaveSplit(d: OpenDocument) {
+    /**
+     * [d] se cierra o se va a otra ventana: sale de su barra de pestañas y queda a la vista la de
+     * al lado. Si era la última de su vista, se acaba la vista doble; si era la única, la ventana
+     * se queda sin documento, como al arrancar.
+     */
+    private fun removeTab(d: OpenDocument) {
+        val wasActive = doc === d
+        val pair = splitDocs
+        val next = neighbour(d) ?: pair?.let { if (d.side == 0) it.second else it.first }
         if (lastActive === d) lastActive = null
-        if (inSplit(d)) {
-            splitDocs = null
-            refitOnResize = true
+        if (pair != null && next != null) {
+            if (next.side != d.side) endSplit()
+            else if (pair.first === d || pair.second === d) splitDocs = pair.withShown(next)
+        }
+        docs.remove(d)
+        d.side = 0
+        if (wasActive) {
+            doc = null
+            next?.let(::activate)
         }
     }
 
@@ -962,18 +997,8 @@ class AppState(
         if (busy || docs.size < 2) return
         val i = docs.indexOf(d)
         if (i < 0) return
-        if (d === doc) {
-            if (equationEdit != null) cancelEquation()
-            if (cropMode) endCrop()
-        }
-        // Copia de recuperación por si algo se cierra a mitad del traspaso (RF-004).
-        autosave()
-        leaveSplit(d)
-        docs.removeAt(i)
-        if (doc === d) {
-            doc = null
-            activate(docs[minOf(i, docs.size - 1)])
-        }
+        prepareToLeave(d)
+        removeTab(d)
         d.detachView()
         val ticket = InstanceRegistry.hand(d)
         if (runCatching { open(null, ticket) }.isFailure) {
@@ -988,13 +1013,59 @@ class AppState(
         changed()
     }
 
+    /** Antes de llevarse [d] a otra ventana: lo que esté a medias se termina y queda copia de recuperación (RF-004). */
+    private fun prepareToLeave(d: OpenDocument) {
+        if (d === doc) {
+            if (equationEdit != null) cancelEquation()
+            if (cropMode) endCrop()
+        }
+        autosave()
+    }
+
+    /** Las otras ventanas abiertas, a las que se puede pasar un documento, con su nombre (RF-051). */
+    val otherWindows: List<Pair<String, AppState>>
+        get() = InstanceRegistry.others(this).map { w ->
+            val more = w.docs.size - 1
+            (w.doc?.name ?: "Ventana sin documentos") + (if (more > 0) " y $more más" else "") to w
+        }
+
+    /**
+     * Pasa la pestaña [d] a la ventana [target], ya abierta, y trae esa ventana al frente (Ocram,
+     * 2026-12-23): con sus cambios sin guardar y su Deshacer. Si era el único documento de esta
+     * ventana, la ventana se cierra.
+     */
+    fun moveToWindow(d: OpenDocument, target: AppState) {
+        if (busy || target === this || d !in docs) return
+        if (target.busy) return show("La otra ventana está ocupada. Inténtalo otra vez.", true)
+        prepareToLeave(d)
+        removeTab(d)
+        d.detachView()
+        target.receive(d)
+        InstanceRegistry.changed()
+        changed()
+        InstanceRegistry.moved(from = this, to = target)
+    }
+
     /** Ventana recién abierta para el documento que otra le pasa ([moveToNewWindow]). */
     fun adopt(ticket: Int) {
-        val d = InstanceRegistry.take(ticket) ?: return
+        InstanceRegistry.take(ticket)?.let(::receive)
+    }
+
+    /** Un documento que llega de otra ventana, como pestaña nueva y activa. */
+    private fun receive(d: OpenDocument) {
         // Guardar pide permisos desde la ventana que tiene el documento, no desde la que se quedó atrás.
         val location = d.location
         if (d.writer != null && location != null) runCatching { files.reopen(location) }.getOrNull()?.write?.let { d.writer = it }
-        doc = d
+        val current = doc
+        d.side = current?.side ?: 0
+        val at = current?.takeIf { it.pristine }?.let { docs.indexOf(it) } ?: -1
+        if (at >= 0) {
+            documents.clearAutosave(current!!.slot)
+            docs[at] = d
+        } else {
+            docs += d
+        }
+        activate(d)
         fitWidthPending = true
         keepView = true
         focusRequests++
@@ -2788,7 +2859,12 @@ class AppState(
         m["vistaDoble"] = CommandHandler(
             enabled = { !viewing && docs.size > 1 && doc != null },
             checked = { splitDocs != null },
-        ) { if (splitDocs != null) closeSplit() else doc?.let(::addToSplit) }
+        ) { if (splitDocs != null) closeSplit() else doc?.let(::neighbourForSplit)?.let(::addToSplit) }
+        // El documento activo, a otra ventana ya abierta, como pestaña (Ocram, 2026-12-23).
+        m["pasarAVentana"] = CommandHandler(
+            enabled = { !viewing && doc != null && InstanceRegistry.others(this).isNotEmpty() },
+            menu = { otherWindows.map { (name, w) -> MenuOption(name) { doc?.let { moveToWindow(it, w) } } } },
+        )
         // Dentro de una ecuación, deshacer y rehacer van paso a paso por lo escrito en ella (RF-019).
         m["deshacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canUndo == true } }) {
             if (equationEdit != null) undoInEquation() else editing { undo() }

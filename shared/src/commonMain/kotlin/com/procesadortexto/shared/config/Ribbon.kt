@@ -104,7 +104,7 @@ class RibbonConfig(
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 14
+        const val CURRENT_VERSION = 15
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
@@ -138,6 +138,7 @@ class RibbonConfig(
             NewButton(13, "Referencias", "Títulos", "administrarReferencias", null),
             NewButton(14, "Vista", "Ventana", "vistaDoble", null),
             NewButton(14, "Formato de imagen", "Estilos de imagen", "rellenoForma", null),
+            NewButton(15, "Vista", "Ventana", "pasarAVentana", "vistaDoble"),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */

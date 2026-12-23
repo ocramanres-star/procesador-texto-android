@@ -147,19 +147,20 @@ fun Ribbon(
                             .clip(RoundedCornerShape(4.dp))
                             .clickable { onCommand("panelSimbolos") }
                             .background(if (on) colors.surface else colors.surfaceVariant)
-                            .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp)
+                            .padding(horizontal = 10.dp, vertical = if (ui.buttonMode == "iconoTexto") 2.dp else if (ui.touchMode) 12.dp else 6.dp)
                             .semantics { contentDescription = if (on) "Cerrar los símbolos de ecuación" else "Abrir los símbolos de ecuación" },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (ui.buttonMode != "texto") FlatIcon("panelSimbolos", ui.iconSize.dp, color = tint)
-                        if (ui.buttonMode == "iconoTexto") Box(Modifier.width(4.dp))
-                        if (ui.buttonMode != "icono") Text(
-                            "Símbolos",
-                            style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
-                            color = tint,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (ui.buttonMode != "texto") FlatIcon("panelSimbolos", ui.iconSize.dp, color = tint)
+                            if (ui.buttonMode != "icono") Text(
+                                "Símbolos",
+                                style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
+                                color = tint,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
@@ -192,7 +193,13 @@ fun Ribbon(
             verticalAlignment = Alignment.Top,
         ) {
             tab.groups.forEachIndexed { gi, group ->
-                if (gi > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(buttonHeight.dp + if (ui.buttonMode == "icono") 0.dp else 14.dp).background(colors.outlineVariant))
+                if (gi > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(
+                    when (ui.buttonMode) {
+                        "icono" -> buttonHeight.dp
+                        "iconoTexto" -> maxOf(buttonHeight, ui.iconSize + ui.textSize * 1.4f + 4f).dp + 14.dp
+                        else -> buttonHeight.dp + 14.dp
+                    },
+                ).background(colors.outlineVariant))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                         for (id in group.commands) RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer)
@@ -364,32 +371,43 @@ private fun RibbonButton(
                     .padding(horizontal = if (compact || (glyph != null && dynamicText == null)) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                when {
-                    // La fuente y el tamaño muestran su valor; en "solo iconos", su icono y el valor en la ayuda.
-                    dynamicText != null && !(showIcon && !showLabel) -> Text(
-                        dynamicText,
+                val icon: @Composable () -> Unit = {
+                    CommandIconView(id, source, iconFiles, ui.iconSize.dp, textStyle.copy(fontSize = ui.iconSize.sp), colors.onSurface) { cmd ->
+                        Text(
+                            CommandCatalog.info(cmd)?.glyph ?: "",
+                            style = glyphStyle(cmd, textStyle.copy(fontSize = ui.iconSize.sp)),
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                // La fuente y el tamaño muestran su valor en lugar de su nombre; en "solo iconos", su icono y el valor en la ayuda.
+                val name: @Composable () -> Unit = {
+                    Text(
+                        dynamicText ?: label,
                         style = textStyle,
                         color = colors.onSurface,
                         maxLines = 1,
                         softWrap = false,
                         // La fuente y el tamaño ocupan siempre lo mismo para que la cinta no salte.
-                        modifier = Modifier.widthIn(min = (textStyle.fontSize.value * if (id == "fuente") 5.5f else 2f).dp),
+                        modifier = if (dynamicText == null) Modifier else Modifier.widthIn(min = (textStyle.fontSize.value * if (id == "fuente") 5.5f else 2f).dp),
                     )
-                    else -> {
-                        if (showIcon) CommandIconView(id, source, iconFiles, ui.iconSize.dp, textStyle.copy(fontSize = ui.iconSize.sp), colors.onSurface) { cmd ->
-                            Text(
-                                CommandCatalog.info(cmd)?.glyph ?: "",
-                                style = glyphStyle(cmd, textStyle.copy(fontSize = ui.iconSize.sp)),
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                }
+                when {
+                    // Icono y texto: el texto, debajo del icono, como en Word (Ocram, 2026-12-23).
+                    showIcon && showLabel -> Column(Modifier.padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        icon()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            name()
+                            if (menu != null) MenuArrow(colors.onSurface)
                         }
-                        if (showIcon && showLabel) Box(Modifier.width(4.dp))
-                        if (showLabel) Text(label, style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
+                    }
+                    else -> {
+                        if (showIcon) icon() else name()
+                        if (menu != null) MenuArrow(colors.onSurface)
                     }
                 }
-                if (menu != null) MenuArrow(colors.onSurface)
             }
             if (menuOpen || customizeOpen) KeepBarsOpen()
             if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, textStyle) { customizeOpen = false }

@@ -1,6 +1,7 @@
 package com.procesadortexto.shared.ui
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.*
 import com.procesadortexto.shared.App
 import com.procesadortexto.shared.FileAccess
@@ -87,20 +88,67 @@ class PestanasArrastradasTest {
         assertEquals(1, opened.size)
     }
 
+    private fun AppState.vistas() = listOf(0, 1).map { side -> tabsOf(side).map { it.name.removeSuffix(".docx") } }
+
     @Test
-    fun vistaDobleConDosDocumentos() {
+    fun cadaVistaTieneSusPestanas() {
         val s = ventana("uno.docx", "dos.docx", "tres.docx")
+        val (uno, dos, tres) = s.docs.toList()
+        // El activo se queda a la izquierda, con las demás; a la derecha va el que se veía antes.
         s.run("vistaDoble")
-        assertEquals("dos.docx" to "tres.docx", s.split!!.let { it.first.name to it.second.name })
-        // Otro documento ocupa el lado que no está activo.
-        s.addToSplit(s.docs[0])
-        assertEquals("uno.docx" to "tres.docx", s.split!!.let { it.first.name to it.second.name })
-        s.hideFromSplit(s.docs[2])
+        assertEquals(listOf(listOf("uno", "tres"), listOf("dos")), s.vistas())
+        assertEquals(tres to dos, s.split)
+        // Cada pestaña se enseña en su vista, sin tocar la otra.
+        s.switchTo(0)
+        assertEquals(uno to dos, s.split)
+        // Lo que se abre va a la vista activa.
+        s.switchTo(1)
+        s.open(archivo("cuatro.docx"))
+        val end = System.currentTimeMillis() + 10_000
+        while ((s.doc?.name != "cuatro.docx" || s.busy) && System.currentTimeMillis() < end) Thread.sleep(20)
+        assertEquals(listOf(listOf("uno", "tres"), listOf("dos", "cuatro")), s.vistas())
+        val cuatro = s.doc!!
+        // De una vista a la otra; en la suya se ve la de al lado.
+        s.moveToOtherView(cuatro)
+        assertEquals(listOf(listOf("uno", "tres", "cuatro"), listOf("dos")), s.vistas())
+        assertEquals(cuatro to dos, s.split)
+        assertSame(cuatro, s.doc)
+        // Al cerrar una pestaña se ve otra de la misma vista.
+        s.closeDocument(cuatro)
+        assertSame(0, s.doc!!.side)
+        assertNotNull(s.split)
+        // Sin pestañas en una vista, se acaba la vista doble.
+        s.closeDocument(dos)
         assertNull(s.split)
-        assertEquals("uno.docx", s.doc!!.name)
-        s.addToSplit(s.docs[1])
-        s.closeDocument(s.docs[1])
+        assertEquals(listOf(listOf("uno", "tres"), emptyList()), s.vistas())
+        s.addToSplit(tres)
+        assertEquals(uno to tres, s.split)
+        s.moveToOtherView(tres)
         assertNull(s.split)
+        assertSame(tres, s.doc)
+    }
+
+    @Test
+    fun elDocumentoPasaAOtraVentanaYaAbierta() {
+        val a = ventana("uno.docx", "dos.docx")
+        val b = ventana("tres.docx")
+        var cerrada = false
+        var alFrente = false
+        InstanceRegistry.register(a, close = { cerrada = true }) {}
+        InstanceRegistry.register(b) { alFrente = true }
+        val uno = a.docs[0]
+        uno.editor.type("sin guardar")
+        assertEquals(listOf("tres.docx"), a.otherWindows.map { it.first })
+        assertEquals(listOf("dos.docx y 1 más"), b.otherWindows.map { it.first })
+        a.moveToWindow(uno, b)
+        assertEquals(listOf("dos.docx"), a.docs.map { it.name })
+        assertEquals(listOf("tres.docx", "uno.docx"), b.docs.map { it.name })
+        assertSame(uno, b.doc)
+        assertTrue(uno.editor.modified && alFrente && !cerrada)
+        // El único que queda también se puede pasar, con el botón de la cinta: la ventana vacía se cierra.
+        assertNotNull(a.shownHandlers["pasarAVentana"]?.menu).invoke().single().action()
+        assertEquals(listOf("tres.docx", "uno.docx", "dos.docx"), b.docs.map { it.name })
+        assertTrue(a.docs.isEmpty() && a.doc == null && cerrada)
     }
 
     private fun ComposeUiTest.app(storage: MemoryConfigStorage = MemoryConfigStorage()) {
@@ -180,9 +228,59 @@ class PestanasArrastradasTest {
         assertTrue("x" in texto(InstanceRegistry.allDocuments().first { it.name == "uno.docx" }))
         tab.performTouchInput { longClick(durationMillis = 1_000) }
         waitForIdle()
-        onNodeWithText("Quitar de la vista doble").performClick()
+        onNodeWithText("Pasar a la otra vista").assertIsNotEnabled()
+        onNodeWithText("Cerrar la vista doble").performClick()
         waitForIdle()
         onNodeWithTag("separadorVistaDoble").assertDoesNotExist()
+    }
+
+    @Test
+    fun arrastrarUnaPestanaALaOtraVista() = runDesktopComposeUiTest(1200, 800) {
+        dosPestanas()
+        shown = archivo("tres.docx")
+        waitUntil(timeoutMillis = 10_000) { InstanceRegistry.allDocuments().size == 3 }
+        waitForIdle()
+        fun tab(name: String) = onAllNodes(hasText(name) and hasClickAction()).onFirst()
+        tab("dos.docx").performMouseInput { rightClick() }
+        waitForIdle()
+        onNodeWithText("Añadir a vista doble").performClick()
+        waitForIdle()
+        val docs = InstanceRegistry.allDocuments()
+        assertEquals(listOf(0, 1, 0), docs.map { it.side })
+        capturar("vista-doble")
+        tab("tres.docx").performMouseInput {
+            moveTo(center)
+            press()
+            moveBy(Offset(100f, 0f))
+            moveBy(Offset(700f, 0f))
+        }
+        waitForIdle()
+        onNodeWithText("Suelta para pasarlo a esta vista").assertExists()
+        capturar("vista-doble-arrastre")
+        tab("tres.docx").performMouseInput { release() }
+        waitForIdle()
+        assertEquals(listOf(0, 1, 1), docs.map { it.side })
+        assertEquals(emptyList(), opened)
+        capturar("vista-doble-despues")
+    }
+
+    @Test
+    fun conIconoYTextoElTextoVaDebajo() = runDesktopComposeUiTest(1600, 700) {
+        val storage = MemoryConfigStorage()
+        storage.files["interfaz.json"] = com.procesadortexto.shared.config.UiConfig(buttonMode = "iconoTexto").toJson()
+        app(storage)
+        val button = onNode(hasText("Pegar") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+        val text = onNode(hasText("Pegar") and !hasClickAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(text.top - button.top >= 16f, "el icono queda encima: $button $text")
+        assertTrue(kotlin.math.abs(text.center.x - button.center.x) < 6f, "$button $text")
+        capturar("icono-y-texto")
+    }
+
+    /** Con CAPTURAR_PESTANAS=<carpeta>, guarda la imagen de la ventana. */
+    private fun ComposeUiTest.capturar(name: String) {
+        val dir = System.getenv("CAPTURAR_PESTANAS") ?: return
+        val img = onAllNodes(isRoot()).onFirst().captureToImage()
+        javax.imageio.ImageIO.write(img.toAwtImage(), "png", java.io.File(dir, "$name.png"))
     }
 
     @Test

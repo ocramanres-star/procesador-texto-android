@@ -154,7 +154,7 @@ fun App(
     val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); ticket?.let(it::adopt); it.checkRecovery() } }
     // Ventanas de la app (RF-051): cada una se apunta mientras existe.
     androidx.compose.runtime.DisposableEffect(state) {
-        InstanceRegistry.register(state, bringToFront)
+        InstanceRegistry.register(state, closeWindow, takesDocuments = editConfigFile == null, bringToFront = bringToFront)
         onDispose { InstanceRegistry.unregister(state) }
     }
     // Revisor ortográfico (RF-034): el diccionario se carga en segundo plano.
@@ -280,7 +280,7 @@ fun App(
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
                     if (state.viewing) com.procesadortexto.shared.ui.ReadingView(state, Modifier.weight(1f).fillMaxHeight())
-                    else com.procesadortexto.shared.ui.DocumentPanes(state, Modifier.weight(1f).fillMaxHeight()) { DocumentArea(state, it) }
+                    else com.procesadortexto.shared.ui.DocumentPanes(state, tabDrag, Modifier.weight(1f).fillMaxHeight()) { DocumentArea(state, it) }
                     if (ui.equationPane && state.doc != null && !state.viewing) EquationPane(state)
                 }
                 if (shown.bottom) statusBar()
@@ -931,10 +931,12 @@ private fun StatusCommand(state: AppState, command: String, enabled: Boolean) {
     val mode = state.ui.buttonMode
     val fs = state.ui.statusTextSize
     HintBox(label) {
-        TextButton(enabled = enabled, onClick = { state.run(command) }) {
-            if (mode != "texto") Box(Modifier.alpha(if (enabled) 1f else 0.38f)) { com.procesadortexto.shared.ui.MenuIcon(state, command, (fs * 1.4f).dp) }
-            if (mode == "iconoTexto") Box(Modifier.size(4.dp))
-            if (mode != "icono") Text(label, fontSize = fs.sp, maxLines = 1, softWrap = false)
+        TextButton(enabled = enabled, onClick = { state.run(command) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 2.dp)) {
+            // Con icono y texto, el texto va debajo (Ocram, 2026-12-23).
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (mode != "texto") Box(Modifier.alpha(if (enabled) 1f else 0.38f)) { com.procesadortexto.shared.ui.MenuIcon(state, command, (fs * 1.4f).dp) }
+                if (mode != "icono") Text(label, fontSize = fs.sp, maxLines = 1, softWrap = false)
+            }
         }
     }
 }

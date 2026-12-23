@@ -13,7 +13,7 @@ object InstanceRegistry {
     /** Hora de arranque del proceso: distingue las copias de recuperación de cada ejecución (RF-004). */
     val startStamp: Long = com.procesadortexto.shared.nowMillis()
 
-    private class Instance(val state: AppState, val bringToFront: () -> Unit)
+    private class Instance(val state: AppState, val bringToFront: () -> Unit, val close: (() -> Unit)?, val takesDocuments: Boolean)
 
     private val instances = ArrayList<Instance>()
 
@@ -36,9 +36,19 @@ object InstanceRegistry {
     /** Recoge el documento del resguardo [ticket], una sola vez. */
     internal fun take(ticket: Int): OpenDocument? = moving.remove(ticket)
 
-    fun register(state: AppState, bringToFront: () -> Unit) {
+    /** [close] cierra la ventana (null si no se puede); [takesDocuments], si no es la de editar un archivo de configuración. */
+    fun register(state: AppState, close: (() -> Unit)? = null, takesDocuments: Boolean = true, bringToFront: () -> Unit) {
         instances.removeAll { it.state === state }
-        instances += Instance(state, bringToFront)
+        instances += Instance(state, bringToFront, close, takesDocuments)
+    }
+
+    /** Las demás ventanas a las que se puede pasar un documento. */
+    fun others(state: AppState): List<AppState> = instances.filter { it.state !== state && it.takesDocuments }.map { it.state }
+
+    /** Un documento ha pasado de [from] a [to]: se ve la ventana que lo tiene y, si la otra se ha quedado vacía, se cierra. */
+    internal fun moved(from: AppState, to: AppState) {
+        instances.firstOrNull { it.state === to }?.bringToFront?.invoke()
+        if (from.docs.isEmpty()) instances.firstOrNull { it.state === from }?.close?.invoke()
     }
 
     fun unregister(state: AppState) {

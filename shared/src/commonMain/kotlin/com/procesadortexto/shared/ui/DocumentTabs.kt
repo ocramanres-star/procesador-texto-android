@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -34,20 +33,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -58,10 +57,15 @@ class TabDrag {
     var at by mutableStateOf(Offset.Zero)
         internal set
 
-    /** Ya está fuera de la barra: al soltarla se abre en una ventana nueva. */
-    var outside by mutableStateOf(false)
-        internal set
+    /** Qué pasará al soltarla. */
+    internal var target by mutableStateOf(TabTarget.NONE)
+
+    /** Sitio de cada vista de la vista doble en la ventana, con su barra de pestañas. */
+    internal val views = arrayOfNulls<Rect>(2)
 }
+
+/** Dónde caería la pestaña que se arrastra: en su barra, en una ventana nueva o en la otra vista. */
+internal enum class TabTarget { NONE, NEW_WINDOW, OTHER_VIEW }
 
 /** Lo que hay que alejar la pestaña de su barra para sacarla. */
 private val PULL_OUT = 32.dp
@@ -69,25 +73,30 @@ private val PULL_OUT = 32.dp
 /**
  * Pestañas de los documentos abiertos en esta ventana (RF-044): un clic cambia de documento, ✕ lo
  * cierra (preguntando si tiene cambios) y • marca los que tienen cambios sin guardar. Solo se ven
- * con dos documentos o más, para no quitar sitio a las páginas.
+ * con dos documentos o más, para no quitar sitio a las páginas. En la vista doble cada vista lleva
+ * las suyas ([side]: 0, izquierda; 1, derecha), y una pestaña pasa de una a otra desde su menú o
+ * arrastrándola hasta allí (Ocram, 2026-12-23).
  *
  * Con el clic derecho (o la pulsación larga) se abre su menú: abrir en una ventana nueva y vista
  * doble. Arrastrada con el botón izquierdo, o con el dedo tras mantenerla pulsada, y soltada fuera
  * de la barra, pasa a una ventana nueva (Ocram, 2026-12-23).
  */
 @Composable
-internal fun DocumentTabs(state: AppState, drag: TabDrag) {
-    if (state.docs.size < 2) return
+internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
+    if (side == null && (state.docs.size < 2 || state.split != null)) return
+    val activeView = side != null && state.doc?.side == side
     @Suppress("UNUSED_VARIABLE") val v = state.version
     var bar by remember { mutableStateOf<LayoutCoordinates?>(null) }
     Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+        Modifier.fillMaxWidth().background(if (activeView) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
             .onGloballyPositioned { bar = it }
             .horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        for (d in state.docs.toList()) key(d.id) {
+        for (d in if (side == null) state.docs.toList() else state.tabsOf(side)) key(d.id) {
             val active = d === state.doc
+            // En la otra vista también hay una pestaña a la vista, aunque no sea la activa.
+            val shown = active || side != null && state.split?.let { d === it.first || d === it.second } == true
             var menu by remember { mutableStateOf(false) }
             var here by remember { mutableStateOf<LayoutCoordinates?>(null) }
             val name = (if (d.editor.modified) "• " else "") + d.name
@@ -96,27 +105,36 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag) {
                 Row(
                     Modifier
                         .onGloballyPositioned { here = it }
-                        .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                        .background(if (shown) MaterialTheme.colorScheme.surface else Color.Transparent)
                         .pointerInput(d) {
                             tabGestures(
                                 onMenu = { menu = true },
                                 onMove = { p ->
                                     val at = here?.takeIf { it.isAttached }?.localToRoot(p)
-                                    if (at != null && state.canMoveToNewWindow()) {
+                                    if (at != null) {
                                         val b = bar?.takeIf { it.isAttached }
-                                        val top = b?.localToRoot(Offset.Zero)?.y ?: 0f
-                                        val bottom = top + (b?.size?.height ?: 0)
+                                        val top = b?.localToRoot(Offset.Zero) ?: Offset.Zero
+                                        val right = top.x + (b?.size?.width?.toFloat() ?: Float.MAX_VALUE)
+                                        val bottom = top.y + (b?.size?.height ?: 0)
                                         drag.at = at
-                                        drag.outside = at.y > bottom + PULL_OUT.toPx() || at.y < top - PULL_OUT.toPx() ||
-                                            at.x < 0f || at.x > (b?.size?.width?.toFloat() ?: Float.MAX_VALUE)
+                                        drag.target = when {
+                                            side != null && drag.views[1 - side]?.contains(at) == true -> TabTarget.OTHER_VIEW
+                                            state.canMoveToNewWindow() && (at.y > bottom + PULL_OUT.toPx() || at.y < top.y - PULL_OUT.toPx() ||
+                                                at.x < top.x || at.x > right) -> TabTarget.NEW_WINDOW
+                                            else -> TabTarget.NONE
+                                        }
                                         drag.name = shownName
                                     }
                                 },
                                 onEnd = { dropped ->
-                                    val out = drag.outside && drag.name != null
+                                    val target = if (drag.name != null) drag.target else TabTarget.NONE
                                     drag.name = null
-                                    drag.outside = false
-                                    if (dropped && out) state.moveToNewWindow(d)
+                                    drag.target = TabTarget.NONE
+                                    if (dropped) when (target) {
+                                        TabTarget.NEW_WINDOW -> state.moveToNewWindow(d)
+                                        TabTarget.OTHER_VIEW -> state.moveToOtherView(d)
+                                        TabTarget.NONE -> {}
+                                    }
                                 },
                             )
                         }
@@ -124,7 +142,6 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag) {
                         .padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (state.inSplit(d)) FlatIcon("vistaDoble", 14.dp, Modifier.padding(end = 4.dp), MaterialTheme.colorScheme.primary)
                     Text(
                         name,
                         style = MaterialTheme.typography.bodyMedium,
@@ -143,8 +160,13 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag) {
                         onClick = { menu = false; action() },
                     )
                     item("Abrir en ventana nueva", "nuevaVentana", state.canMoveToNewWindow()) { state.moveToNewWindow(d) }
-                    if (state.inSplit(d)) item("Quitar de la vista doble", "vistaDoble", true) { state.closeSplit() }
-                    else item("Añadir a vista doble", "vistaDoble", !state.viewing) { state.addToSplit(d) }
+                    for ((window, target) in if (state.viewing) emptyList() else state.otherWindows) {
+                        item("Pasar a la ventana de $window", "pasarAVentana", true) { state.moveToWindow(d, target) }
+                    }
+                    if (side != null) {
+                        item("Pasar a la otra vista", "vistaDoble", state.tabsOf(side).size > 1) { state.moveToOtherView(d) }
+                        item("Cerrar la vista doble", "vistaDoble", true) { state.closeSplit() }
+                    } else item("Añadir a vista doble", "vistaDoble", !state.viewing) { state.addToSplit(d) }
                 }
             }
         }
@@ -212,26 +234,41 @@ internal fun DraggedTab(drag: TabDrag) {
     val name = drag.name ?: return
     Box(Modifier.fillMaxSize()) {
         Surface(
-            Modifier.offset { IntOffset((drag.at.x + 12.dp.toPx()).roundToInt(), (drag.at.y + 12.dp.toPx()).roundToInt()) },
+            // Junto al puntero, pero siempre entera dentro de la ventana.
+            Modifier.layout { measurable, c ->
+                val p = measurable.measure(c.copy(minWidth = 0, minHeight = 0))
+                val gap = 12.dp.roundToPx()
+                layout(c.maxWidth, c.maxHeight) {
+                    p.place(
+                        (drag.at.x.roundToInt() + gap).coerceIn(0, maxOf(0, c.maxWidth - p.width)),
+                        (drag.at.y.roundToInt() + gap).coerceIn(0, maxOf(0, c.maxHeight - p.height)),
+                    )
+                }
+            },
             shape = RoundedCornerShape(6.dp),
-            color = if (drag.outside) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            color = if (drag.target != TabTarget.NONE) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             shadowElevation = 6.dp,
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                 Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                if (drag.outside) Text("Suelta para abrirlo en una ventana nueva", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                val hint = when (drag.target) {
+                    TabTarget.NEW_WINDOW -> "Suelta para abrirlo en una ventana nueva"
+                    TabTarget.OTHER_VIEW -> "Suelta para pasarlo a esta vista"
+                    TabTarget.NONE -> null
+                }
+                if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, maxLines = 1)
             }
         }
     }
 }
 
 /**
- * El documento activo o, con la vista doble (Ocram, 2026-12-23), los dos: uno a cada lado, o uno
- * encima del otro si la ventana es estrecha. El activo es [active], con todo lo que se edita; el
+ * El documento activo o, con la vista doble (Ocram, 2026-12-23), dos vistas con sus pestañas: una a
+ * cada lado, o una encima de la otra si la ventana es estrecha. El activo es [active], con todo lo que se edita; el
  * otro se desplaza igual y, al pulsarlo, pasa a ser el activo.
  */
 @Composable
-internal fun DocumentPanes(state: AppState, modifier: Modifier, active: @Composable (Modifier) -> Unit) {
+internal fun DocumentPanes(state: AppState, drag: TabDrag, modifier: Modifier, active: @Composable (Modifier) -> Unit) {
     val pair = state.split
     if (pair == null) {
         active(modifier)
@@ -242,8 +279,8 @@ internal fun DocumentPanes(state: AppState, modifier: Modifier, active: @Composa
         val total = if (sideBySide) constraints.maxWidth else constraints.maxHeight
 
         @Composable
-        fun pane(d: OpenDocument, m: Modifier) = Column(m) {
-            PaneTitle(state, d)
+        fun pane(side: Int, d: OpenDocument, m: Modifier) = Column(m.onGloballyPositioned { drag.views[side] = it.boundsInRoot() }) {
+            DocumentTabs(state, drag, side)
             if (d === state.doc) active(Modifier.weight(1f).fillMaxWidth()) else OtherDocument(state, d, Modifier.weight(1f).fillMaxWidth())
         }
 
@@ -258,42 +295,14 @@ internal fun DocumentPanes(state: AppState, modifier: Modifier, active: @Composa
             }
         val f = state.splitFraction
         if (sideBySide) Row(Modifier.fillMaxSize()) {
-            pane(pair.first, Modifier.weight(f).fillMaxHeight())
+            pane(0, pair.first, Modifier.weight(f).fillMaxHeight())
             Box(separator.width(8.dp).fillMaxHeight())
-            pane(pair.second, Modifier.weight(1f - f).fillMaxHeight())
+            pane(1, pair.second, Modifier.weight(1f - f).fillMaxHeight())
         } else Column(Modifier.fillMaxSize()) {
-            pane(pair.first, Modifier.weight(f).fillMaxWidth())
+            pane(0, pair.first, Modifier.weight(f).fillMaxWidth())
             Box(separator.height(8.dp).fillMaxWidth())
-            pane(pair.second, Modifier.weight(1f - f).fillMaxWidth())
+            pane(1, pair.second, Modifier.weight(1f - f).fillMaxWidth())
         }
-    }
-}
-
-/** Nombre de cada lado de la vista doble; el activo, resaltado (la cinta y la barra inferior son suyas). */
-@Composable
-private fun PaneTitle(state: AppState, d: OpenDocument) {
-    @Suppress("UNUSED_VARIABLE") val v = state.version
-    val active = d === state.doc
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().background(if (active) colors.primaryContainer else colors.surfaceVariant)
-            .clickable { state.switchTo(state.docs.indexOf(d)) }
-            .padding(start = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            (if (d.editor.modified) "• " else "") + d.name,
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.labelLarge,
-            color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        // Deja de verse este; el otro se queda con toda la ventana.
-        Text(
-            "✕",
-            Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { state.hideFromSplit(d) }.padding(horizontal = 12.dp, vertical = 4.dp),
-            color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
-        )
     }
 }
 
