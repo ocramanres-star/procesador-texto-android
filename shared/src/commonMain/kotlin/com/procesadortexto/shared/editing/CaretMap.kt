@@ -3,6 +3,7 @@ package com.procesadortexto.shared.editing
 import com.procesadortexto.shared.layout.CaretLine
 import com.procesadortexto.shared.layout.CellBox
 import com.procesadortexto.shared.layout.PageLayout
+import com.procesadortexto.shared.layout.Turn
 import kotlin.math.abs
 
 /** Dónde está cada posición del texto en las páginas: cursor, flechas arriba/abajo y clics (RF-005). */
@@ -60,18 +61,19 @@ class CaretMap(val pages: List<PageLayout>) {
     }
 
     /** Posición más cercana a un punto de la página [page] (en puntos). */
-    fun hit(page: Int, x: Float, y: Float): DocPos? {
+    fun hit(page: Int, px: Float, py: Float): DocPos? {
         var best: CaretLine? = null
         var bestScore = Float.MAX_VALUE
         val layout = pages.getOrNull(page) ?: return null
         // Dentro de una celda solo cuentan sus líneas: un clic en la parte derecha de una celda
         // con poco texto no salta a la celda siguiente (RF-011).
         val cell = layout.items.filterIsInstance<CellBox>()
-            .filter { x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height }
+            .filter { px >= it.x && px < it.x + it.width && py >= it.y && py < it.y + it.height }
             .minByOrNull { it.width * it.height }
         val candidates = if (cell == null) layout.lines
         else layout.lines.filter { it.paragraph in cell.firstParagraph..cell.lastParagraph }.ifEmpty { layout.lines }
         for (l in candidates) {
+            val (x, y) = l.local(px, py)
             val dy = when {
                 y < l.top -> l.top - y
                 y >= l.top + l.height -> y - (l.top + l.height) + 0.01f
@@ -89,10 +91,13 @@ class CaretMap(val pages: List<PageLayout>) {
             }
         }
         val l = best ?: return null
-        return DocPos(l.paragraph, l.offsetAt(x))
+        return DocPos(l.paragraph, l.offsetAt(l.local(px, py).first))
     }
 
-    /** Rectángulos de la selección en la página [page]: (x, y, ancho, alto) en puntos. */
+    /**
+     * Rectángulos de la selección en la página [page]: (x, y, ancho, alto) en puntos; en una
+     * línea girada, detrás van su giro (centro x, centro y, grados), véase [turnOf].
+     */
     fun selectionRects(page: Int, s: Selection): List<FloatArray> {
         if (s.isCollapsed) return emptyList()
         val a = s.start
@@ -110,7 +115,7 @@ class CaretMap(val pages: List<PageLayout>) {
             var x2 = l.xOf(to)
             // La marca de párrafo seleccionada se ve como un hueco del ancho de un espacio, como en Word.
             if (includesMark) x2 += 4f
-            if (x2 - x1 > 0.01f) out += floatArrayOf(x1, l.top, abs(x2 - x1), l.height)
+            if (x2 - x1 > 0.01f) out += withTurn(l, x1, l.top, abs(x2 - x1), l.height)
         }
         return out
     }
@@ -127,8 +132,16 @@ class CaretMap(val pages: List<PageLayout>) {
             if (to <= from) continue
             val x1 = l.xOf(from)
             val x2 = l.xOf(to)
-            if (x2 - x1 > 0.5f) out += floatArrayOf(x1, x2, l.baseline + l.descent * 0.55f)
+            if (x2 - x1 > 0.5f) out += withTurn(l, x1, x2, l.baseline + l.descent * 0.55f)
         }
         return out
+    }
+
+    private fun withTurn(l: CaretLine, vararg v: Float): FloatArray =
+        l.turn?.let { v + floatArrayOf(it.cx, it.cy, it.degrees) } ?: v
+
+    companion object {
+        /** Giro de un rectángulo de [selectionRects] ([size] 4) o un tramo de [underlines] ([size] 3), o null. */
+        fun turnOf(r: FloatArray, size: Int): Turn? = if (r.size >= size + 3) Turn(r[size], r[size + 1], r[size + 2]) else null
     }
 }

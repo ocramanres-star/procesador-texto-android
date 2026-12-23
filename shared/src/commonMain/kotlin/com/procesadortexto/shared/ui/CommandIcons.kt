@@ -67,10 +67,8 @@ object CommandIcons {
     fun isCustom(command: String, icons: Map<String, String>, files: Set<String>): Boolean =
         command in icons || IconFiles.forCommand(command, files) != null
 
-    /** Iconos de serie que se ofrecen en la galería: los planos y los caracteres de todos los comandos. */
-    val gallery: List<String> by lazy {
-        (FlatIcons.COMMANDS.toList() + CommandCatalog.all.filter { it.glyph != null }.map { it.id }).distinct()
-    }
+    /** Iconos de serie que se ofrecen en la galería: los de todos los comandos. */
+    val gallery: List<String> by lazy { CommandCatalog.all.map { it.id }.filter(::hasBuiltin) }
 }
 
 /** Imagen decodificada de un archivo de iconos/. */
@@ -96,10 +94,10 @@ fun CommandIconView(
     size: Dp,
     textStyle: TextStyle,
     color: Color,
-    builtinGlyph: @Composable (String) -> Unit,
+    builtinGlyph: @Composable (String) -> Unit = {},
 ) {
     when (source) {
-        is IconSource.Builtin -> if (FlatIcons.has(source.command)) FlatIcon(source.command, size * 1.15f) else builtinGlyph(source.command)
+        is IconSource.Builtin -> if (FlatIcons.has(source.command)) FlatIcon(source.command, size * 1.15f, color = color) else builtinGlyph(source.command)
         is IconSource.Glyph -> Text(source.text, style = textStyle, color = color, maxLines = 1, softWrap = false)
         is IconSource.File -> {
             val bytes = files[source.name]

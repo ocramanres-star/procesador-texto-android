@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,6 +45,7 @@ import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -104,6 +106,38 @@ class PanelHost {
     }
 }
 
+/**
+ * Lo que ha crecido en vertical el cuadro que contiene esto al arrastrar sus esquinas, o null si
+ * tiene su tamaño de siempre: las listas de alto fijo crecen lo mismo ([growingHeight]).
+ */
+val LocalDialogGrowth = androidx.compose.runtime.compositionLocalOf<androidx.compose.ui.unit.Dp?> { null }
+
+/** Alto de una lista dentro de un cuadro: [base], más lo que el usuario haya agrandado el cuadro. */
+@Composable
+fun growingHeight(base: Int): androidx.compose.ui.unit.Dp = base.dp + (LocalDialogGrowth.current ?: 0.dp)
+
+/** Tamaño que el usuario ha dado a un cuadro arrastrando sus esquinas (null = el suyo), en píxeles. */
+internal class DialogSize {
+    var chosen by mutableStateOf<androidx.compose.ui.geometry.Size?>(null)
+
+    /** El que tenía antes de cambiarlo, y el hueco donde cabe. */
+    var natural = androidx.compose.ui.geometry.Size.Zero
+    var shown = androidx.compose.ui.geometry.Size.Zero
+    var room = androidx.compose.ui.geometry.Size.Zero
+
+    /**
+     * Arrastre [drag] de la esquina ([hx], [hy]: -1 izquierda o arriba, 1 derecha o abajo). Devuelve
+     * lo que hay que mover el centro del cuadro para que la esquina contraria no se mueva.
+     */
+    fun drag(hx: Int, hy: Int, drag: Offset, min: androidx.compose.ui.geometry.Size): Offset {
+        val now = chosen ?: shown.also { natural = it }
+        val w = (now.width + drag.x * hx).coerceIn(min.width, maxOf(min.width, room.width))
+        val h = (now.height + drag.y * hy).coerceIn(min.height, maxOf(min.height, room.height))
+        chosen = androidx.compose.ui.geometry.Size(w, h)
+        return Offset((w - now.width) * hx / 2f, (h - now.height) * hy / 2f)
+    }
+}
+
 val LocalPanelHost = androidx.compose.runtime.staticCompositionLocalOf<PanelHost?> { null }
 
 /**
@@ -112,6 +146,7 @@ val LocalPanelHost = androidx.compose.runtime.staticCompositionLocalOf<PanelHost
  * documento (así se ve la vista previa del cuadro Párrafo). Esc lo cierra con [onDismiss].
  * Con [pinnable], la barra lleva un pin: fijado, el panel sigue abierto al pulsar fuera (y se
  * puede trabajar en el documento) hasta cerrarlo o quitar el pin y pulsar fuera (Ocram, 2026-12-18).
+ * Arrastrando cualquiera de sus esquinas cambia de tamaño (Ocram, 2026-12-23).
  */
 @Composable
 fun MovableDialog(
@@ -126,6 +161,7 @@ fun MovableDialog(
 ) {
     val offset = remember { mutableStateOf(Offset.Zero) }
     val panel = remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val size = remember { DialogSize() }
     var pinned by remember { mutableStateOf(false) }
     val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
     val host = LocalPanelHost.current
@@ -142,7 +178,7 @@ fun MovableDialog(
         androidx.compose.runtime.DisposableEffect(key) {
             val entry: Pair<Any, @Composable () -> Unit> = key to {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DialogPanel(currentTitle, offset, panel, maxWidth, dismiss, currentConfirm, pin, currentButtons, currentContent)
+                    DialogPanel(currentTitle, offset, panel, size, maxWidth, dismiss, currentConfirm, pin, currentButtons, currentContent)
                 }
             }
             host.panels.add(entry)
@@ -164,7 +200,7 @@ fun MovableDialog(
             },
             contentAlignment = Alignment.Center,
         ) {
-            DialogPanel(title, offset, panel, maxWidth, onDismiss, onConfirm, pin, buttons, content)
+            DialogPanel(title, offset, panel, size, maxWidth, onDismiss, onConfirm, pin, buttons, content)
         }
     }
 }
@@ -200,6 +236,7 @@ private fun DialogPanel(
     title: String,
     offsetState: androidx.compose.runtime.MutableState<Offset>,
     panelState: androidx.compose.runtime.MutableState<androidx.compose.ui.geometry.Rect>,
+    panelSize: DialogSize,
     maxWidth: Int,
     onDismiss: () -> Unit,
     onConfirm: (() -> Unit)?,
@@ -208,13 +245,27 @@ private fun DialogPanel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var offset by offsetState
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val chosen = panelSize.chosen
+    val growth = chosen?.let { with(density) { (it.height - panelSize.natural.height).coerceAtLeast(0f).toDp() } }
+    Box(
+        Modifier.offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
+            .onGloballyPositioned { at ->
+                panelState.value = at.boundsInParent()
+                at.parentLayoutCoordinates?.size?.let { panelSize.room = androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }
+            },
+    ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         tonalElevation = 6.dp,
         shadowElevation = 12.dp,
-        modifier = Modifier.offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
-            .onGloballyPositioned { panelState.value = it.boundsInParent() }
-            .widthIn(min = 280.dp, max = maxWidth.dp).onPreviewKeyEvent {
+        modifier = Modifier.padding(CORNER_OUTSIDE)
+            .onGloballyPositioned { panelSize.shown = androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()) }
+            .then(
+                if (chosen == null) Modifier.widthIn(min = 280.dp, max = maxWidth.dp)
+                else with(density) { Modifier.size(chosen.width.toDp(), chosen.height.toDp()) },
+            )
+            .onPreviewKeyEvent {
             when {
                 it.type == KeyEventType.KeyDown && it.key == Key.Escape -> { onDismiss(); true }
                 it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter) && onConfirm != null -> { onConfirm(); true }
@@ -243,11 +294,14 @@ private fun DialogPanel(
                 pin?.invoke()
             }
             val scroll = rememberScrollState()
-            Column(
-                Modifier.heightIn(max = 460.dp).mouseWheel(scroll).verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                content = content,
-            )
+            androidx.compose.runtime.CompositionLocalProvider(LocalDialogGrowth provides growth) {
+                Column(
+                    (if (chosen == null) Modifier.heightIn(max = 460.dp) else Modifier.weight(1f).fillMaxWidth())
+                        .mouseWheel(scroll).verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    content = content,
+                )
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.End,
@@ -256,7 +310,35 @@ private fun DialogPanel(
             )
         }
     }
+    val min = with(density) { androidx.compose.ui.geometry.Size(280.dp.toPx(), 180.dp.toPx()) }
+    for (hx in listOf(-1, 1)) for (hy in listOf(-1, 1)) {
+        val corner = when {
+            hy < 0 -> if (hx < 0) Alignment.TopStart else Alignment.TopEnd
+            else -> if (hx < 0) Alignment.BottomStart else Alignment.BottomEnd
+        }
+        Box(
+            Modifier.align(corner)
+                .testTag("esquina$hx$hy")
+                .pointerHoverIcon(com.procesadortexto.shared.imagePointerIcon(hx, hy))
+                .pointerInput(panelSize) {
+                    detectDragGestures { change, drag ->
+                        change.consume()
+                        offset += panelSize.drag(hx, hy, drag, min)
+                    }
+                }
+                .padding(CORNER_OUTSIDE + 9.dp),
+        )
+    }
+    // Rayitas de la esquina de abajo a la derecha: se puede arrastrar.
+    val grip = MaterialTheme.colorScheme.outline
+    androidx.compose.foundation.Canvas(Modifier.align(Alignment.BottomEnd).padding(CORNER_OUTSIDE + 4.dp).size(9.dp)) {
+        for (k in listOf(0f, 0.5f)) drawLine(grip, Offset(size.width, size.height * k), Offset(size.width * k, size.height), 1.dp.toPx())
+    }
+    }
 }
+
+/** Lo que sobresalen del cuadro las zonas de sus esquinas, para acertar también con el dedo. */
+private val CORNER_OUTSIDE = 10.dp
 
 /**
  * Pregunta de confirmación (Sí / No) antes de algo que no se puede deshacer con Cancelar, como

@@ -263,6 +263,8 @@ class FloatTextBox(
     val paragraphs: List<Paragraph>,
     /** Alineación vertical del texto en el cuadro (a:bodyPr anchor): "t", "ctr" o "b". */
     val verticalAnchor: String = "t",
+    /** Giro del texto en grados, en sentido horario: gira con su forma, alrededor del centro del cuadro (DOCX-013). */
+    val rotation: Float = 0f,
 )
 
 /**

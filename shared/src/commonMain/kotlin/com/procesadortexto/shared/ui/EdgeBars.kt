@@ -22,6 +22,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /** Barras fijas en pantalla (RF-063): la superior, la de herramientas y la inferior. */
@@ -38,6 +39,7 @@ class EdgeBars {
     var bottomShown by mutableStateOf(false)
     internal var topHeight = 0
     internal var bottomHeight = 0
+    internal var cornerSize = IntSize.Zero
 
     /** Menús abiertos de las barras. */
     internal var openMenus = 0
@@ -85,6 +87,7 @@ internal fun EdgeBarsBox(
 ) {
     val fingerEdge by rememberUpdatedState(touchEdge)
     val hidden by rememberUpdatedState(topHidden to bottomHidden)
+    val hasCorner by rememberUpdatedState(corner != null && bottomHidden)
     LaunchedEffect(topHidden) { if (!topHidden) bars.topShown = false }
     LaunchedEffect(bottomHidden) { if (!bottomHidden) bars.bottomShown = false }
     Box(
@@ -95,6 +98,9 @@ internal fun EdgeBarsBox(
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     if (event.type == PointerEventType.Exit) continue
                     val change = event.changes.firstOrNull() ?: continue
+                    // Sobre el botón suelto de la esquina no sale la barra de abajo, que lo taparía al ir a pulsarlo.
+                    val onCorner = hasCorner && !bars.bottomShown && change.position.x < bars.cornerSize.width && change.position.y >= size.height - bars.cornerSize.height
+                    if (onCorner) continue
                     bars.pointerAt(
                         change.position.y, size.height.toFloat(), (if (change.type == PointerType.Touch) fingerEdge else EDGE).toPx(),
                         dragging = change.pressed && event.type != PointerEventType.Press,
@@ -111,7 +117,7 @@ internal fun EdgeBarsBox(
         if (bottomHidden && bars.bottomShown) {
             Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bars.bottomHeight = it.height }, shadowElevation = 6.dp) { bottom() }
         } else if (bottomHidden && corner != null) {
-            Box(Modifier.align(Alignment.BottomStart)) { corner() }
+            Box(Modifier.align(Alignment.BottomStart).onSizeChanged { bars.cornerSize = it }) { corner() }
         }
     }
 }
@@ -119,5 +125,5 @@ internal fun EdgeBarsBox(
 /** Grosor del borde de la pantalla que hace salir las barras. */
 internal val EDGE = 4.dp
 
-/** El mismo borde para el dedo en el modo visualización, donde no queda ningún botón a la vista. */
+/** El mismo borde para el dedo en el modo visualización, donde solo queda a la vista el botón ☰. */
 internal val READING_TOUCH_EDGE = 24.dp

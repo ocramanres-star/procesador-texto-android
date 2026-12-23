@@ -121,7 +121,7 @@ class MenuVisualizacionTest {
         assertTrue(b.bottomShown)
     }
 
-    /** Al entrar en la visualización no queda ninguna barra ni el ☰, y al volver están como antes. */
+    /** Al entrar en la visualización no queda ninguna barra, y al volver están como antes. */
     @Test
     fun visualizarEscondeLasBarras() {
         val s = AppState(files, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))
@@ -152,14 +152,15 @@ class MenuVisualizacionTest {
         onNodeWithText("Modo visualización").performClick()
         waitForIdle()
         onNodeWithText("Insertar").assertDoesNotExist()
-        onNodeWithContentDescription("Menú").assertDoesNotExist()
+        // El ☰ se queda siempre a la vista (Ocram, 2026-12-23).
+        onNodeWithContentDescription("Menú").assertExists()
         val root = onAllNodes(isRoot()).onFirst()
         root.performTouchInput { click(Offset(width / 2f, height - 10f)) }
         waitForIdle()
         onNodeWithContentDescription("Menú").assertExists()
         root.performTouchInput { click(Offset(width / 2f, 10f)) }
         waitForIdle()
-        onNodeWithContentDescription("Menú").assertDoesNotExist()
+        onNodeWithContentDescription("Menú").assertExists()
         onNodeWithText("Insertar").assertExists()
         root.performTouchInput { click(Offset(width / 2f, height * 0.7f)) }
         waitForIdle()
@@ -194,5 +195,19 @@ class MenuVisualizacionTest {
         assertFalse(s.viewing)
         assertFalse(s.confirmExit)
         assertEquals(DocPos(3, 1), e.selection.focus)
+    }
+
+    /** También con ratón: leyendo, el ☰ está a la vista y abre el menú, de donde se sale. */
+    @Test
+    fun leyendoConRatonElMenuEstaALaVista() = runComposeUiTest {
+        abrir("raton.docx", MemoryConfigStorage())
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Modo visualización").performClick()
+        waitForIdle()
+        onNodeWithText("Insertar").assertDoesNotExist()
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Modo visualización").performClick()
+        waitForIdle()
+        onNodeWithText("Insertar").assertExists()
     }
 }

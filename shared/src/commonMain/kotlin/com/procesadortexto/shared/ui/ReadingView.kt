@@ -130,7 +130,12 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
             DropdownMenuItem(
                 text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 1, softWrap = false) },
                 // El tic, a la izquierda del nombre, dice si está a la vista o activado.
-                leadingIcon = { Text(if (h.checked() == true) "✓" else "", Modifier.width(18.dp)) },
+                leadingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (h.checked() == true) "✓" else "", Modifier.width(18.dp))
+                        MenuIcon(state, command, 20.dp)
+                    }
+                },
                 enabled = h.enabled(),
                 onClick = {
                     onClose()

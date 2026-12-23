@@ -173,18 +173,20 @@ private class DesktopConfigStorage : ConfigStorage {
     override fun list(dir: String): List<String> = File(this.dir, dir).listFiles()?.filter { it.isFile }?.map { it.name }.orEmpty()
 }
 
+/** Ventana de la app: su número y, si es para editar un archivo de configuración, su nombre (RF-025), o el documento que recoge (RF-051). */
+private class DesktopWindow(val id: Int, val configFile: String? = null, val ticket: Int? = null)
+
 /** Punto de entrada en escritorio (Windows, plataforma secundaria, RNF-004). */
 fun main() {
     val storage = DesktopConfigStorage()
     val data = desktopDataStore()
     application {
         // Ventanas de la app (RF-051): Vista > Nueva ventana abre otra, cada una con sus pestañas.
-        // Cada ventana: su número y, si es para editar un archivo de configuración, su nombre (RF-025).
-        val windows = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<Pair<Int, String?>>(0 to null) }
-        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file -> windows += ((windows.maxOfOrNull { it.first } ?: 0) + 1) to file }
+        val windows = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf(DesktopWindow(0)) }
+        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file, ticket -> windows += DesktopWindow((windows.maxOfOrNull { it.id } ?: 0) + 1, file, ticket) }
         for (entry in windows) {
-            val (id, file) = entry
-            androidx.compose.runtime.key(id) {
+            val file = entry.configFile
+            androidx.compose.runtime.key(entry.id) {
                 Window(
                     onCloseRequest = {
                         windows.remove(entry)
@@ -203,6 +205,7 @@ fun main() {
                             frame.requestFocus()
                         },
                         editConfigFile = file,
+                        ticket = entry.ticket,
                         closeWindow = {
                             windows.remove(entry)
                             if (windows.isEmpty()) exitApplication()

@@ -141,19 +141,26 @@ fun Ribbon(
                 // Dentro de una ecuación (RF-021): junto a la última pestaña, abrir o cerrar los símbolos de ecuación.
                 if ("ecuacion" in contexts && handlers["panelSimbolos"] != null) {
                     val on = version.let { handlers["panelSimbolos"]?.checked?.invoke() == true }
-                    Text(
-                        "∑ Símbolos",
-                        style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
-                        color = if (on) colors.primary else colors.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier
+                    val tint = if (on) colors.primary else colors.onSurfaceVariant
+                    Row(
+                        Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .clickable { onCommand("panelSimbolos") }
                             .background(if (on) colors.surface else colors.surfaceVariant)
                             .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp)
                             .semantics { contentDescription = if (on) "Cerrar los símbolos de ecuación" else "Abrir los símbolos de ecuación" },
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (ui.buttonMode != "texto") FlatIcon("panelSimbolos", ui.iconSize.dp, color = tint)
+                        if (ui.buttonMode == "iconoTexto") Box(Modifier.width(4.dp))
+                        if (ui.buttonMode != "icono") Text(
+                            "Símbolos",
+                            style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
+                            color = tint,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -185,12 +192,13 @@ fun Ribbon(
             verticalAlignment = Alignment.Top,
         ) {
             tab.groups.forEachIndexed { gi, group ->
-                if (gi > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(buttonHeight.dp + 14.dp).background(colors.outlineVariant))
+                if (gi > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(buttonHeight.dp + if (ui.buttonMode == "icono") 0.dp else 14.dp).background(colors.outlineVariant))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                         for (id in group.commands) RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer)
                     }
-                    Text(
+                    // En "solo iconos" no hay más texto que el de las pestañas (Ocram, 2026-12-23).
+                    if (ui.buttonMode != "icono") Text(
                         group.name,
                         style = textStyle.copy(fontSize = (ui.textSize * 0.8f).sp),
                         color = colors.onSurfaceVariant,
@@ -302,15 +310,16 @@ private fun RibbonButton(
     val available = handler != null
     val enabled = handler?.enabled?.invoke() ?: true
     val checked = handler?.checked?.invoke() == true
+    val dynamicText = handler?.text?.invoke()
     val tooltip = buildString {
         append(label)
+        if (dynamicText != null) append(": $dynamicText")
         if (shortcut != null) append(" ($shortcut)")
         if (!available) append(" · llegará en una fase posterior${info?.requirement?.let { " ($it)" } ?: ""}")
     }
     val colors = MaterialTheme.colorScheme
     val glyph = info?.glyph
     val menu = handler?.menu
-    val dynamicText = handler?.text?.invoke()
     var menuOpen by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
     val source = CommandIcons.resolve(id, icons, iconFiles.keys)
@@ -354,7 +363,8 @@ private fun RibbonButton(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
-                    dynamicText != null -> Text(
+                    // La fuente y el tamaño muestran su valor; en "solo iconos", su icono y el valor en la ayuda.
+                    dynamicText != null && !(showIcon && !showLabel) -> Text(
                         dynamicText,
                         style = textStyle,
                         color = colors.onSurface,
@@ -377,7 +387,7 @@ private fun RibbonButton(
                         if (showLabel) Text(label, style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
                     }
                 }
-                if (menu != null) Text(" ▾", style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
+                if (menu != null) MenuArrow(colors.onSurface)
             }
             if (menuOpen || customizeOpen) KeepBarsOpen()
             if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, textStyle) { customizeOpen = false }
@@ -431,6 +441,20 @@ private fun RibbonButton(
                 }
             }
         }
+    }
+}
+
+/** Punta de flecha de los botones que abren un menú. */
+@Composable
+private fun MenuArrow(color: Color) {
+    androidx.compose.foundation.Canvas(Modifier.padding(start = 3.dp).size(7.dp, 4.dp)) {
+        val p = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, 0f)
+            lineTo(size.width, 0f)
+            lineTo(size.width / 2f, size.height)
+            close()
+        }
+        drawPath(p, color)
     }
 }
 

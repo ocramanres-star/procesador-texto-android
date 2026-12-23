@@ -51,7 +51,7 @@ fun VersionHistoryDialog(state: AppState) {
             return@MovableDialog
         }
         Text("${versions.size} versiones (se conservan las ${state.ui.historyVersions} últimas).", style = MaterialTheme.typography.bodySmall)
-        LazyColumn(Modifier.heightIn(max = 380.dp).fillMaxWidth().padding(top = 6.dp)) {
+        LazyColumn(Modifier.heightIn(max = growingHeight(380)).fillMaxWidth().padding(top = 6.dp)) {
             items(versions.size) { k ->
                 val v = versions[k]
                 val isSel = v == selected
@@ -95,7 +95,7 @@ fun VersionPreviewDialog(state: AppState, version: SavedVersion, editor: DocxEdi
             zoom = zoom,
             onZoomChange = { zoom = it },
             listState = list,
-            modifier = Modifier.fillMaxWidth().height(520.dp),
+            modifier = Modifier.fillMaxWidth().height(growingHeight(520)),
             dark = state.ui.dark,
         )
     }

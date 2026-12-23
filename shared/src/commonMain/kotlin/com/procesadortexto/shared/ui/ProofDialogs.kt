@@ -45,7 +45,7 @@ fun ProofLanguageDialog(state: AppState) {
         },
     ) {
         Text("Marca el idioma con el que se revisa la ortografía. La gramática (azul) solo está en español.", style = MaterialTheme.typography.bodySmall)
-        Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = growingHeight(360)).verticalScroll(rememberScrollState()).border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             for (code in installed) {
                 Text(
                     (if (code == current) "✓ " else "    ") + ProofLanguages.name(code),
@@ -86,7 +86,7 @@ fun PersonalDictionaryDialog(state: AppState) {
             OutlinedTextField(word, { word = it.replace("\n", "") }, label = { Text("Palabra") }, singleLine = true, modifier = Modifier.weight(1f))
             TextButton(enabled = word.isNotBlank(), onClick = add) { Text("Agregar") }
         }
-        Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()).border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = growingHeight(320)).verticalScroll(rememberScrollState()).border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             if (words.isEmpty()) Text("Todavía no hay palabras. Se añaden con «Agregar al diccionario» en el clic derecho.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.outline)
             for (w in words) {
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {

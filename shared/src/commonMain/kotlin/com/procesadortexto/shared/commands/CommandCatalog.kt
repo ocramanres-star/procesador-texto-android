@@ -145,6 +145,7 @@ object CommandCatalog {
         CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
         CommandInfo("cerrarDocumento", "Cerrar documento", "✕", "RF-044"),
         CommandInfo("nuevaVentana", "Nueva ventana", null, "RF-051"),
+        CommandInfo("vistaDoble", "Vista doble", null, "RF-044"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
         // Menú ☰ de la barra inferior (RF-063).

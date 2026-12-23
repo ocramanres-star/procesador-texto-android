@@ -22,6 +22,7 @@ object FormattingMarks {
     fun forPage(editor: DocxEditor, page: PageLayout): List<FormattingMark> {
         val out = ArrayList<FormattingMark>()
         for (line in page.lines) {
+            if (line.turn != null) continue // Texto de una forma girada: sin marcas.
             val para = editor.paragraphs.getOrNull(line.paragraph) ?: continue
             val src = para.source ?: continue
             val size = ((line.ascent + line.descent) / 1.25f).coerceIn(4f, 72f)

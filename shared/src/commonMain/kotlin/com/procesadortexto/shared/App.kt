@@ -10,6 +10,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.foundation.background
@@ -144,10 +145,12 @@ fun App(
     editConfigFile: String? = null,
     /** Cierra esta ventana (la de editar configuración); null si no se puede. */
     closeWindow: (() -> Unit)? = null,
+    /** Ventana abierta para un documento que le pasa otra (RF-051): su resguardo en InstanceRegistry. */
+    ticket: Int? = null,
 ) {
     var crashReport by remember { mutableStateOf(lastCrash) }
     val scope = rememberCoroutineScope()
-    val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); it.checkRecovery() } }
+    val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); ticket?.let(it::adopt); it.checkRecovery() } }
     // Ventanas de la app (RF-051): cada una se apunta mientras existe.
     androidx.compose.runtime.DisposableEffect(state) {
         InstanceRegistry.register(state, bringToFront)
@@ -193,6 +196,7 @@ fun App(
         }
         return
     }
+    val tabDrag = remember { com.procesadortexto.shared.ui.TabDrag() }
     val panelHost = remember { com.procesadortexto.shared.ui.PanelHost() }
     MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
         androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalPanelHost provides panelHost) {
@@ -260,22 +264,22 @@ fun App(
                 top = {
                     Column {
                         ribbon(true, true)
-                        if (state.viewing && !shown.top) DocumentTabs(state)
+                        if (state.viewing && !shown.top) com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag)
                     }
                 },
                 bottom = statusBar,
                 // Con el dedo no hay ratón que llevar al borde: queda el botón ☰ suelto en la esquina. Leyendo
-                // no se ve nada más que el documento: las barras salen al tocar el borde.
-                corner = if (ui.touchMode && !state.viewing) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
+                // es lo único que se ve además del documento, también con ratón (Ocram, 2026-12-23).
+                corner = if (ui.touchMode || state.viewing) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
             ) {
                 if (shown.top || shown.tools) ribbon(shown.top, shown.tools)
                 if (state.findOpen) FindBar(state)
-                if (!state.viewing || shown.top) DocumentTabs(state)
+                if (!state.viewing || shown.top) com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
                     if (state.viewing) com.procesadortexto.shared.ui.ReadingView(state, Modifier.weight(1f).fillMaxHeight())
-                    else DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
+                    else com.procesadortexto.shared.ui.DocumentPanes(state, Modifier.weight(1f).fillMaxHeight()) { DocumentArea(state, it) }
                     if (ui.equationPane && state.doc != null && !state.viewing) EquationPane(state)
                 }
                 if (shown.bottom) statusBar()
@@ -434,44 +438,10 @@ fun App(
                     maxWidth = 460,
                 ) { Text("¿Quieres guardar los cambios de ${state.doc?.name}?") }
             }
+            com.procesadortexto.shared.ui.DraggedTab(tabDrag)
             // Paneles fijados con el pin (Ocram, 2026-12-18): encima de todo, dentro de la ventana.
             panelHost.Panels()
         }
-        }
-    }
-}
-
-/**
- * Pestañas de los documentos abiertos en esta ventana (RF-044): un clic cambia de documento, ✕ lo
- * cierra (preguntando si tiene cambios) y • marca los que tienen cambios sin guardar. Solo se ven
- * con dos documentos o más, para no quitar sitio a las páginas.
- */
-@Composable
-private fun DocumentTabs(state: AppState) {
-    if (state.docs.size < 2) return
-    @Suppress("UNUSED_VARIABLE") val v = state.version
-    Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            .horizontalScroll(androidx.compose.foundation.rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for ((i, d) in state.docs.withIndex()) {
-            val active = d === state.doc
-            Row(
-                Modifier
-                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
-                    .clickable { state.switchTo(i) }
-                    .padding(start = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    (if (d.editor.modified) "• " else "") + d.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-                TextButton(onClick = { state.closeDocument(d) }) { Text("✕", maxLines = 1) }
-            }
         }
     }
 }
@@ -632,6 +602,11 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
         LaunchedEffect(maxWidth, maxHeight) {
             state.viewportWidth = maxWidth.value
             state.viewportHeight = maxHeight.value
+            // Al poner, quitar o repartir la vista doble, las páginas se ajustan al ancho que les queda.
+            if (state.refitOnResize) {
+                state.refitOnResize = false
+                state.zoom = minOf(1.5f, fitWidthZoom(state.editor?.pages?.firstOrNull(), state.viewportWidth))
+            }
         }
         val doc = state.doc
         if (doc == null) {
@@ -679,7 +654,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
         } else {
             val e = doc.editor
             @Suppress("UNUSED_VARIABLE") val v = state.version
-            val hScroll = rememberScrollState()
+            val hScroll = doc.horizontalScroll
             val dropTarget = remember(state) {
                 object : DragAndDropTarget {
                     override fun onDrop(event: DragAndDropEvent): Boolean {
@@ -786,7 +761,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                                 )
                             }
                             DropdownMenuItem(text = { Text("Omitir") }, onClick = { state.ignoreProof(issue) })
-                            if (issue.spelling) DropdownMenuItem(text = { Text("Agregar al diccionario") }, onClick = { state.addToDictionary(issue.word) })
+                            if (issue.spelling) DropdownMenuItem(text = { Text("Agregar al diccionario") }, leadingIcon = { com.procesadortexto.shared.ui.MenuIcon(state, "diccionarioPersonal", 20.dp) }, onClick = { state.addToDictionary(issue.word) })
                             HorizontalDivider()
                         }
                         val onLink = state.handlers["abrirVinculo"]?.enabled?.invoke() == true
@@ -808,7 +783,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             // Insertar título también desde el clic derecho, como en Word (Ocram, 2026-12-14),
                             // pero solo con una imagen seleccionada o en una tabla (Ocram, 2026-12-18).
                             (if (state.editor?.story == null && (onImage || state.editor?.inTable() == true)) listOf("insertarTitulo" to "Insertar título…") else emptyList()) +
-                            (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar", "recortarMedidas" to "Recortar con medidas…", "tamanoImagen" to "Tamaño de imagen…") else emptyList())
+                            (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar") else emptyList())
                         val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.
                         var openSub by remember { mutableStateOf<String?>(null) }
@@ -827,6 +802,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                                 Box {
                                     DropdownMenuItem(
                                         text = { Text("$label   ▸", maxLines = 1, softWrap = false) },
+                                        leadingIcon = { com.procesadortexto.shared.ui.MenuIcon(state, id, 20.dp) },
                                         enabled = handler.enabled(),
                                         onClick = { openSub = id },
                                         interactionSource = hover,
@@ -853,6 +829,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             }
                             DropdownMenuItem(
                                 text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 1, softWrap = false) },
+                                leadingIcon = { com.procesadortexto.shared.ui.MenuIcon(state, id, 20.dp) },
                                 enabled = handler?.enabled?.invoke() == true,
                                 onClick = {
                                     state.contextMenuAt = null
@@ -922,8 +899,8 @@ private fun StatusBar(state: AppState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
-            TextButton(enabled = hasDoc && !state.viewing, onClick = { state.run("paginaCompleta") }) { Text("Página completa", fontSize = fs, maxLines = 1, softWrap = false) }
-            TextButton(enabled = hasDoc && !state.viewing, onClick = { state.run("anchoPagina") }) { Text("Ancho de página", fontSize = fs, maxLines = 1, softWrap = false) }
+            StatusCommand(state, "paginaCompleta", hasDoc && !state.viewing)
+            StatusCommand(state, "anchoPagina", hasDoc && !state.viewing)
             TextButton(onClick = { state.shownZoom = (state.shownZoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−", fontSize = fs) }
             Slider(
                 value = state.shownZoom,
@@ -938,6 +915,21 @@ private fun StatusBar(state: AppState) {
         }
     }
     }
+    }
+}
+
+/** Botón de la barra inferior: icono, texto o los dos, como los de la cinta (RF-061). */
+@Composable
+private fun StatusCommand(state: AppState, command: String, enabled: Boolean) {
+    val label = com.procesadortexto.shared.commands.CommandCatalog.info(command)?.label ?: command
+    val mode = state.ui.buttonMode
+    val fs = state.ui.statusTextSize
+    HintBox(label) {
+        TextButton(enabled = enabled, onClick = { state.run(command) }) {
+            if (mode != "texto") Box(Modifier.alpha(if (enabled) 1f else 0.38f)) { com.procesadortexto.shared.ui.MenuIcon(state, command, (fs * 1.4f).dp) }
+            if (mode == "iconoTexto") Box(Modifier.size(4.dp))
+            if (mode != "icono") Text(label, fontSize = fs.sp, maxLines = 1, softWrap = false)
+        }
     }
 }
 

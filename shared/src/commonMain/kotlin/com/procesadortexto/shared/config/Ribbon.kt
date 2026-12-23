@@ -104,7 +104,7 @@ class RibbonConfig(
         }
 
         /** Versión de la cinta por omisión; cada vez que se añaden botones nuevos, sube. */
-        const val CURRENT_VERSION = 13
+        const val CURRENT_VERSION = 14
 
         /**
          * Botón nuevo: desde qué versión existe, pestaña, grupo, comando y delante de cuál va (null = al final).
@@ -136,6 +136,7 @@ class RibbonConfig(
             // Gestores de títulos y referencias (Ocram, 2026-12-14).
             NewButton(13, "Referencias", "Títulos", "administrarTitulos", null),
             NewButton(13, "Referencias", "Títulos", "administrarReferencias", null),
+            NewButton(14, "Vista", "Ventana", "vistaDoble", null),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */
