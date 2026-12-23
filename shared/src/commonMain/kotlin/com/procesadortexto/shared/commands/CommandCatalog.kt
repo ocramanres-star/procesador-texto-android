@@ -99,6 +99,7 @@ object CommandCatalog {
         CommandInfo("recortar", "Recortar", "⌗", "RF-027"),
         CommandInfo("recortarMedidas", "Recortar con medidas", null, "RF-027"),
         CommandInfo("bordeImagen", "Borde de imagen", "▢", "RF-027"),
+        CommandInfo("rellenoForma", "Relleno de forma", null, "DOCX-013"),
         CommandInfo("tabla", "Tabla", "▦", "RF-011"),
         CommandInfo("ecuacion", "Ecuación", "π", "RF-019"),
         CommandInfo("indice", "Índice", null, "RF-018"),

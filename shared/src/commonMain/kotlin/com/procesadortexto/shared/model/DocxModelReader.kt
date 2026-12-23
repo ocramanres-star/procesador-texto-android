@@ -864,6 +864,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         const val PAGE_FIELD_TEXT = "#"
 
         /** Lee el contenido de un documento para dibujarlo. */
+        /** Relleno y contorno con los que se ve la forma [sp] (wps:wsp), con el tema y su estilo ya resueltos. */
+        fun shapeOf(doc: DocxDocument, sp: XmlElement): ShapeGeom = DocxModelReader(doc).shapeReader.shape(sp, floatArrayOf(0f, 0f, 1f, 1f))
+
         fun read(doc: DocxDocument): DocumentModel = DocxModelReader(doc).read()
 
         /** Consultas de estilos para el editor (RF-005, RF-007). */

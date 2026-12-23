@@ -160,7 +160,10 @@ class Overlay(
 class EquationCaret(val caret: ImageFrame?, val selection: List<ImageFrame>, val visible: Boolean)
 
 /** Rectángulo de una imagen en su página, en puntos. */
-data class ImageFrame(val page: Int, val x: Float, val y: Float, val width: Float, val height: Float)
+data class ImageFrame(val page: Int, val x: Float, val y: Float, val width: Float, val height: Float, val rotation: Float = 0f) {
+    /** Giro del marco (una forma girada, DOCX-013), o null. */
+    val turn: Turn? get() = if (rotation == 0f) null else Turn(x + width / 2, y + height / 2, rotation)
+}
 
 /**
  * Vista de diseño de página (RF-014): las páginas una debajo de otra, siempre en blanco
@@ -708,12 +711,16 @@ private val IMAGE_FRAME_COLOR = Color(0xFF2B579A)
 /** Imagen seleccionada (RF-027): marco y ocho tiradores, como en Word; al arrastrar, el tamaño nuevo. */
 private fun DrawScope.drawImageFrame(f: ImageFrame, s: Float, preview: ImageFrame?) {
     val stroke = maxOf(1f, 0.6f * s)
-    if (preview != null) {
+    if (preview != null) turned(preview.turn, s) {
         drawRect(
             IMAGE_FRAME_COLOR, Offset(preview.x * s, preview.y * s), Size(preview.width * s, preview.height * s),
             style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f * s, 2f * s))),
         )
     }
+    turned(f.turn, s) { drawFrameHandles(f, s, stroke) }
+}
+
+private fun DrawScope.drawFrameHandles(f: ImageFrame, s: Float, stroke: Float) {
     drawRect(IMAGE_FRAME_COLOR, Offset(f.x * s, f.y * s), Size(f.width * s, f.height * s), style = Stroke(stroke))
     val r = 3.5f * s.coerceAtMost(2.5f).coerceAtLeast(1.2f)
     for (hx in -1..1) for (hy in -1..1) {

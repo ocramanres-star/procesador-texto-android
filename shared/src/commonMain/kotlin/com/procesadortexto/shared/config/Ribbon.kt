@@ -137,6 +137,7 @@ class RibbonConfig(
             NewButton(13, "Referencias", "Títulos", "administrarTitulos", null),
             NewButton(13, "Referencias", "Títulos", "administrarReferencias", null),
             NewButton(14, "Vista", "Ventana", "vistaDoble", null),
+            NewButton(14, "Formato de imagen", "Estilos de imagen", "rellenoForma", null),
         )
 
         /** Botón quitado de la cinta por omisión: desde qué versión, pestaña, grupo y comando. */

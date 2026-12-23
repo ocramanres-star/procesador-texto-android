@@ -171,9 +171,14 @@ class ImageItem(
     val placeholder: Boolean = true,
     /** Lleva cuadros de texto: un clic sobre su texto pone el cursor en vez de seleccionar el dibujo. */
     val hasText: Boolean = false,
+    /** Giro de la forma alrededor de su centro (DOCX-013), en grados: su marco y sus tiradores giran con ella. */
+    val rotation: Float = 0f,
 ) : PageItem {
     /** Lo que se dibuja: la imagen en su sitio dentro del grupo, o la propia imagen. */
     val drawn: ImageItem get() = picture?.let { r -> ImageItem(r[0], r[1], r[2], r[3], data, description, paragraph, offset, crop, floating, anchorRef, border) } ?: this
+
+    /** Giro del marco, o null si no está girado. */
+    val turn: Turn? get() = if (rotation == 0f) null else Turn(x + width / 2, y + height / 2, rotation)
 
     /** Hay algo que dibujar de la propia imagen (bits o el marco gris). */
     val drawsPicture: Boolean get() = data != null || placeholder

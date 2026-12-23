@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -333,7 +334,7 @@ fun App(
             if (state.historyOpen) VersionHistoryDialog(state)
             state.versionPreview?.let { (v, editor) -> VersionPreviewDialog(state, v, editor) }
             state.imageBorderDialog?.let {
-                ImageBorderDialog(it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
+                ImageBorderDialog(if (state.editor?.shapeSelected() == true) "Contorno de forma" else "Borde de imagen", it.first(), onPreview = state::previewImageBorder, onAccept = state::acceptImageBorder, onCancel = state::cancelImageBorder)
             }
             if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
             if (state.configFilesDialog) com.procesadortexto.shared.ui.ConfigFilesDialog(state)
@@ -713,7 +714,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     story = e.story,
                     notesStory = e.editingNotes,
                     storyPage = e.storyPage,
-                    imageFrame = state.selectedImageItem()?.takeIf { e.story == null }?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height) },
+                    imageFrame = state.selectedImageItem()?.takeIf { e.story == null }?.let { (p, it) -> ImageFrame(p, it.x, it.y, it.width, it.height, it.rotation) },
                     imagePreview = state.imageResizePreview,
                     dropCaret = state.imageDropCaret,
                     equationFrame = state.editingEquationFrame(),
@@ -771,6 +772,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                         // Clic derecho en el índice: actualizarlo, como "Actualizar campo" de Word (RF-018).
                         val onToc = state.editor?.let { e -> e.isInTableOfContents(e.selection.focus.paragraph) } == true
                         val onImage = state.editor?.selectedImage() != null
+                        val onShape = onImage && state.editor?.shapeSelected() == true
                         val onEquation = state.editor?.selectedEquation() != null
                         val specific =
                             (if (onLink) listOf("hipervinculo" to "Modificar hipervínculo…", "abrirVinculo" to "Abrir hipervínculo", "quitarVinculo" to "Quitar hipervínculo") else emptyList()) +
@@ -783,7 +785,9 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                             // Insertar título también desde el clic derecho, como en Word (Ocram, 2026-12-14),
                             // pero solo con una imagen seleccionada o en una tabla (Ocram, 2026-12-18).
                             (if (state.editor?.story == null && (onImage || state.editor?.inTable() == true)) listOf("insertarTitulo" to "Insertar título…") else emptyList()) +
-                            (if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar") else emptyList())
+                            // Una forma de Word (DOCX-013): su contorno y su relleno; no se recorta.
+                            (if (onImage && onShape) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Contorno de forma…", "rellenoForma" to "Relleno de forma")
+                            else if (onImage) listOf("ajusteTexto" to "Ajustar texto", "bordeImagen" to "Borde de imagen…", "recortar" to "Recortar") else emptyList())
                         val allItems = general + (if (specific.isNotEmpty()) listOf(MENU_SEPARATOR to "") else emptyList()) + specific
                         // Submenú abierto: con el ratón, el del elemento que tiene el puntero encima (como en Word); con el dedo, al tocarlo.
                         var openSub by remember { mutableStateOf<String?>(null) }
@@ -814,8 +818,10 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                                         properties = androidx.compose.ui.window.PopupProperties(focusable = false),
                                     ) {
                                         for (o in sub()) {
+                                            if (o.separatorBefore) HorizontalDivider()
                                             DropdownMenuItem(
                                                 text = { Text((if (o.checked) "✓ " else "    ") + o.label, maxLines = 1, softWrap = false) },
+                                                leadingIcon = o.swatch?.let { argb -> { Box(Modifier.size(16.dp).background(Color(argb)).border(1.dp, MaterialTheme.colorScheme.outline)) } },
                                                 onClick = {
                                                     openSub = null
                                                     state.contextMenuAt = null

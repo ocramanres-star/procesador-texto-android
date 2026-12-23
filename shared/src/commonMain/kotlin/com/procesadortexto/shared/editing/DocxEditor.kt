@@ -5405,15 +5405,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun imageSelection(paragraph: Int, offset: Int): Selection? =
         drawingAt(paragraph, offset)?.let { Selection(DocPos(paragraph, offset), DocPos(paragraph, offset + 1)) }
 
-    /** Cambia el tamaño de la imagen seleccionada (wp:extent y a:ext), en puntos. */
-    fun resizeImage(width: Float, height: Float): Boolean {
+    /**
+     * Cambia el tamaño de la imagen o la forma seleccionada (wp:extent y a:ext), en puntos. Con
+     * [corner], una flotante queda con su esquina ahí: el lado contrario al que se arrastra no se mueve.
+     */
+    fun resizeImage(width: Float, height: Float, corner: Pair<Float, Float>? = null): Boolean {
         val img = selectedImage() ?: return false
         if (width < 1f || height < 1f) return false
         val d = drawingAt(img.paragraph, img.offset) ?: return false
         val s = selection
+        val page = if (frameOf(d)?.localName == "anchor") imageBox(img.paragraph, img.offset)?.page else null
         return edit(listOf(element(img.paragraph))) {
             setExtent(d, width, height)
             s
+        }.also { ok ->
+            if (ok && corner != null && page != null) placeAnchorAt(img.paragraph, img.offset, page, corner.first, corner.second)
         }
     }
 
@@ -5740,6 +5746,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun selectedImageBorder(): com.procesadortexto.shared.model.ImageBorder? {
         val img = selectedImage() ?: return null
         val d = drawingAt(img.paragraph, img.offset) ?: return null
+        selectedShape()?.let { sp ->
+            val line = com.procesadortexto.shared.model.DocxModelReader.shapeOf(document, sp).line ?: return null
+            val cmpd = sp.childElements.firstOrNull { it.localName == "spPr" }?.childElements?.firstOrNull { it.localName == "ln" }?.let { attr(it, "cmpd") }
+            return com.procesadortexto.shared.model.ImageBorder(line.width, line.color, line.dash, cmpd ?: "sng")
+        }
         val ln = picShapeProps(d)?.childElements?.firstOrNull { it.localName == "ln" } ?: return null
         if (ln.childElements.any { it.localName == "noFill" }) return null
         val rgb = ln.descendantsAndSelf().firstOrNull { it.localName == "srgbClr" }?.let { attr(it, "val")?.toLongOrNull(16) } ?: 0L
@@ -5751,6 +5762,52 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun picShapeProps(d: XmlElement): XmlElement? =
         d.descendantsAndSelf().firstOrNull { it.localName == "spPr" && it.parent?.localName == "pic" }
 
+    /** Forma seleccionada (wps:wsp), si el dibujo es una sola forma y no un grupo ni una imagen (DOCX-013). */
+    private fun selectedShape(): XmlElement? {
+        val img = selectedImage() ?: return null
+        val all = drawingAt(img.paragraph, img.offset)?.descendantsAndSelf()?.filter { it.localName == "pic" || it.localName == "wsp" || it.localName == "wgp" }?.toList() ?: return null
+        return all.singleOrNull()?.takeIf { it.localName == "wsp" }
+    }
+
+    /** Lo seleccionado es un dibujo de Word con formas, no solo una imagen (DOCX-013). */
+    fun shapeSelected(): Boolean {
+        val img = selectedImage() ?: return false
+        return drawingAt(img.paragraph, img.offset)?.descendantsAndSelf()?.none { it.localName == "pic" } == true
+    }
+
+    /** Se puede poner contorno a lo seleccionado: una imagen o una forma suelta (un grupo, no). */
+    fun canOutlineSelected(): Boolean {
+        val img = selectedImage() ?: return false
+        return selectedShape() != null || drawingAt(img.paragraph, img.offset)?.let(::picShapeProps) != null
+    }
+
+    /** La forma seleccionada admite relleno: no es una línea. */
+    fun canFillShape(): Boolean = selectedShape()?.descendantsAndSelf()?.firstOrNull { it.localName == "prstGeom" }
+        .let { g -> selectedShape() != null && (g == null || attr(g, "prst").orEmpty().let { it != "line" && it != "lineInv" && "Connector" !in it || it == "flowChartConnector" }) }
+
+    /** Color de relleno de la forma seleccionada (ARGB), o null si no tiene. */
+    fun shapeFill(): Long? = selectedShape()?.let { com.procesadortexto.shared.model.DocxModelReader.shapeOf(document, it).fill }
+
+    /** "Relleno de forma" de Word (DOCX-013): a:solidFill con [hex] (RRGGBB), o a:noFill si es null. */
+    fun setShapeFill(hex: String?): Boolean {
+        if (readOnly || !canFillShape()) return false
+        val sp = selectedShape() ?: return false
+        val img = selectedImage() ?: return false
+        val spPr = sp.childElements.firstOrNull { it.localName == "spPr" } ?: return false
+        val s = selection
+        val a = prefixFor(A_NS, "a")
+        return edit(listOf(element(img.paragraph))) {
+            spPr.childElements.filter { it.localName in FILLS }.forEach { spPr.removeChild(it) }
+            val fill = if (hex == null) OoxmlEdit.element("$a:noFill") else OoxmlEdit.element("$a:solidFill").apply { addChild(OoxmlEdit.element("$a:srgbClr", "val" to hex.uppercase())) }
+            // Tras la geometría y antes del contorno (orden de CT_ShapeProperties).
+            val last = spPr.childElements.lastOrNull { it.localName == "xfrm" || it.localName == "custGeom" || it.localName == "prstGeom" }
+            spPr.addChild(fill, if (last == null) 0 else spPr.indexOf(last) + 1)
+            s
+        }
+    }
+
+    private val FILLS = setOf("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
+
     /**
      * Contorno de la imagen seleccionada (RF-027), como "Contorno de imagen" de Word: a:ln en
      * pic:spPr con su grosor (EMU), línea compuesta, color (a:solidFill) y trazo (a:prstDash).
@@ -5760,13 +5817,20 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val img = selectedImage() ?: return false
         if (readOnly) return false
         val d = drawingAt(img.paragraph, img.offset) ?: return false
-        val spPr = picShapeProps(d) ?: return false
+        val shape = selectedShape()
+        val spPr = picShapeProps(d) ?: shape?.childElements?.firstOrNull { it.localName == "spPr" } ?: return false
         if (border == selectedImageBorder()) return false
         val s = selection
-        val a = spPr.name.substringBefore(':', "a").let { if (it == "pic") prefixFor(A_NS, "a") else it }
+        val a = spPr.name.substringBefore(':', "a").let { if (it == "pic" || it == "wps") prefixFor(A_NS, "a") else it }
         fun e(n: String, vararg at: Pair<String, String>) = OoxmlEdit.element(n, *at)
         return edit(listOf(element(img.paragraph))) {
-            spPr.childElements.filter { it.localName == "ln" }.forEach { spPr.removeChild(it) }
+            val old = spPr.childElements.filter { it.localName == "ln" }
+            old.forEach { spPr.removeChild(it) }
+            // Una forma puede llevar el contorno de su estilo: "sin contorno" hay que decirlo (a:noFill).
+            if (border == null && shape != null) {
+                val last = spPr.childElements.lastOrNull { it.localName in FILLS || it.localName == "prstGeom" || it.localName == "custGeom" || it.localName == "xfrm" }
+                spPr.addChild(e("$a:ln").apply { addChild(e("$a:noFill")) }, if (last == null) 0 else spPr.indexOf(last) + 1)
+            }
             if (border != null) {
                 val ln = e("$a:ln", "w" to emu(border.width))
                 if (border.compound != "sng") ln.setAttribute("cmpd", border.compound)
@@ -5774,6 +5838,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                     addChild(e("$a:srgbClr", "val" to (border.color and 0xFFFFFFL).toString(16).uppercase().padStart(6, '0')))
                 })
                 if (border.dash != "solid") ln.addChild(e("$a:prstDash", "val" to border.dash))
+                // Las puntas de una flecha siguen como estaban.
+                old.firstOrNull()?.childElements?.filter { it.localName == "headEnd" || it.localName == "tailEnd" }?.forEach { ln.addChild(it.deepCopy()) }
                 // Tras la geometría y el relleno, antes de los efectos (orden de CT_ShapeProperties).
                 val before = setOf("xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
                 val last = spPr.childElements.lastOrNull { it.localName in before }

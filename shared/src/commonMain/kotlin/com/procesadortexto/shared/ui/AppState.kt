@@ -2953,9 +2953,21 @@ class AppState(
             },
         )
         // Recortar (RF-027): como en Word, tiradores de recorte que se arrastran con el ratón o el dedo.
-        m["recortar"] = CommandHandler(enabled = onImage, checked = { cropMode }) { if (cropMode) endCrop() else startCrop() }
-        m["recortarMedidas"] = CommandHandler(enabled = onImage) { openCrop() }
-        m["bordeImagen"] = CommandHandler(enabled = onImage) { openImageBorder() }
+        val onPicture = { onImage() && editor?.selectedImageCrop() != null && editor?.shapeSelected() == false }
+        m["recortar"] = CommandHandler(enabled = onPicture, checked = { cropMode }) { if (cropMode) endCrop() else startCrop() }
+        m["recortarMedidas"] = CommandHandler(enabled = onPicture) { openCrop() }
+        m["bordeImagen"] = CommandHandler(enabled = { onImage() && editor?.canOutlineSelected() == true }) { openImageBorder() }
+        // Relleno de una forma (DOCX-013), con los colores de Word.
+        m["rellenoForma"] = CommandHandler(
+            enabled = { onImage() && editor?.canFillShape() == true },
+            menu = {
+                val current = version.let { editor?.shapeFill() }
+                (listOf("Blanco" to "FFFFFF") + Menus.FONT_COLORS).map { (name, hex) ->
+                    val argb = 0xFF000000L or hex.toLong(16)
+                    MenuOption(name, checked = current == argb, swatch = argb) { editing { setShapeFill(hex) } }
+                } + MenuOption("Sin relleno", checked = current == null, separatorBefore = true) { editing { setShapeFill(null) } }
+            },
+        )
         m["tamanoImagen"] = CommandHandler(enabled = { canEdit() && version.let { editor?.selectedImage() != null } }) { openImageSize() }
         fun table(id: String, op: DocxEditor.() -> Boolean) {
             m[id] = CommandHandler(enabled = { canEdit() && version.let { editor?.inTable() == true } }) { editing(op) }
@@ -3163,6 +3175,8 @@ class AppState(
         copiedImage = e.selectedImageData()
         // Con sus cambios (tamaño, recorte, ajuste) si se pega en el mismo documento.
         copiedDrawing = (e.selectedDrawingCopy() ?: e.selectedEquationCopy())?.let { it to e }
+        // Una forma no tiene imagen: se pega su dibujo (DOCX-013).
+        if (copiedImage == null && copiedDrawing?.first?.localName == "drawing") copiedImage = ByteArray(0)
         // Una ecuación sola se copia como su formato lineal (se pega igual en otra app).
         e.selectedEquation()?.let { ref ->
             val linear = com.procesadortexto.shared.math.LinearMath.write(ref.equation.row)
@@ -3234,6 +3248,10 @@ class AppState(
             val drawing = copiedDrawing?.takeIf { it.second === editor }?.first
             if (drawing != null && (drawing.localName == "oMath" || drawing.localName == "oMathPara")) {
                 editing { pasteEquation(drawing) }
+                return
+            }
+            if (own.isEmpty() && copiedDrawing?.first?.localName == "drawing") {
+                editing { pasteDrawing(copiedDrawing!!.first) }
                 return
             }
             if (own.isEmpty()) {
@@ -3500,7 +3518,12 @@ class AppState(
     private fun imageAt(page: Int, x: Float, y: Float): ImageItem? {
         val items = editor?.pages?.getOrNull(page)?.items ?: return null
         val hit = items.lastOrNull {
-            it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height &&
+            if (it !is ImageItem || it.paragraph < 0) return@lastOrNull false
+            // Una línea fina (una flecha horizontal) también se puede pulsar.
+            val padX = ((8f - it.width) / 2).coerceAtLeast(0f)
+            val padY = ((8f - it.height) / 2).coerceAtLeast(0f)
+            val (hx, hy) = it.turn?.undo(x, y) ?: (x to y)
+            hx >= it.x - padX && hx <= it.x + it.width + padX && hy >= it.y - padY && hy <= it.y + it.height + padY &&
                 it.picture.let { r -> r == null || (y >= r[1] && y <= r[1] + r[3]) }
         } as ImageItem? ?: return null
         // Forma con texto (DOCX-013): sobre una línea de su texto se pone el cursor, como en Word.
@@ -3520,11 +3543,12 @@ class AppState(
         val (p, item) = selectedImageItem() ?: return null
         if (p != page) return null
         val r = (if (touch) 14f else 8f) / zoomFactor()
+        val (lx, ly) = item.turn?.undo(x, y) ?: (x to y)
         for (hx in -1..1) for (hy in -1..1) {
             if (hx == 0 && hy == 0) continue
             val cx = item.x + item.width * (hx + 1) / 2f
             val cy = item.y + item.height * (hy + 1) / 2f
-            if (abs(x - cx) <= r && abs(y - cy) <= r) return ImageDrag(page, item, hx, hy, crop = cropMode)
+            if (abs(lx - cx) <= r && abs(ly - cy) <= r) return ImageDrag(page, item, hx, hy, crop = cropMode)
         }
         return null
     }
@@ -3554,7 +3578,7 @@ class AppState(
         while (page < d.page) { y -= (editor!!.pages[page].height + p.gapPt); page++ }
         while (page > d.page) { page--; y += editor!!.pages[page].height + p.gapPt }
         val it = d.item
-        if (d.hx == 0 && d.hy == 0) return ImageFrame(d.page, it.x + p.x - d.startX, it.y + y - d.startY, it.width, it.height)
+        if (d.hx == 0 && d.hy == 0) return ImageFrame(d.page, it.x + p.x - d.startX, it.y + y - d.startY, it.width, it.height, it.rotation)
         if (d.crop) {
             // Recorte: cada borde se mueve por separado, sin salirse de la imagen original.
             val full = uncroppedFrame(d.page, it)
@@ -3570,9 +3594,14 @@ class AppState(
         val top = it.y
         val right = it.x + it.width
         val bottom = it.y + it.height
-        var w = when (d.hx) { 1 -> p.x - left; -1 -> right - p.x; else -> it.width }.coerceAtLeast(4f)
+        // En una forma girada se mide a lo largo de sus propios lados.
+        val turn = it.turn
+        val px = turn?.undo(p.x, y)?.first ?: p.x
+        if (turn != null) y = turn.undo(p.x, y).second
+        var w = when (d.hx) { 1 -> px - left; -1 -> right - px; else -> it.width }.coerceAtLeast(4f)
         var h = when (d.hy) { 1 -> y - top; -1 -> bottom - y; else -> it.height }.coerceAtLeast(4f)
-        if (d.hx != 0 && d.hy != 0) {
+        // Una línea sin alto (o sin ancho) no crece en esa dirección: no hay proporción que mantener.
+        if (d.hx != 0 && d.hy != 0 && editor?.shapeSelected() != true && it.width > 0f && it.height > 0f) {
             // Esquina: mantiene la proporción, como Word.
             val k = maxOf(w / it.width, h / it.height)
             w = it.width * k
@@ -3580,7 +3609,9 @@ class AppState(
         }
         val x = if (d.hx == -1) right - w else left
         val ty = if (d.hy == -1) bottom - h else top
-        return ImageFrame(d.page, x, ty, w, h)
+        // El centro nuevo, girado alrededor del de antes: así el lado contrario no se mueve.
+        val (ncx, ncy) = turn?.apply(x + w / 2, ty + h / 2) ?: (x + w / 2 to ty + h / 2)
+        return ImageFrame(d.page, ncx - w / 2, ncy - h / 2, w, h, it.rotation)
     }
 
     /**
@@ -3670,7 +3701,7 @@ class AppState(
                     } else if (d.crop) {
                         applyCropFrame(d.page, d.item, f)
                     } else {
-                        editing { resizeImage(f.width, f.height) }
+                        editing { resizeImage(f.width, f.height, corner = if (d.item.floating) f.x to f.y else null) }
                     }
                 }
                 return true

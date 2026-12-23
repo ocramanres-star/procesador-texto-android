@@ -193,7 +193,7 @@ internal object Defaults {
       "nombre": "Formato de imagen",
       "contexto": "imagen",
       "grupos": [
-        { "nombre": "Estilos de imagen", "botones": ["bordeImagen"] },
+        { "nombre": "Estilos de imagen", "botones": ["bordeImagen", "rellenoForma"] },
         { "nombre": "Organizar", "botones": ["ajusteTexto"] },
         { "nombre": "Tamaño", "botones": ["recortar", "recortarMedidas", "tamanoImagen"] }
       ]

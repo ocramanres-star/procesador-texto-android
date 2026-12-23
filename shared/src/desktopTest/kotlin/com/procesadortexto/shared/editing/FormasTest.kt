@@ -125,9 +125,14 @@ class FormasTest {
         assertNotNull(line.stroke)
         val head = s.outlines[1]
         assertEquals(0xFF000000L, head.fill)
-        // La punta está en el final de la línea (abajo a la derecha).
+        // La punta está en el extremo (abajo a la derecha del marco) y la línea acaba dentro de ella:
+        // si llegara al extremo, la punta saldría roma (revisión 27 de Ocram, 2026-12-23).
+        val frame = e.pages[0].items.filterIsInstance<ImageItem>().single()
+        val tip = points(ShapeItem(listOf(head))).first()
+        assertEquals(frame.x + frame.width, tip.first, 0.05f)
+        assertEquals(frame.y + frame.height, tip.second, 0.05f)
         val end = points(ShapeItem(listOf(line))).last()
-        assertTrue(points(ShapeItem(listOf(head))).any { kotlin.math.abs(it.first - end.first) < 0.01f && kotlin.math.abs(it.second - end.second) < 0.01f })
+        assertEquals(4.05f, kotlin.math.hypot(tip.first - end.first, tip.second - end.second), 0.1f)
 
         // Un rectángulo girado 90° ocupa el marco girado: 72 de ancho y 144 de alto.
         val rot = editor(anchor(wsp("rect", "<a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill>", xfrm = "<a:xfrm rot=\"5400000\"><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1828800\" cy=\"914400\"/></a:xfrm>")))

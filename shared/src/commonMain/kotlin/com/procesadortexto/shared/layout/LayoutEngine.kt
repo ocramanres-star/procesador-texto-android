@@ -1082,6 +1082,7 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
                 x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true,
                 anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border, picture = picture,
                 placeholder = !shapesOnly, hasText = f.textBoxes.isNotEmpty(),
+                rotation = f.shapes.singleOrNull()?.rotation?.takeIf { shapesOnly } ?: 0f,
             )
             // Formas (DOCX-013): las de debajo de la imagen del grupo, la imagen y las de encima.
             val drawing = ArrayList<PageItem>()

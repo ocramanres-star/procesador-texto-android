@@ -87,8 +87,14 @@ object ShapeGeometry {
         }
         // Puntas de flecha (a:headEnd al principio, a:tailEnd al final) del primer trazado con contorno.
         if (line != null && (line.head != null || line.tail != null)) {
-            out.firstOrNull { it.stroke != null }?.let { first ->
+            out.indexOfFirst { it.stroke != null }.takeIf { it >= 0 }?.let { k ->
+                val first = out[k]
                 ends(first.commands)?.let { (start, end) ->
+                    // La línea acaba donde empieza la punta: si llegara al extremo, la punta saldría roma.
+                    var cmds = first.commands
+                    line.head?.let { cmds = trimStart(cmds, start, trimFor(it, line.headLength, line)) }
+                    line.tail?.let { cmds = trimEnd(cmds, end, trimFor(it, line.tailLength, line)) }
+                    out[k] = ShapeOutline(cmds, first.fill, first.stroke)
                     line.head?.let { out += arrowHead(it, line.headWidth, line.headLength, line, start) }
                     line.tail?.let { out += arrowHead(it, line.tailWidth, line.tailLength, line, end) }
                 }
@@ -337,13 +343,56 @@ object ShapeGeometry {
         return (first to afterFirst) to (last to beforeLast)
     }
 
+    private fun headFactor(v: String) = when (v) { "sm" -> 2f; "lg" -> 5f; else -> 3f }
+
+    /** Cuánto se acorta la línea para que no asome por la punta [type]. */
+    private fun trimFor(type: String, length: String, line: ShapeLine): Float {
+        val lw = line.width.coerceAtLeast(0.75f)
+        val hl = headFactor(length) * lw
+        return when (type) {
+            // Un poco menos que la punta, para que no quede una raya entre las dos.
+            "triangle" -> hl * 0.9f
+            "stealth" -> hl * 0.55f
+            "arrow" -> lw * OPEN_TIP
+            else -> 0f
+        }
+    }
+
+    /** El extremo del trazado, [by] puntos antes de la punta (sin pasar del punto anterior). */
+    private fun pulled(end: Pair<Pair<Float, Float>, Pair<Float, Float>>, by: Float): Pair<Float, Float> {
+        val (tip, from) = end
+        val d = hypot(tip.first - from.first, tip.second - from.second)
+        if (d <= 0f) return tip
+        val k = min(by, d * 0.95f) / d
+        return tip.first + (from.first - tip.first) * k to tip.second + (from.second - tip.second) * k
+    }
+
+    private fun trimStart(cmds: List<PathCommand>, start: Pair<Pair<Float, Float>, Pair<Float, Float>>, by: Float): List<PathCommand> {
+        if (by <= 0f) return cmds
+        val (x, y) = pulled(start, by)
+        return listOf(PathCommand.MoveTo(x, y)) + cmds.drop(1)
+    }
+
+    private fun trimEnd(cmds: List<PathCommand>, end: Pair<Pair<Float, Float>, Pair<Float, Float>>, by: Float): List<PathCommand> {
+        if (by <= 0f) return cmds
+        val (x, y) = pulled(end, by)
+        val last = when (val c = cmds.last()) {
+            is PathCommand.LineTo -> PathCommand.LineTo(x, y)
+            is PathCommand.CubicTo -> PathCommand.CubicTo(c.x1, c.y1, c.x2, c.y2, x, y)
+            else -> return cmds
+        }
+        return cmds.dropLast(1) + last
+    }
+
+    /** Lo que sobresale el pico de la punta abierta, en grosores de línea. */
+    private const val OPEN_TIP = 1.1f
+
     /** Punta de flecha en [end] (punta, punto de dónde viene la línea), como las dibuja Word. */
     private fun arrowHead(type: String, width: String, length: String, line: ShapeLine, end: Pair<Pair<Float, Float>, Pair<Float, Float>>): ShapeOutline {
         val (tip, from) = end
         val lw = line.width.coerceAtLeast(0.75f)
-        fun factor(v: String) = when (v) { "sm" -> 2f; "lg" -> 5f; else -> 3f }
-        val hw = factor(width) * lw / 2
-        val hl = factor(length) * lw
+        val hw = headFactor(width) * lw / 2
+        val hl = headFactor(length) * lw
         val dx = tip.first - from.first
         val dy = tip.second - from.second
         val d = hypot(dx, dy).takeIf { it > 0f } ?: 1f
@@ -360,10 +409,11 @@ object ShapeGeometry {
         }
         return when (type) {
             "arrow" -> {
-                // Abierta: dos trazos.
+                // Abierta: dos trazos, con el pico justo en el extremo de la línea.
                 val l = p(hl, hw)
                 val r = p(hl, -hw)
-                b.move(l.first, l.second); b.line(tip.first, tip.second); b.line(r.first, r.second)
+                val t = p(lw * OPEN_TIP, 0f)
+                b.move(l.first, l.second); b.line(t.first, t.second); b.line(r.first, r.second)
                 ShapeOutline(b.cmds, null, ShapeStroke(line.width, line.color))
             }
             "stealth" -> { polyOf(tip, p(hl, hw), p(hl * 0.6f, 0f), p(hl, -hw)); ShapeOutline(b.cmds, line.color, null) }
