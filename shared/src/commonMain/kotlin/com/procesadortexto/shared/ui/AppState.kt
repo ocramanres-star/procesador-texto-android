@@ -2313,6 +2313,20 @@ class AppState(
     /** Se está leyendo el documento en HTML, sin editarlo. */
     val viewing: Boolean get() = viewMode && doc != null
 
+    /**
+     * Barras a la vista en el modo visualización: al entrar, ninguna. El menú ☰ las pone y las quita
+     * solo mientras se lee; las de la edición (interfaz.json) no cambian.
+     */
+    private var viewBars by mutableStateOf(NO_BARS)
+
+    /** Barras fijas de lo que se está viendo: la edición o la lectura. */
+    val shownBars: ShownBars
+        get() = if (viewing) viewBars else ShownBars(ui.topBar, ui.toolBar, ui.bottomBar)
+
+    private fun setBars(bars: ShownBars) {
+        if (viewing) viewBars = bars else saveUi(ui.copy(topBar = bars.top, toolBar = bars.tools, bottomBar = bars.bottom))
+    }
+
     /** Sitio de la página HTML al que ir. */
     var viewTarget by mutableStateOf<HtmlTarget?>(null)
         private set
@@ -2346,6 +2360,7 @@ class AppState(
         brushArmed = false
         styleBrushArmed = false
         contextMenuAt = null
+        viewBars = NO_BARS
         viewMode = true
         viewTarget = null
         val page = listState.firstVisibleItemIndex
@@ -2870,9 +2885,9 @@ class AppState(
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
         // Menú ☰ (RF-063): barras a la vista y modo visualización.
-        m["verBarraSuperior"] = CommandHandler(checked = { ui.topBar }) { saveUi(ui.copy(topBar = !ui.topBar)) }
-        m["verBarraHerramientas"] = CommandHandler(checked = { ui.toolBar }) { saveUi(ui.copy(toolBar = !ui.toolBar)) }
-        m["verBarraInferior"] = CommandHandler(checked = { ui.bottomBar }) { saveUi(ui.copy(bottomBar = !ui.bottomBar)) }
+        m["verBarraSuperior"] = CommandHandler(checked = { shownBars.top }) { setBars(shownBars.copy(top = !shownBars.top)) }
+        m["verBarraHerramientas"] = CommandHandler(checked = { shownBars.tools }) { setBars(shownBars.copy(tools = !shownBars.tools)) }
+        m["verBarraInferior"] = CommandHandler(checked = { shownBars.bottom }) { setBars(shownBars.copy(bottom = !shownBars.bottom)) }
         m["modoVisualizacion"] = CommandHandler(enabled = hasDoc, checked = { viewing }) { toggleViewMode() }
         m["modoOscuro"] = CommandHandler(checked = { ui.dark }) { saveUi(ui.copy(dark = !ui.dark)) }
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }

@@ -121,6 +121,51 @@ class MenuVisualizacionTest {
         assertTrue(b.bottomShown)
     }
 
+    /** Al entrar en la visualización no queda ninguna barra ni el ☰, y al volver están como antes. */
+    @Test
+    fun visualizarEscondeLasBarras() {
+        val s = AppState(files, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))
+        s.loadConfig()
+        val bytes = documento()
+        s.open(PickedFile("b.docx") { bytes })
+        val end = System.currentTimeMillis() + 10_000
+        while ((s.doc == null || s.busy) && System.currentTimeMillis() < end) Thread.sleep(20)
+        s.run("verBarraHerramientas")
+        val editing = ShownBars(top = true, tools = false, bottom = true)
+        assertEquals(editing, s.shownBars)
+        s.run("modoVisualizacion")
+        assertEquals(NO_BARS, s.shownBars)
+        // Ponerlas mientras se lee no cambia las de la edición, y la próxima vez se entra otra vez sin ellas.
+        s.run("verBarraInferior")
+        assertTrue(s.shownBars.bottom)
+        s.run("modoVisualizacion")
+        assertEquals(editing, s.shownBars)
+        s.run("modoVisualizacion")
+        assertEquals(NO_BARS, s.shownBars)
+    }
+
+    @Test
+    fun visualizandoLasBarrasSalenAlTocarElBorde() = runComposeUiTest {
+        val storage = MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"modoTactil\": true }" }
+        abrir("leer.docx", storage)
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Modo visualización").performClick()
+        waitForIdle()
+        onNodeWithText("Insertar").assertDoesNotExist()
+        onNodeWithContentDescription("Menú").assertDoesNotExist()
+        val root = onAllNodes(isRoot()).onFirst()
+        root.performTouchInput { click(Offset(width / 2f, height - 10f)) }
+        waitForIdle()
+        onNodeWithContentDescription("Menú").assertExists()
+        root.performTouchInput { click(Offset(width / 2f, 10f)) }
+        waitForIdle()
+        onNodeWithContentDescription("Menú").assertDoesNotExist()
+        onNodeWithText("Insertar").assertExists()
+        root.performTouchInput { click(Offset(width / 2f, height * 0.7f)) }
+        waitForIdle()
+        onNodeWithText("Insertar").assertDoesNotExist()
+    }
+
     @Test
     fun visualizarNoEditaYVuelveDondeEstaba() {
         val s = AppState(files, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))

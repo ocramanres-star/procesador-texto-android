@@ -18,9 +18,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/** Barras fijas en pantalla (RF-063): la superior, la de herramientas y la inferior. */
+data class ShownBars(val top: Boolean, val tools: Boolean, val bottom: Boolean)
+
+internal val NO_BARS = ShownBars(top = false, tools = false, bottom = false)
 
 /**
  * Barras ocultas (RF-063): salen por encima del documento al llevar el ratón al borde de arriba o
@@ -62,19 +69,21 @@ internal fun KeepBarsOpen() {
 
 /**
  * [content] con las barras fijas y, por encima, [top] o [bottom] cuando están ocultas y el puntero
- * llega a su borde. [corner] se ve abajo a la izquierda mientras la barra inferior no se ve.
+ * llega a su borde; [touchEdge] es el grosor de ese borde para el dedo. [corner] se ve abajo a la izquierda mientras la barra inferior no se ve.
  */
 @Composable
 internal fun EdgeBarsBox(
     bars: EdgeBars,
     topHidden: Boolean,
     bottomHidden: Boolean,
+    touchEdge: Dp,
     modifier: Modifier,
     top: @Composable () -> Unit,
     bottom: @Composable () -> Unit,
     corner: (@Composable () -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val fingerEdge by rememberUpdatedState(touchEdge)
     val hidden by rememberUpdatedState(topHidden to bottomHidden)
     LaunchedEffect(topHidden) { if (!topHidden) bars.topShown = false }
     LaunchedEffect(bottomHidden) { if (!bottomHidden) bars.bottomShown = false }
@@ -87,7 +96,7 @@ internal fun EdgeBarsBox(
                     if (event.type == PointerEventType.Exit) continue
                     val change = event.changes.firstOrNull() ?: continue
                     bars.pointerAt(
-                        change.position.y, size.height.toFloat(), EDGE.toPx(),
+                        change.position.y, size.height.toFloat(), (if (change.type == PointerType.Touch) fingerEdge else EDGE).toPx(),
                         dragging = change.pressed && event.type != PointerEventType.Press,
                         topHidden = hidden.first, bottomHidden = hidden.second,
                     )
@@ -108,4 +117,7 @@ internal fun EdgeBarsBox(
 }
 
 /** Grosor del borde de la pantalla que hace salir las barras. */
-private val EDGE = 4.dp
+internal val EDGE = 4.dp
+
+/** El mismo borde para el dedo en el modo visualización, donde no queda ningún botón a la vista. */
+internal val READING_TOUCH_EDGE = 24.dp

@@ -203,6 +203,12 @@ fun App(
             // donde las barras están ocultas y aparecen por encima al deslizar desde el borde).
             PlatformFullScreen(ui.fullScreen)
             val bars = remember { com.procesadortexto.shared.ui.EdgeBars() }
+            val shown = state.shownBars
+            // Al entrar o salir de la visualización no se queda ninguna barra a medio salir.
+            LaunchedEffect(state.viewing) {
+                bars.topShown = false
+                bars.bottomShown = false
+            }
             val ribbonTab = remember { mutableStateOf<String?>(null) }
             val baseDensity = LocalDensity.current
             // Cinta fija (con las partes elegidas en el menú ☰) o, entera, la que sale al llevar el ratón arriba (RF-063).
@@ -230,7 +236,7 @@ fun App(
                         selectedTab = ribbonTab,
                         showTop = showTop,
                         showTools = showTools,
-                        onTab = { if (!ui.toolBar) bars.topShown = true },
+                        onTab = { if (!state.shownBars.tools) bars.topShown = true },
                     )
                 }
             }
@@ -247,17 +253,24 @@ fun App(
             androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalEdgeBars provides bars) {
             com.procesadortexto.shared.ui.EdgeBarsBox(
                 bars = bars,
-                topHidden = !ui.topBar || !ui.toolBar,
-                bottomHidden = !ui.bottomBar,
+                topHidden = !shown.top || !shown.tools,
+                bottomHidden = !shown.bottom,
+                touchEdge = if (state.viewing) com.procesadortexto.shared.ui.READING_TOUCH_EDGE else com.procesadortexto.shared.ui.EDGE,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
-                top = { ribbon(true, true) },
+                top = {
+                    Column {
+                        ribbon(true, true)
+                        if (state.viewing && !shown.top) DocumentTabs(state)
+                    }
+                },
                 bottom = statusBar,
-                // Con el dedo no hay ratón que llevar al borde: queda el botón ☰ suelto en la esquina.
-                corner = if (ui.touchMode) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
+                // Con el dedo no hay ratón que llevar al borde: queda el botón ☰ suelto en la esquina. Leyendo
+                // no se ve nada más que el documento: las barras salen al tocar el borde.
+                corner = if (ui.touchMode && !state.viewing) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
             ) {
-                if (ui.topBar || ui.toolBar) ribbon(ui.topBar, ui.toolBar)
+                if (shown.top || shown.tools) ribbon(shown.top, shown.tools)
                 if (state.findOpen) FindBar(state)
-                DocumentTabs(state)
+                if (!state.viewing || shown.top) DocumentTabs(state)
                 Banners(state)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (ui.navigationPane && state.doc != null) NavigationPane(state)
@@ -265,7 +278,7 @@ fun App(
                     else DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
                     if (ui.equationPane && state.doc != null && !state.viewing) EquationPane(state)
                 }
-                if (ui.bottomBar) statusBar()
+                if (shown.bottom) statusBar()
             }
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
