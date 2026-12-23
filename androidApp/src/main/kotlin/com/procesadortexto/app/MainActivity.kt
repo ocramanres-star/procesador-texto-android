@@ -113,9 +113,7 @@ class MainActivity : ComponentActivity(), FileAccess {
 
     /** Ventana nueva de la app (RF-051), con sus propias pestañas, o para editar un archivo de configuración. */
     private fun openNewWindow(configFile: String?) {
-        val intent = Intent(this, MainActivity::class.java).addFlags(
-            Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT,
-        )
+        val intent = Intent(this, MainActivity::class.java).addFlags(WindowFlags.NEW_WINDOW)
         configFile?.let { intent.putExtra(EXTRA_CONFIG_FILE, it) }
         startActivity(intent)
     }
@@ -171,8 +169,8 @@ class MainActivity : ComponentActivity(), FileAccess {
 
     /**
      * Documento recibido de otra app (Ocram, 2026-12-13): si ya está abierto en una ventana, se trae
-     * esa al frente; si no, se abre en una ventana nueva de la app (su propia tarea, al lado si la
-     * pantalla está dividida), salvo que esta sea la primera ventana de la app. true = no es para
+     * esa al frente; si no, se abre en una ventana nueva de la app (su propia tarea, a pantalla
+     * completa: nunca divide la pantalla), salvo que esta sea la primera ventana de la app. true = no es para
      * esta ventana ([fresh]: recién creada, y entonces se cierra).
      */
     private fun redirectViewIntent(intent: Intent?, fresh: Boolean): Boolean {
@@ -189,10 +187,7 @@ class MainActivity : ComponentActivity(), FileAccess {
             .setAction(intent.action)
             .setDataAndType(uri, intent.type)
             .putExtra(EXTRA_OWN_WINDOW, true)
-            .addFlags(
-                Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0),
-            )
+            .addFlags(WindowFlags.document(write))
         return runCatching { startActivity(next) }.isSuccess
     }
 

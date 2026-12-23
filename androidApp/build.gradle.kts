@@ -19,8 +19,8 @@ android {
         applicationId = "com.procesadortexto.app"
         minSdk = libs.versions.android.minSdk.get().toInt() // RNF-004: Android 8.0
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 50
-        versionName = "0.35.0" // igual que AppInfo.VERSION
+        versionCode = 51
+        versionName = "0.35.1" // igual que AppInfo.VERSION
     }
 
     // Clave de depuración fija guardada en el repositorio: así cada APK nuevo de
@@ -63,4 +63,6 @@ kotlin {
 dependencies {
     implementation(projects.shared)
     implementation(libs.androidx.activity.compose)
+    testImplementation(libs.kotlin.test)
+    testImplementation(kotlin("test-junit"))
 }

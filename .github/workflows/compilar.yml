@@ -33,6 +33,9 @@ jobs:
       - name: Ejecutar pruebas del código común
         run: ./gradlew :shared:desktopTest --stacktrace
 
+      - name: Ejecutar pruebas de la parte de Android
+        run: ./gradlew :androidApp:testDebugUnitTest --stacktrace
+
       - name: Compilar APK de depuración (Android)
         run: ./gradlew :androidApp:assembleDebug --stacktrace
 
