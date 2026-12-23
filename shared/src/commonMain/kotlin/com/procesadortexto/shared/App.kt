@@ -202,47 +202,71 @@ fun App(
             // RF-060: nada queda bajo la barra de estado ni la de navegación (salvo en pantalla completa,
             // donde las barras están ocultas y aparecen por encima al deslizar desde el borde).
             PlatformFullScreen(ui.fullScreen)
-            Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
+            val bars = remember { com.procesadortexto.shared.ui.EdgeBars() }
+            val ribbonTab = remember { mutableStateOf<String?>(null) }
+            val baseDensity = LocalDensity.current
+            // Cinta fija (con las partes elegidas en el menú ☰) o, entera, la que sale al llevar el ratón arriba (RF-063).
+            val ribbon: @Composable (Boolean, Boolean) -> Unit = { showTop, showTools ->
                 val doc = state.doc
-                val title = doc?.let { (if (it.editor.modified) "• " else "") + it.name } ?: AppInfo.NAME
                 // Tamaño de la cinta (Opciones > Apariencia): escala toda la cinta, botones, textos y márgenes.
-                val baseDensity = androidx.compose.ui.platform.LocalDensity.current
-                val scale = ui.ribbonScale / 100f
                 androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * scale, baseDensity.fontScale),
+                    LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * ui.ribbonScale / 100f, baseDensity.fontScale),
                 ) {
-                Ribbon(
-                    ribbon = state.config.ribbon,
-                    shortcuts = state.config.shortcuts,
-                    ui = ui,
-                    font = uiFont,
-                    handlers = state.handlers,
-                    version = state.version,
-                    title = title,
-                    onCommand = state::run,
-                    iconFiles = state.config.iconFiles,
-                    customizer = state,
-                    contexts = state.version.let {
-                        setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null }, "encabezado".takeIf { state.editor?.story != null && state.editor?.editingNotes == false })
-                    },
-                )
+                    Ribbon(
+                        ribbon = state.config.ribbon,
+                        shortcuts = state.config.shortcuts,
+                        ui = ui,
+                        font = uiFont,
+                        handlers = state.shownHandlers,
+                        version = state.version,
+                        title = doc?.let { (if (it.editor.modified) "• " else "") + it.name } ?: AppInfo.NAME,
+                        onCommand = state::run,
+                        iconFiles = state.config.iconFiles,
+                        customizer = state,
+                        contexts = state.version.let {
+                            if (state.viewing) emptySet()
+                            else setOfNotNull("tabla".takeIf { state.editor?.inTable() == true }, "imagen".takeIf { state.editor?.selectedImage() != null }, "ecuacion".takeIf { state.equationEdit != null }, "encabezado".takeIf { state.editor?.story != null && state.editor?.editingNotes == false })
+                        },
+                        selectedTab = ribbonTab,
+                        showTop = showTop,
+                        showTools = showTools,
+                        onTab = { if (!ui.toolBar) bars.topShown = true },
+                    )
                 }
-                if (state.findOpen) FindBar(state)
-                DocumentTabs(state)
-                Banners(state)
-                Row(Modifier.weight(1f).fillMaxWidth()) {
-                    if (ui.navigationPane && state.doc != null) NavigationPane(state)
-                    DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
-                    if (ui.equationPane && state.doc != null) EquationPane(state)
-                }
+            }
+            val statusBar: @Composable () -> Unit = {
                 // Tamaño de la barra inferior (Opciones > Apariencia), como el de la cinta.
                 androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * ui.statusScale / 100f, baseDensity.fontScale),
+                    LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * ui.statusScale / 100f, baseDensity.fontScale),
                 ) {
                     androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = ui.statusTextSize.sp, fontFamily = uiFont)) {
                         StatusBar(state)
                     }
                 }
+            }
+            androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalEdgeBars provides bars) {
+            com.procesadortexto.shared.ui.EdgeBarsBox(
+                bars = bars,
+                topHidden = !ui.topBar || !ui.toolBar,
+                bottomHidden = !ui.bottomBar,
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+                top = { ribbon(true, true) },
+                bottom = statusBar,
+                // Con el dedo no hay ratón que llevar al borde: queda el botón ☰ suelto en la esquina.
+                corner = if (ui.touchMode) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
+            ) {
+                if (ui.topBar || ui.toolBar) ribbon(ui.topBar, ui.toolBar)
+                if (state.findOpen) FindBar(state)
+                DocumentTabs(state)
+                Banners(state)
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    if (ui.navigationPane && state.doc != null) NavigationPane(state)
+                    if (state.viewing) com.procesadortexto.shared.ui.ReadingView(state, Modifier.weight(1f).fillMaxHeight())
+                    else DocumentArea(state, Modifier.weight(1f).fillMaxHeight())
+                    if (ui.equationPane && state.doc != null && !state.viewing) EquationPane(state)
+                }
+                if (ui.bottomBar) statusBar()
+            }
             }
             if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
             state.iconPickerFor?.let { com.procesadortexto.shared.ui.IconPickerDialog(state, it) }
@@ -842,7 +866,11 @@ private fun StatusBar(state: AppState) {
     val hasDoc = state.doc != null
     val fs = state.ui.statusTextSize.sp
     // La barra de abajo se desliza entera, y solo si no cabe en la ventana (Ocram, 2026-12-15).
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
+    // El botón ☰ se queda fijo a la izquierda, tras una línea (RF-063).
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant), verticalAlignment = Alignment.CenterVertically) {
+    com.procesadortexto.shared.ui.MenuButton(state)
+    com.procesadortexto.shared.ui.BarDivider(24.dp)
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
     val full = maxWidth
     Row(
         modifier = Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 12.dp),
@@ -851,14 +879,14 @@ private fun StatusBar(state: AppState) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            state.statusText(currentPage),
+            if (state.viewing) "Modo visualización" else state.statusText(currentPage),
             fontSize = fs,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(end = 12.dp),
         )
         // Idioma del corrector y fallos encontrados (RF-034); un clic lleva al siguiente.
-        if (hasDoc && (state.ui.spellCheck || state.ui.grammarCheck)) {
+        if (hasDoc && !state.viewing && (state.ui.spellCheck || state.ui.grammarCheck)) {
             val n = state.proofIssues().size
             // Como en Word: el idioma abre el cuadro Idioma; el número lleva al siguiente fallo.
             Text(
@@ -881,20 +909,21 @@ private fun StatusBar(state: AppState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
         ) {
-            TextButton(enabled = hasDoc, onClick = { state.run("paginaCompleta") }) { Text("Página completa", fontSize = fs, maxLines = 1, softWrap = false) }
-            TextButton(enabled = hasDoc, onClick = { state.run("anchoPagina") }) { Text("Ancho de página", fontSize = fs, maxLines = 1, softWrap = false) }
-            TextButton(onClick = { state.zoom = (state.zoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−", fontSize = fs) }
+            TextButton(enabled = hasDoc && !state.viewing, onClick = { state.run("paginaCompleta") }) { Text("Página completa", fontSize = fs, maxLines = 1, softWrap = false) }
+            TextButton(enabled = hasDoc && !state.viewing, onClick = { state.run("anchoPagina") }) { Text("Ancho de página", fontSize = fs, maxLines = 1, softWrap = false) }
+            TextButton(onClick = { state.shownZoom = (state.shownZoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−", fontSize = fs) }
             Slider(
-                value = state.zoom,
-                onValueChange = { state.zoom = it },
+                value = state.shownZoom,
+                onValueChange = { state.shownZoom = it },
                 valueRange = MIN_ZOOM..MAX_ZOOM,
                 modifier = Modifier.width(160.dp),
             )
-            TextButton(onClick = { state.zoom = (state.zoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+", fontSize = fs) }
+            TextButton(onClick = { state.shownZoom = (state.shownZoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+", fontSize = fs) }
             TextButton(onClick = { state.run("zoom100") }) {
-                Text("${(state.zoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
+                Text("${(state.shownZoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
             }
         }
+    }
     }
     }
 }

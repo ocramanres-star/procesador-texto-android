@@ -147,6 +147,11 @@ object CommandCatalog {
         CommandInfo("nuevaVentana", "Nueva ventana", null, "RF-051"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
+        // Menú ☰ de la barra inferior (RF-063).
+        CommandInfo("verBarraSuperior", "Barra superior", null, "RF-063"),
+        CommandInfo("verBarraHerramientas", "Barra de herramientas", null, "RF-063"),
+        CommandInfo("verBarraInferior", "Barra inferior", null, "RF-063"),
+        CommandInfo("modoVisualizacion", "Modo visualización", null, "RF-063"),
         // Vista > Revisión (RF-034).
         CommandInfo("revisarOrtografia", "Ortografía", null, "RF-034"),
         CommandInfo("revisarGramatica", "Gramática", null, "RF-034"),

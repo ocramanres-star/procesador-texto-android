@@ -36,6 +36,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,10 +84,16 @@ fun Ribbon(
     iconFiles: Map<String, ByteArray> = emptyMap(),
     /** Menú de cada herramienta (clic derecho o pulsación larga): icono y atajo (RF-061). */
     customizer: ButtonCustomizer? = null,
+    /** Pestaña elegida: fuera de aquí para que sea la misma en la cinta fija y en la que sale con el ratón (RF-063). */
+    selectedTab: MutableState<String?> = remember { mutableStateOf(null) },
+    /** Qué partes se ven (RF-063): la barra de arriba y la de herramientas. */
+    showTop: Boolean = true,
+    showTools: Boolean = true,
+    /** Clic en una pestaña (con la barra de herramientas oculta, la enseña). */
+    onTab: () -> Unit = {},
 ) {
     val tabs = ribbon.tabs.filter { it.context == null || it.context in contexts }
-    var selectedName by remember { mutableStateOf(tabs.getOrNull(1)?.name ?: tabs.first().name) }
-    var selected = tabs.indexOfFirst { it.name == selectedName }
+    var selected = tabs.indexOfFirst { it.name == (selectedTab.value ?: tabs.getOrNull(1)?.name) }
     if (selected < 0) {
         // La pestaña elegida era de contexto y ya no se ve (el cursor salió de la tabla): Inicio.
         selected = 1.coerceAtMost(tabs.size - 1)
@@ -98,7 +105,7 @@ fun Ribbon(
     // cada una por su cuenta, y solo si no caben en la ventana; el botón de pantalla completa se
     // queda fijo a la derecha (Ocram, 2026-12-15).
     Column(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (showTop) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
         val full = maxWidth
         Row(
@@ -123,7 +130,10 @@ fun Ribbon(
                         softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .clickable { selectedName = tab.name }
+                            .clickable {
+                                selectedTab.value = tab.name
+                                onTab()
+                            }
                             .background(if (active) colors.surface else colors.surfaceVariant)
                             .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp),
                     )
@@ -147,10 +157,12 @@ fun Ribbon(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+            // El nombre no se pulsa: va tras una línea vertical y en un tono más suave (Ocram, 2026-12-23).
+            BarDivider(ui.textSize.dp * 1.6f)
             Text(
                 title,
                 style = textStyle,
-                color = colors.onSurfaceVariant,
+                color = colors.onSurfaceVariant.copy(alpha = 0.72f),
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -168,7 +180,7 @@ fun Ribbon(
         }
         // Grupos de la pestaña elegida.
         val tab = tabs[selected]
-        Row(
+        if (showTools) Row(
             Modifier.fillMaxWidth().background(colors.surface).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.Top,
         ) {
@@ -189,6 +201,12 @@ fun Ribbon(
             }
         }
     }
+}
+
+/** Línea vertical que separa las partes de una barra. */
+@Composable
+internal fun BarDivider(height: androidx.compose.ui.unit.Dp) {
+    Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(height).background(MaterialTheme.colorScheme.outline))
 }
 
 /** Cuatro esquinas: hacia fuera para entrar en pantalla completa, hacia dentro para salir. */
@@ -361,6 +379,7 @@ private fun RibbonButton(
                 }
                 if (menu != null) Text(" ▾", style = textStyle, color = colors.onSurface, maxLines = 1, softWrap = false)
             }
+            if (menuOpen || customizeOpen) KeepBarsOpen()
             if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, textStyle) { customizeOpen = false }
             if (menu != null) {
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {

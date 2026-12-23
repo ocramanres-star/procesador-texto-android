@@ -1,0 +1,153 @@
+package com.procesadortexto.shared.ui
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import com.procesadortexto.shared.App
+import com.procesadortexto.shared.FileAccess
+import com.procesadortexto.shared.PickedFile
+import com.procesadortexto.shared.SaveTarget
+import com.procesadortexto.shared.config.MemoryConfigStorage
+import com.procesadortexto.shared.docx.BlankDocument
+import com.procesadortexto.shared.docx.DocxDocument
+import com.procesadortexto.shared.editing.DocPos
+import com.procesadortexto.shared.editing.DocxEditor
+import com.procesadortexto.shared.editing.Selection
+import com.procesadortexto.shared.layout.PruebaFuentes
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Menú ☰, barras ocultas y modo visualización (RF-063). */
+@OptIn(ExperimentalTestApi::class)
+class MenuVisualizacionTest {
+    private val files = object : FileAccess {
+        override fun pickFileToOpen(onPicked: (PickedFile?) -> Unit) = onPicked(null)
+        override fun pickSaveTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = onPicked(null)
+    }
+
+    private fun documento(): ByteArray {
+        val e = DocxEditor(DocxDocument.open(BlankDocument.create()), PruebaFuentes.catalogo)
+        e.type("Primero\n" + (1..80).joinToString("\n") { "Línea $it" } + "\nSegundo")
+        for (p in listOf(0, 81)) {
+            e.select(Selection(DocPos(p, 0)))
+            e.applyStyle("heading 1")
+        }
+        return e.document.save()
+    }
+
+    private fun ComposeUiTest.abrir(name: String, storage: MemoryConfigStorage) {
+        val bytes = documento()
+        setContent { App(files, PickedFile(name) { bytes }, storage) }
+        waitUntil(timeoutMillis = 10_000) { InstanceRegistry.allDocuments().any { it.name == name } }
+        waitForIdle()
+    }
+
+    @Test
+    fun ocultarLaBarraSuperiorYSacarlaConElRaton() = runComposeUiTest {
+        val storage = MemoryConfigStorage()
+        abrir("barras.docx", storage)
+        onNodeWithText("Insertar").assertExists()
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Ver barra superior").performClick()
+        waitForIdle()
+        onNodeWithText("Insertar").assertDoesNotExist()
+        assertTrue(Regex("\"barraSuperior\"\\s*:\\s*false").containsMatchIn(storage.files["interfaz.json"]!!))
+        // El ratón en el borde de arriba la saca; al bajar al documento, se va.
+        val root = onAllNodes(isRoot()).onFirst()
+        root.performMouseInput { moveTo(Offset(width / 2f, 1f)) }
+        waitForIdle()
+        onNodeWithText("Insertar").assertExists()
+        root.performMouseInput { moveTo(Offset(width / 2f, height * 0.7f)) }
+        waitForIdle()
+        onNodeWithText("Insertar").assertDoesNotExist()
+    }
+
+    @Test
+    fun ocultarLaBarraInferiorYVolverAPonerla() = runComposeUiTest {
+        val storage = MemoryConfigStorage()
+        abrir("inferior.docx", storage)
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Ver barra inferior").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("Menú").assertDoesNotExist()
+        onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(Offset(width / 2f, height - 1f)) }
+        waitForIdle()
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Ver barra inferior").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("Menú").assertExists()
+        assertTrue(Regex("\"barraInferior\"\\s*:\\s*true").containsMatchIn(storage.files["interfaz.json"]!!))
+    }
+
+    @Test
+    fun elIndiceDelMenuLlevaAlTitulo() = runComposeUiTest {
+        abrir("indice.docx", MemoryConfigStorage())
+        val e = InstanceRegistry.allDocuments().first { it.name == "indice.docx" }.editor
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Segundo").performClick()
+        waitForIdle()
+        assertEquals(81, e.selection.focus.paragraph)
+    }
+
+    @Test
+    fun conElDedoQuedaElBotonSuelto() = runComposeUiTest {
+        val storage = MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"modoTactil\": true, \"barraInferior\": false }" }
+        abrir("dedo.docx", storage)
+        onNodeWithContentDescription("Menú").assertExists()
+    }
+
+    @Test
+    fun unMenuAbiertoNoDejaQueSeVayanLasBarras() {
+        val b = EdgeBars()
+        fun at(y: Float, dragging: Boolean = false) = b.pointerAt(y, 1000f, 4f, dragging, topHidden = true, bottomHidden = true)
+        b.topHeight = 100
+        at(2f, dragging = true)
+        assertFalse(b.topShown, "arrastrando no salen")
+        at(2f)
+        assertTrue(b.topShown)
+        at(90f)
+        assertTrue(b.topShown)
+        b.openMenus = 1
+        at(500f)
+        assertTrue(b.topShown)
+        b.openMenus = 0
+        at(500f)
+        assertFalse(b.topShown)
+        at(998f)
+        assertTrue(b.bottomShown)
+    }
+
+    @Test
+    fun visualizarNoEditaYVuelveDondeEstaba() {
+        val s = AppState(files, MemoryConfigStorage(), CoroutineScope(Dispatchers.Unconfined))
+        s.loadConfig()
+        val bytes = documento()
+        s.open(PickedFile("v.docx") { bytes })
+        val end = System.currentTimeMillis() + 10_000
+        while ((s.doc == null || s.busy) && System.currentTimeMillis() < end) Thread.sleep(20)
+        val e = s.editor!!
+        e.select(Selection(DocPos(3, 1)))
+        s.run("modoVisualizacion")
+        assertTrue(s.viewing)
+        assertNull(s.viewTarget)
+        // Nada edita; el índice mueve la página HTML y no el cursor.
+        s.run("negrita")
+        s.run("saltoPagina")
+        assertFalse(e.modified)
+        assertFalse(s.shownHandlers.getValue("negrita").enabled())
+        s.goToHeading(s.headings().last())
+        assertEquals("p81", s.viewTarget?.anchor)
+        // El zoom de lectura no cambia el del documento.
+        val zoom = s.zoom
+        s.shownZoom = 2f
+        assertEquals(zoom, s.zoom)
+        s.onBack()
+        assertFalse(s.viewing)
+        assertFalse(s.confirmExit)
+        assertEquals(DocPos(3, 1), e.selection.focus)
+    }
+}

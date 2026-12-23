@@ -196,6 +196,10 @@ data class UiConfig(
     /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
     val verticalScrollbar: Boolean = true,
     val horizontalScrollbar: Boolean = true,
+    /** Barras que se ven siempre (RF-063, menú ☰); las ocultas salen al llevar el ratón a su borde. */
+    val topBar: Boolean = true,
+    val toolBar: Boolean = true,
+    val bottomBar: Boolean = true,
     /** Cómo se ven los botones de la cinta (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
     val buttonMode: String = "icono",
     /** Revisor (RF-034): subrayar la ortografía y la gramática mientras se escribe, como en Word. */
@@ -224,6 +228,9 @@ data class UiConfig(
             "tamanoTextoBarraInferior" to statusTextSize,
             "barraDesplazamientoVertical" to verticalScrollbar,
             "barraDesplazamientoHorizontal" to horizontalScrollbar,
+            "barraSuperior" to topBar,
+            "barraHerramientas" to toolBar,
+            "barraInferior" to bottomBar,
             "modoBotones" to buttonMode,
             "revisarOrtografia" to spellCheck,
             "revisarGramatica" to grammarCheck,
@@ -283,6 +290,9 @@ data class UiConfig(
                     ?: throw ConfigException("\"barraDesplazamientoVertical\" debe ser true o false"),
                 horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
                     ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
+                topBar = (o["barraSuperior"] ?: d.topBar) as? Boolean ?: throw ConfigException("\"barraSuperior\" debe ser true o false"),
+                toolBar = (o["barraHerramientas"] ?: d.toolBar) as? Boolean ?: throw ConfigException("\"barraHerramientas\" debe ser true o false"),
+                bottomBar = (o["barraInferior"] ?: d.bottomBar) as? Boolean ?: throw ConfigException("\"barraInferior\" debe ser true o false"),
                 spellCheck = (o["revisarOrtografia"] ?: d.spellCheck) as? Boolean ?: throw ConfigException("\"revisarOrtografia\" debe ser true o false"),
                 grammarCheck = (o["revisarGramatica"] ?: d.grammarCheck) as? Boolean ?: throw ConfigException("\"revisarGramatica\" debe ser true o false"),
                 proofLanguage = (o["idiomaRevision"] ?: d.proofLanguage).asText("\"idiomaRevision\"").trim().ifEmpty { d.proofLanguage },

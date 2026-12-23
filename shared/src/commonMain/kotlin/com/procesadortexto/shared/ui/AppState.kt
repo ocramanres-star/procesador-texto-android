@@ -176,6 +176,7 @@ class AppState(
                 show(null)
             }
             contextMenuAt != null -> contextMenuAt = null
+            viewing -> toggleViewMode()
             cropMode -> endCrop()
             equationEdit != null -> cancelEquation()
             findOpen -> closeFind()
@@ -799,6 +800,7 @@ class AppState(
             previous.scrollOffset = listState.firstVisibleItemScrollOffset
         }
         contextMenuAt = null
+        viewTarget = null
         if (cropMode) endCrop()
         brushArmed = false
         styleBrushArmed = false
@@ -2272,6 +2274,11 @@ class AppState(
     fun goToHeading(h: DocxEditor.Heading) {
         val e = editor ?: return
         if (h.paragraph >= e.paragraphs.size) return
+        // En el modo visualización se mueve la página HTML; el cursor del documento se queda donde estaba.
+        if (viewing) {
+            showInView(h.paragraph)
+            return
+        }
         e.select(Selection(DocPos(h.paragraph, 0)))
         desiredX = null
         changed()
@@ -2298,6 +2305,70 @@ class AppState(
 
     /** Cuadro de números abierto (dividir celdas, ancho, alto, sangría), o null. */
     var numberPrompt by mutableStateOf<NumberPrompt?>(null)
+
+    // ---------------------------------------------------------- Modo visualización (RF-063)
+
+    private var viewMode by mutableStateOf(false)
+
+    /** Se está leyendo el documento en HTML, sin editarlo. */
+    val viewing: Boolean get() = viewMode && doc != null
+
+    /** Sitio de la página HTML al que ir. */
+    var viewTarget by mutableStateOf<HtmlTarget?>(null)
+        private set
+
+    /** Zoom del texto en el modo visualización; el del documento paginado ([zoom]) no cambia. */
+    private var viewZoom by mutableFloatStateOf(1f)
+
+    /** Zoom de lo que se está viendo: es el que mueve la barra inferior (RF-036). */
+    var shownZoom: Float
+        get() = if (viewing) viewZoom else zoom
+        set(value) {
+            if (viewing) viewZoom = value else zoom = value
+        }
+
+    private fun showInView(paragraph: Int) {
+        viewTarget = HtmlTarget(com.procesadortexto.shared.export.HtmlPage.paragraphId(paragraph), (viewTarget?.request ?: 0) + 1)
+    }
+
+    /** Pasa al modo visualización, por la página que se estaba viendo, o vuelve a la edición donde se dejó. */
+    fun toggleViewMode() {
+        val e = editor ?: return
+        if (viewing) {
+            viewMode = false
+            return
+        }
+        // Lo que esté a medias en el documento se cierra antes.
+        if (equationEdit != null) cancelEquation()
+        if (cropMode) endCrop()
+        if (findOpen) closeFind()
+        if (e.story != null) e.exitStory()
+        brushArmed = false
+        styleBrushArmed = false
+        contextMenuAt = null
+        viewMode = true
+        viewTarget = null
+        val page = listState.firstVisibleItemIndex
+        if (page > 0) e.pages.getOrNull(page)?.items?.firstNotNullOfOrNull { it as? CaretLine }?.let { showInView(it.paragraph) }
+        changed()
+    }
+
+    /** El documento como página HTML (se crea fuera del hilo de la interfaz). */
+    suspend fun htmlPage(d: OpenDocument): com.procesadortexto.shared.export.HtmlPage {
+        val fonts = DocumentFonts.catalog()
+        val e = d.editor
+        val levels = e.headings().associate { it.paragraph to it.level }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.procesadortexto.shared.export.HtmlExport(e.model, e.document, fonts, levels, d.name).build()
+        }
+    }
+
+    /** Botones de la cinta: en el modo visualización, los que editan se ven atenuados. */
+    val shownHandlers: Map<String, CommandHandler>
+        get() = if (viewing) viewHandlers else handlers
+    private val viewHandlers by lazy {
+        handlers.mapValues { (id, h) -> if (id in VIEW_COMMANDS) h else CommandHandler(enabled = { false }, checked = h.checked, menu = h.menu, text = h.text) }
+    }
 
     // ---------------------------------------------------------- Hipervínculos (RF-037, DOCX-008)
 
@@ -2795,9 +2866,14 @@ class AppState(
         m["saltoPagina"] = CommandHandler(enabled = ::canEdit) { editing { insertPageBreak() } }
         pageCommands(m)
         hyperlinkCommands(m)
-        m["zoom100"] = CommandHandler { zoom = 1f }
+        m["zoom100"] = CommandHandler { shownZoom = 1f }
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
+        // Menú ☰ (RF-063): barras a la vista y modo visualización.
+        m["verBarraSuperior"] = CommandHandler(checked = { ui.topBar }) { saveUi(ui.copy(topBar = !ui.topBar)) }
+        m["verBarraHerramientas"] = CommandHandler(checked = { ui.toolBar }) { saveUi(ui.copy(toolBar = !ui.toolBar)) }
+        m["verBarraInferior"] = CommandHandler(checked = { ui.bottomBar }) { saveUi(ui.copy(bottomBar = !ui.bottomBar)) }
+        m["modoVisualizacion"] = CommandHandler(enabled = hasDoc, checked = { viewing }) { toggleViewMode() }
         m["modoOscuro"] = CommandHandler(checked = { ui.dark }) { saveUi(ui.copy(dark = !ui.dark)) }
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
@@ -2905,6 +2981,10 @@ class AppState(
         if (h == null) {
             val info = CommandCatalog.info(id)
             show("${info?.label ?: id}: llegará en una fase posterior${info?.requirement?.let { " ($it)" } ?: ""}.")
+            return
+        }
+        if (viewing && id !in VIEW_COMMANDS) {
+            show("En el modo visualización no se puede editar. Para volver a la edición: ☰ > Modo visualización.")
             return
         }
         if (!h.enabled()) return
@@ -4146,6 +4226,14 @@ class AppState(
     }
 
     private companion object {
+        /** Comandos que no editan el documento: los únicos que funcionan en el modo visualización (RF-063). */
+        val VIEW_COMMANDS = setOf(
+            "modoVisualizacion", "verBarraSuperior", "verBarraHerramientas", "verBarraInferior", "nuevo", "nuevoDesdePlantilla", "abrir", "recientes",
+            "guardar", "guardarComo", "guardarComoPlantilla", "imprimirPdf", "exportarPdf", "imprimir", "historialVersiones", "opciones",
+            "archivosConfiguracion", "recargarConfiguracion", "panelNavegacion", "zoom100", "documentosAbiertos", "cambiarDocumento",
+            "cerrarDocumento", "nuevaVentana", "modoOscuro", "modoTactil", "pantallaCompleta",
+        )
+
         /** Texto que se deja en el portapapeles al copiar solo una imagen (para reconocerla al pegar). */
         const val IMAGE_MARK = "\uFFFC"
         /** Nombre de un documento nuevo, sin guardar todavía (RF-001). */
