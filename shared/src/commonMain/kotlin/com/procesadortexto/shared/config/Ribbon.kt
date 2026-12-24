@@ -164,6 +164,13 @@ class RibbonConfig(
     }
 }
 
+/** Lado de la ventana en el que se coloca una barra (RF-061); a los lados se pone en vertical. */
+enum class BarSide(val id: String) {
+    TOP("arriba"), BOTTOM("abajo"), LEFT("izquierda"), RIGHT("derecha");
+
+    val vertical: Boolean get() = this == LEFT || this == RIGHT
+}
+
 /** interfaz.json: apariencia de la interfaz (RF-045, RF-046, RF-048). */
 data class UiConfig(
     /** Fuente de los textos de la cinta e interfaz: "Sistema" o una familia incluida (Carlito, Liberation Sans…). */
@@ -205,6 +212,15 @@ data class UiConfig(
     val bottomBar: Boolean = true,
     /** Cómo se ven los botones de la cinta (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
     val buttonMode: String = "icono",
+    /** Filas de herramientas que puede ocupar como mucho la cinta (en vertical, columnas); no cuenta si hay [ribbonPerLine]. */
+    val ribbonRows: Int = 1,
+    /** Herramientas por línea dentro de cada grupo de la cinta, como mucho; 0 = manda [ribbonRows]. */
+    val ribbonPerLine: Int = 0,
+    /** Dónde va cada barra: la superior (barra rápida y pestañas), la de herramientas, las pestañas de documentos y la inferior. */
+    val topBarSide: BarSide = BarSide.TOP,
+    val toolBarSide: BarSide = BarSide.TOP,
+    val documentTabsSide: BarSide = BarSide.TOP,
+    val bottomBarSide: BarSide = BarSide.BOTTOM,
     /** Revisor (RF-034): subrayar la ortografía y la gramática mientras se escribe, como en Word. */
     val spellCheck: Boolean = true,
     val grammarCheck: Boolean = true,
@@ -235,11 +251,24 @@ data class UiConfig(
             "barraHerramientas" to toolBar,
             "barraInferior" to bottomBar,
             "modoBotones" to buttonMode,
+            "filasCinta" to ribbonRows,
+            "herramientasPorLinea" to ribbonPerLine,
+            "posicionBarraSuperior" to topBarSide.id,
+            "posicionBarraHerramientas" to toolBarSide.id,
+            "posicionPestanasDocumentos" to documentTabsSide.id,
+            "posicionBarraInferior" to bottomBarSide.id,
             "revisarOrtografia" to spellCheck,
             "revisarGramatica" to grammarCheck,
             "idiomaRevision" to proofLanguage,
         ),
     )
+
+    /** Herramientas por línea en un grupo de [count]: el máximo elegido, o las que hacen falta para no pasar de [ribbonRows] filas. */
+    fun toolsPerLine(count: Int, vertical: Boolean): Int = when {
+        ribbonPerLine > 0 -> ribbonPerLine
+        vertical -> ribbonRows
+        else -> (count + ribbonRows - 1) / ribbonRows
+    }.coerceAtLeast(1)
 
     /** Las opciones del cuadro Opciones como al instalar; lo demás (regla, recientes…) se conserva. */
     fun withDefaultOptions(): UiConfig {
@@ -247,12 +276,18 @@ data class UiConfig(
         return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
             historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
             verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode,
+            ribbonRows = d.ribbonRows, ribbonPerLine = d.ribbonPerLine, topBarSide = d.topBarSide, toolBarSide = d.toolBarSide,
+            documentTabsSide = d.documentTabsSide, bottomBarSide = d.bottomBarSide,
             spellCheck = d.spellCheck, grammarCheck = d.grammarCheck)
     }
 
     companion object {
         /** Word recuerda los 20 últimos símbolos. */
         const val MAX_RECENT_SYMBOLS = 20
+
+        /** Topes de las filas de la cinta y de las herramientas por línea. */
+        const val MAX_RIBBON_ROWS = 6
+        const val MAX_PER_LINE = 20
 
         /** Modos de los botones de la cinta (RF-061). */
         val BUTTON_MODES = listOf("icono", "iconoTexto", "texto")
@@ -265,6 +300,10 @@ data class UiConfig(
                 val n = (v as? Double)?.toFloat() ?: throw ConfigException("\"$key\" debe ser un número")
                 if (n !in range) throw ConfigException("\"$key\" debe estar entre ${range.start.toInt()} y ${range.endInclusive.toInt()}")
                 return n
+            }
+            fun side(key: String, def: BarSide): BarSide {
+                val v = o[key] ?: return def
+                return BarSide.entries.firstOrNull { it.id == v } ?: throw ConfigException("\"$key\" debe ser uno de: ${BarSide.entries.joinToString(", ") { it.id }}")
             }
             val tema = (o["tema"] ?: "claro").asText("\"tema\"")
             if (tema != "claro" && tema != "oscuro") throw ConfigException("\"tema\" debe ser \"claro\" u \"oscuro\"")
@@ -296,6 +335,12 @@ data class UiConfig(
                 topBar = (o["barraSuperior"] ?: d.topBar) as? Boolean ?: throw ConfigException("\"barraSuperior\" debe ser true o false"),
                 toolBar = (o["barraHerramientas"] ?: d.toolBar) as? Boolean ?: throw ConfigException("\"barraHerramientas\" debe ser true o false"),
                 bottomBar = (o["barraInferior"] ?: d.bottomBar) as? Boolean ?: throw ConfigException("\"barraInferior\" debe ser true o false"),
+                ribbonRows = num("filasCinta", d.ribbonRows.toFloat(), 1f..MAX_RIBBON_ROWS.toFloat()).toInt(),
+                ribbonPerLine = num("herramientasPorLinea", d.ribbonPerLine.toFloat(), 0f..MAX_PER_LINE.toFloat()).toInt(),
+                topBarSide = side("posicionBarraSuperior", d.topBarSide),
+                toolBarSide = side("posicionBarraHerramientas", d.toolBarSide),
+                documentTabsSide = side("posicionPestanasDocumentos", d.documentTabsSide),
+                bottomBarSide = side("posicionBarraInferior", d.bottomBarSide),
                 spellCheck = (o["revisarOrtografia"] ?: d.spellCheck) as? Boolean ?: throw ConfigException("\"revisarOrtografia\" debe ser true o false"),
                 grammarCheck = (o["revisarGramatica"] ?: d.grammarCheck) as? Boolean ?: throw ConfigException("\"revisarGramatica\" debe ser true o false"),
                 proofLanguage = (o["idiomaRevision"] ?: d.proofLanguage).asText("\"idiomaRevision\"").trim().ifEmpty { d.proofLanguage },

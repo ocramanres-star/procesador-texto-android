@@ -2,6 +2,8 @@ package com.procesadortexto.shared.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.IntSize
+import com.procesadortexto.shared.config.BarSide
 import com.procesadortexto.shared.App
 import com.procesadortexto.shared.FileAccess
 import com.procesadortexto.shared.PickedFile
@@ -103,22 +105,22 @@ class MenuVisualizacionTest {
     @Test
     fun unMenuAbiertoNoDejaQueSeVayanLasBarras() {
         val b = EdgeBars()
-        fun at(y: Float, dragging: Boolean = false) = b.pointerAt(y, 1000f, 4f, dragging, topHidden = true, bottomHidden = true)
-        b.topHeight = 100
+        fun at(y: Float, dragging: Boolean = false) = b.pointerAt(Offset(500f, y), IntSize(1000, 1000), 4f, dragging, setOf(BarSide.TOP, BarSide.BOTTOM))
+        b.thickness[BarSide.TOP.ordinal] = 100
         at(2f, dragging = true)
-        assertFalse(b.topShown, "arrastrando no salen")
+        assertFalse((BarSide.TOP in b.shown), "arrastrando no salen")
         at(2f)
-        assertTrue(b.topShown)
+        assertTrue((BarSide.TOP in b.shown))
         at(90f)
-        assertTrue(b.topShown)
+        assertTrue((BarSide.TOP in b.shown))
         b.openMenus = 1
         at(500f)
-        assertTrue(b.topShown)
+        assertTrue((BarSide.TOP in b.shown))
         b.openMenus = 0
         at(500f)
-        assertFalse(b.topShown)
+        assertFalse((BarSide.TOP in b.shown))
         at(998f)
-        assertTrue(b.bottomShown)
+        assertTrue((BarSide.BOTTOM in b.shown))
     }
 
     /** Al entrar en la visualización no queda ninguna barra, y al volver están como antes. */

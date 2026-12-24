@@ -29,6 +29,9 @@ import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.commands.CommandCatalog
 import com.procesadortexto.shared.commands.CommandHandler
 import com.procesadortexto.shared.commands.MenuOption
+import com.procesadortexto.shared.config.ButtonPlace
+import com.procesadortexto.shared.config.RibbonConfig
+import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.AppConfig
 import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.DeadKeyComposer
@@ -157,6 +160,9 @@ class AppState(
     var viewportHeight = 0f
     var fitWidthPending by mutableStateOf(false)
     var optionsOpen by mutableStateOf(false)
+
+    /** Pestaña con la que se abre el cuadro Opciones. */
+    var optionsTab by mutableStateOf(OptionsTab.APPEARANCE)
     /** Cuadro "Insertar tabla" (RF-011) abierto. */
     var insertTableOpen by mutableStateOf(false)
 
@@ -569,6 +575,40 @@ class AppState(
             show("No se ha podido cambiar $name: ${e.message}", true)
             false
         }
+    }
+
+    // ------------------------------------------------------------ Personalizar la cinta (RF-061)
+
+    /** Cambia la cinta con [change], lo escribe en cinta.json y lo aplica en todas las ventanas. */
+    fun editRibbon(change: (RibbonConfig) -> RibbonConfig) {
+        val old = config.ribbon
+        val new = change(old)
+        if (new !== old) editConfigText(AppConfig.CINTA) { RibbonEdit.write(it, new) }
+    }
+
+    /** Vuelve a poner la barra rápida, las pestañas y los grupos de fábrica; los iconos elegidos se conservan. */
+    fun restoreRibbon() {
+        val factory = RibbonEdit.factory()
+        editConfigText(AppConfig.CINTA) { text ->
+            // Un archivo estropeado a mano no se puede cambiar por partes: se escribe el de fábrica entero.
+            val whole = runCatching { RibbonConfig.parse(Json.parse(text)) }.isFailure
+            RibbonEdit.write(if (whole) com.procesadortexto.shared.config.Defaults.CINTA else text, factory)
+        }
+    }
+
+    override fun inQuickAccess(command: String): Boolean = command in config.ribbon.quickAccess
+
+    override fun canMoveButton(place: ButtonPlace, forward: Boolean): Boolean = RibbonEdit.canShift(config.ribbon, place, forward)
+
+    override fun moveButton(place: ButtonPlace, forward: Boolean) = editRibbon { RibbonEdit.shift(it, place, forward) }
+
+    override fun removeButton(place: ButtonPlace) = editRibbon { RibbonEdit.remove(it, place) }
+
+    override fun toggleQuickAccess(command: String) = editRibbon { RibbonEdit.toggleQuick(it, command) }
+
+    override fun openRibbonOptions() {
+        optionsTab = OptionsTab.RIBBON
+        optionsOpen = true
     }
 
     /** Pone el icono [source] a [command] en la sección "iconos" de cinta.json (RF-061). */
@@ -2841,7 +2881,10 @@ class AppState(
                 (if (list.isNotEmpty()) listOf(MenuOption("Borrar la lista de recientes…") { confirmClearRecents = true }) else emptyList())
                 .ifEmpty { listOf(MenuOption("(ninguno todavía)") {}) }
         })
-        m["opciones"] = CommandHandler { optionsOpen = true }
+        m["opciones"] = CommandHandler {
+            optionsTab = OptionsTab.APPEARANCE
+            optionsOpen = true
+        }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
         m["archivosConfiguracion"] = CommandHandler { configFilesDialog = true }
         // Documentos en pestañas (RF-044) y ventanas (RF-051).

@@ -19,6 +19,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.procesadortexto.shared.config.BarSide
+import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.UiConfig
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +43,11 @@ import kotlin.math.roundToInt
 /** Familias que se pueden elegir para la interfaz (RF-046): la del sistema o una de las incluidas. */
 val UI_FONTS = listOf("Sistema", "Carlito", "Caladea", "Liberation Sans", "Liberation Serif")
 
+/** Pestañas del cuadro Opciones. */
+enum class OptionsTab(val label: String) {
+    APPEARANCE("Apariencia"), BARS("Barras"), RIBBON("Cinta"), USE("Uso"), PROOFING("Revisión"), NOTICES("Avisos"), FILES("Archivos")
+}
+
 /**
  * Archivo > Opciones (RF-046, RF-024, RF-045, RF-048), en pestañas: lo mismo que se puede
  * cambiar a mano en interfaz.json y teclado.json. Cada cambio se ve al momento; Aceptar lo
@@ -50,7 +59,9 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     val savedLayout = remember { state.config.keyboard.active }
     var ui by remember { mutableStateOf(saved) }
     var layout by remember { mutableStateOf(savedLayout) }
-    var tab by remember { mutableStateOf(0) }
+    val tab = state.optionsTab
+    // La pestaña Cinta se guarda a cada cambio; Cancelar la deja como estaba al abrir.
+    val savedRibbon = remember { state.config.ribbon }
     var confirmRestore by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var historyBytes by remember { mutableStateOf(state.historySize()) }
@@ -76,7 +87,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     }
     if (confirmRestore) ConfirmDialog(
         title = "Restaurar valores predeterminados",
-        message = "Todas las opciones volverán a sus valores de fábrica. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
+        message = "Todas las opciones volverán a sus valores de fábrica, menos las herramientas de la cinta, que se restauran en la pestaña Cinta. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
         confirmLabel = "Restaurar",
         onConfirm = {
             confirmRestore = false
@@ -93,12 +104,15 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     val cancel = {
         state.previewUi(null)
         if (state.config.keyboard.active != savedLayout) state.setKeyboardLayout(savedLayout)
+        state.editRibbon { r -> if (RibbonEdit.sameButtons(r, savedRibbon)) r else savedRibbon }
         onClose()
     }
     MovableDialog(
         title = "Opciones",
         onDismiss = cancel,
         onConfirm = accept,
+        // Más ancho para las dos listas de la cinta.
+        maxWidth = if (tab == OptionsTab.RIBBON) 760 else 560,
         buttons = {
             // Ocram (2026-12-11): se pregunta antes de restaurar.
             TextButton(onClick = { confirmRestore = true }) { Text("Restaurar predeterminados", maxLines = 1) }
@@ -106,13 +120,13 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
             TextButton(onClick = accept) { Text("Aceptar") }
         },
     ) {
-        PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-            for ((i, name) in listOf("Apariencia", "Uso", "Revisión", "Avisos", "Archivos").withIndex()) {
-                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(name, maxLines = 1, softWrap = false) })
+        PrimaryScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 0.dp) {
+            for (t in OptionsTab.entries) {
+                Tab(selected = tab == t, onClick = { state.optionsTab = t }, text = { Text(t.label, maxLines = 1, softWrap = false) })
             }
         }
         when (tab) {
-            0 -> {
+            OptionsTab.APPEARANCE -> {
                 OptionGroup("General", first = true) {
                     FontMenu(ui.font) { preview(ui.copy(font = it)) }
                     OptionCheck("Modo oscuro (el documento se sigue viendo en blanco)", ui.dark) { preview(ui.copy(dark = it)) }
@@ -129,7 +143,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                     OptionSlider("Tamaño del texto: ${ui.textSize.roundToInt()}", ui.textSize, 8f..28f) { preview(ui.copy(textSize = it.roundToInt().toFloat())) }
                     OptionSlider("Tamaño de los botones: ${ui.buttonSize.roundToInt()}", ui.buttonSize, 20f..72f) { preview(ui.copy(buttonSize = it.roundToInt().toFloat())) }
                     OptionSlider("Tamaño de los iconos: ${ui.iconSize.roundToInt()}", ui.iconSize, 10f..36f) { preview(ui.copy(iconSize = it.roundToInt().toFloat())) }
-                    Text("Clic derecho o pulsación larga en una herramienta para cambiar su icono o su atajo.", style = MaterialTheme.typography.bodySmall)
+                    Text("Clic derecho o pulsación larga en una herramienta para cambiar su sitio, su icono o su atajo.", style = MaterialTheme.typography.bodySmall)
                 }
                 OptionGroup("Barra inferior") {
                     OptionSlider("Tamaño de la barra: ${ui.statusScale.roundToInt()} %", ui.statusScale, 50f..200f) { preview(ui.copy(statusScale = (it / 5f).roundToInt() * 5f)) }
@@ -140,7 +154,9 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                     OptionCheck("Horizontal", ui.horizontalScrollbar) { preview(ui.copy(horizontalScrollbar = it)) }
                 }
             }
-            1 -> {
+            OptionsTab.BARS -> BarOptions(ui, ::preview)
+            OptionsTab.RIBBON -> RibbonOptions(state)
+            OptionsTab.USE -> {
                 OptionGroup("Pantalla táctil", first = true) {
                     OptionCheck("Modo táctil: botones grandes y teclado en pantalla", ui.touchMode) { preview(ui.copy(touchMode = it)) }
                 }
@@ -152,18 +168,18 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                     }
                 }
             }
-            2 -> {
+            OptionsTab.PROOFING -> {
                 OptionCheck("Revisar la ortografía mientras se escribe (subrayado rojo)", ui.spellCheck) { preview(ui.copy(spellCheck = it)) }
                 OptionCheck("Marcar gramática, puntuación y espacios mientras se escribe (doble línea azul)", ui.grammarCheck) { preview(ui.copy(grammarCheck = it)) }
                 Text("Clic derecho en una palabra marcada: sugerencias, Omitir y Agregar al diccionario.", style = MaterialTheme.typography.bodySmall)
             }
-            3 -> {
+            OptionsTab.NOTICES -> {
                 val secs = ui.noticeSeconds.roundToInt()
                 Text(if (secs == 0) "Los avisos se quedan hasta cerrarlos" else "Los avisos se van solos a los $secs s")
                 Slider(ui.noticeSeconds, { preview(ui.copy(noticeSeconds = it.roundToInt().toFloat())) }, valueRange = 0f..30f)
                 Text("Los errores se quedan siempre hasta cerrarlos.", style = MaterialTheme.typography.bodySmall)
             }
-            else -> {
+            OptionsTab.FILES -> {
                 OptionGroup("Historial de versiones", first = true) {
                     Text("Se guardan las ${ui.historyVersions} últimas copias de cada documento")
                     Slider(ui.historyVersions.toFloat(), { preview(ui.copy(historyVersions = it.roundToInt().coerceAtLeast(1))) }, valueRange = 1f..100f)
@@ -186,6 +202,49 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Opciones > Barras (RF-061): dónde va cada barra y cómo se reparten las herramientas en la cinta. */
+@Composable
+private fun BarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+    OptionGroup("Posición de cada barra", first = true) {
+        BarSideRow("Barra superior (Archivo, Inicio…)", ui.topBarSide) { preview(ui.copy(topBarSide = it)) }
+        BarSideRow("Barra de herramientas", ui.toolBarSide) { preview(ui.copy(toolBarSide = it)) }
+        BarSideRow("Pestañas de los documentos", ui.documentTabsSide) { preview(ui.copy(documentTabsSide = it)) }
+        BarSideRow("Barra inferior (página y zoom)", ui.bottomBarSide) { preview(ui.copy(bottomBarSide = it)) }
+        Text("A la izquierda o a la derecha, la barra se pone en vertical.", style = MaterialTheme.typography.bodySmall)
+    }
+    OptionGroup("Reparto de las herramientas") {
+        val byLine = ui.ribbonPerLine > 0
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(selected = !byLine, onClick = { preview(ui.copy(ribbonPerLine = 0)) }, label = { Text("Máximo de filas", maxLines = 1, softWrap = false) })
+            FilterChip(
+                selected = byLine, onClick = { if (!byLine) preview(ui.copy(ribbonPerLine = DEFAULT_PER_LINE)) },
+                label = { Text("Máximo por línea en cada grupo", maxLines = 1, softWrap = false) },
+            )
+        }
+        if (byLine) OptionSlider("Herramientas por línea en cada grupo: ${ui.ribbonPerLine}", ui.ribbonPerLine.toFloat(), 1f..UiConfig.MAX_PER_LINE.toFloat()) {
+            preview(ui.copy(ribbonPerLine = it.roundToInt()))
+        } else OptionSlider("Filas de la cinta (columnas, si está en vertical): ${ui.ribbonRows}", ui.ribbonRows.toFloat(), 1f..UiConfig.MAX_RIBBON_ROWS.toFloat()) {
+            preview(ui.copy(ribbonRows = it.roundToInt()))
+        }
+    }
+}
+
+/** Herramientas por línea al elegir ese reparto por primera vez. */
+private const val DEFAULT_PER_LINE = 5
+
+/** Los cuatro lados de la ventana para una barra. */
+@Composable
+private fun BarSideRow(label: String, side: BarSide, onChoose: (BarSide) -> Unit) {
+    Text(label)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (s in BarSide.entries) FilterChip(
+            selected = s == side, onClick = { onChoose(s) },
+            modifier = Modifier.semantics { contentDescription = "$label: ${s.id}" },
+            label = { Text(s.id.replaceFirstChar { it.uppercase() }, maxLines = 1, softWrap = false) },
+        )
     }
 }
 

@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenu
@@ -57,16 +62,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.procesadortexto.shared.commands.CommandCatalog
 import com.procesadortexto.shared.commands.CommandHandler
+import com.procesadortexto.shared.config.ButtonPlace
 import com.procesadortexto.shared.config.RibbonConfig
 import com.procesadortexto.shared.config.ShortcutConfig
 import com.procesadortexto.shared.config.UiConfig
 
 /**
  * Cinta de pestañas como la de Word (RF-015, RF-016), construida desde cinta.json: cada
- * botón solo nombra un comando (RNF-012). Todo va en una sola línea con desplazamiento
- * horizontal, para que no se descoloque con la letra grande del sistema ni en vertical
+ * botón solo nombra un comando (RNF-012). Los grupos van en una sola línea con desplazamiento,
+ * para que no se descoloque con la letra grande del sistema ni en vertical
  * (RF-046, RF-050). Los comandos de fases posteriores se ven atenuados.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Ribbon(
     ribbon: RibbonConfig,
@@ -91,131 +98,195 @@ fun Ribbon(
     showTools: Boolean = true,
     /** Clic en una pestaña (con la barra de herramientas oculta, la enseña). */
     onTab: () -> Unit = {},
+    /** A un lado de la ventana: los botones, las pestañas y los grupos van de arriba abajo (RF-061). */
+    vertical: Boolean = false,
 ) {
     val tabs = ribbon.tabs.filter { it.context == null || it.context in contexts }
-    var selected = tabs.indexOfFirst { it.name == (selectedTab.value ?: tabs.getOrNull(1)?.name) }
+    var selected = tabs.indexOfFirst { it.name == selectedTab.value }
     if (selected < 0) {
         // La pestaña elegida era de contexto y ya no se ve (el cursor salió de la tabla): Inicio.
-        selected = 1.coerceAtMost(tabs.size - 1)
+        selected = tabs.indexOfFirst { it.name == "Inicio" }.let { if (it >= 0) it else 1.coerceAtMost(tabs.size - 1) }
     }
     val textStyle = TextStyle(fontFamily = font, fontSize = ui.textSize.sp)
     val buttonHeight = if (ui.touchMode) maxOf(ui.buttonSize, 48f) else ui.buttonSize
     val colors = MaterialTheme.colorScheme
-    // La barra de arriba (barra rápida, pestañas y nombre) y la cinta de herramientas se deslizan
-    // cada una por su cuenta, y solo si no caben en la ventana; el botón de pantalla completa se
-    // queda fijo a la derecha (Ocram, 2026-12-15).
-    Column(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
-        if (showTop) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
-        val full = maxWidth
-        Row(
-            Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    @Composable
+    fun quickButtons() {
+        ribbon.quickAccess.forEachIndexed { i, id ->
+            RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer, ButtonPlace.quick(i), vertical, compact = true)
+        }
+    }
+
+    @Composable
+    fun tabNames() {
+        tabs.forEachIndexed { i, tab ->
+            val active = i == selected
+            Text(
+                tab.name,
+                style = textStyle.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Normal),
+                color = if (active) colors.primary else colors.onSurfaceVariant,
+                maxLines = if (vertical) 3 else 1,
+                softWrap = vertical,
+                modifier = (if (vertical) Modifier.fillMaxWidth() else Modifier)
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable {
+                        selectedTab.value = tab.name
+                        onTab()
+                    }
+                    .background(if (active) colors.surface else colors.surfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp),
+            )
+        }
+        // Dentro de una ecuación (RF-021): junto a la última pestaña, abrir o cerrar los símbolos de ecuación.
+        if ("ecuacion" in contexts && handlers["panelSimbolos"] != null) {
+            val on = version.let { handlers["panelSimbolos"]?.checked?.invoke() == true }
+            val tint = if (on) colors.primary else colors.onSurfaceVariant
             Row(
+                Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onCommand("panelSimbolos") }
+                    .background(if (on) colors.surface else colors.surfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = if (ui.buttonMode == "iconoTexto") 2.dp else if (ui.touchMode) 12.dp else 6.dp)
+                    .semantics { contentDescription = if (on) "Cerrar los símbolos de ecuación" else "Abrir los símbolos de ecuación" },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (id in ribbon.quickAccess) {
-                    RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer, compact = true)
-                }
-                Box(Modifier.width(8.dp))
-                tabs.forEachIndexed { i, tab ->
-                    val active = i == selected
-                    Text(
-                        tab.name,
-                        style = textStyle.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Normal),
-                        color = if (active) colors.primary else colors.onSurfaceVariant,
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (ui.buttonMode != "texto") FlatIcon("panelSimbolos", ui.iconSize.dp, color = tint)
+                    if (ui.buttonMode != "icono") Text(
+                        "Símbolos",
+                        style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
+                        color = tint,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable {
-                                selectedTab.value = tab.name
-                                onTab()
-                            }
-                            .background(if (active) colors.surface else colors.surfaceVariant)
-                            .padding(horizontal = 10.dp, vertical = if (ui.touchMode) 12.dp else 6.dp),
                     )
                 }
-                // Dentro de una ecuación (RF-021): junto a la última pestaña, abrir o cerrar los símbolos de ecuación.
-                if ("ecuacion" in contexts && handlers["panelSimbolos"] != null) {
-                    val on = version.let { handlers["panelSimbolos"]?.checked?.invoke() == true }
-                    val tint = if (on) colors.primary else colors.onSurfaceVariant
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { onCommand("panelSimbolos") }
-                            .background(if (on) colors.surface else colors.surfaceVariant)
-                            .padding(horizontal = 10.dp, vertical = if (ui.buttonMode == "iconoTexto") 2.dp else if (ui.touchMode) 12.dp else 6.dp)
-                            .semantics { contentDescription = if (on) "Cerrar los símbolos de ecuación" else "Abrir los símbolos de ecuación" },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (ui.buttonMode != "texto") FlatIcon("panelSimbolos", ui.iconSize.dp, color = tint)
-                            if (ui.buttonMode != "icono") Text(
-                                "Símbolos",
-                                style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal),
-                                color = tint,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-            // El nombre no se pulsa: va tras una línea vertical y en un tono más suave (Ocram, 2026-12-23).
-            BarDivider(ui.textSize.dp * 1.6f)
-            Text(
-                title,
-                style = textStyle,
-                color = colors.onSurfaceVariant.copy(alpha = 0.72f),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 220.dp).padding(horizontal = 8.dp),
-            )
             }
         }
-        }
-        // A la derecha del todo, fijo: pantalla completa sí o no (RF-060).
+    }
+
+    @Composable
+    fun documentName(modifier: Modifier) = Text(
+        title,
+        style = textStyle,
+        color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+        maxLines = if (vertical) 3 else 1,
+        softWrap = vertical,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+
+    // Fijo al final de la barra: pantalla completa sí o no (RF-060).
+    @Composable
+    fun fullScreen() {
         if (handlers["pantallaCompleta"] != null) FullScreenButton(
             on = version.let { handlers["pantallaCompleta"]?.checked?.invoke() == true },
             size = if (ui.touchMode) 40.dp else 28.dp,
             color = colors.onSurfaceVariant,
         ) { onCommand("pantallaCompleta") }
-        }
-        // Grupos de la pestaña elegida.
-        val tab = tabs[selected]
-        if (showTools) Row(
-            Modifier.fillMaxWidth().background(colors.surface).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            tab.groups.forEachIndexed { gi, group ->
-                if (gi > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(
-                    when (ui.buttonMode) {
-                        "icono" -> buttonHeight.dp
-                        "iconoTexto" -> maxOf(buttonHeight, ui.iconSize + ui.textSize * 1.4f + 4f).dp + 14.dp
-                        else -> buttonHeight.dp + 14.dp
-                    },
-                ).background(colors.outlineVariant))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                        for (id in group.commands) RibbonButton(id, handlers[id], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer)
-                    }
-                    // En "solo iconos" no hay más texto que el de las pestañas (Ocram, 2026-12-23).
-                    if (ui.buttonMode != "icono") Text(
-                        group.name,
-                        style = textStyle.copy(fontSize = (ui.textSize * 0.8f).sp),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
+    }
+
+    /** Botones de un grupo, repartidos en líneas según lo elegido en Opciones > Barras. */
+    @Composable
+    fun groupButtons(tabIndex: Int, groupIndex: Int, commands: List<String>) {
+        val perLine = ui.toolsPerLine(commands.size, vertical)
+        Column(horizontalAlignment = if (vertical) Alignment.CenterHorizontally else Alignment.Start, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            commands.indices.chunked(perLine).forEach { line ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    for (i in line) RibbonButton(
+                        commands[i], handlers[commands[i]], shortcuts, ui, textStyle, buttonHeight, version, onCommand, ribbon.icons, iconFiles, customizer,
+                        ButtonPlace(tabIndex, groupIndex, i), vertical,
                     )
                 }
             }
         }
     }
+
+    @Composable
+    fun groupName(name: String) = Text(
+        name,
+        style = textStyle.copy(fontSize = (ui.textSize * 0.8f).sp),
+        color = colors.onSurfaceVariant,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+    )
+
+    val tab = tabs[selected]
+    val tabIndex = ribbon.tabs.indexOf(tab)
+    // Un grupo sin botones (recién creado en Opciones > Cinta) no se ve.
+    val groups = tab.groups.withIndex().filter { it.value.commands.isNotEmpty() }
+    if (vertical) {
+        Row(modifier.fillMaxHeight().background(colors.surfaceVariant)) {
+            if (showTop) Column(Modifier.fillMaxHeight().width((ui.textSize * 8.5f).dp).padding(vertical = 4.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { quickButtons() }
+                BarLine()
+                Column(Modifier.weight(1f).fillMaxWidth().mouseScroll(vertical = true)) { tabNames() }
+                // El nombre no se pulsa: va tras una línea y en un tono más suave (Ocram, 2026-12-23).
+                BarLine()
+                documentName(Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+                Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp)) { fullScreen() }
+            }
+            if (showTools) Column(
+                Modifier.fillMaxHeight().widthIn(max = 280.dp).background(colors.surface).mouseScroll(vertical = true).padding(horizontal = 2.dp, vertical = 4.dp)
+                    .width(IntrinsicSize.Max),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                groups.forEachIndexed { k, (gi, group) ->
+                    if (k > 0) BarLine()
+                    groupButtons(tabIndex, gi, group.commands)
+                    if (ui.buttonMode != "icono") groupName(group.name)
+                }
+            }
+        }
+        return
+    }
+    // La barra de arriba (barra rápida, pestañas y nombre) y la cinta de herramientas se deslizan
+    // cada una por su cuenta, y solo si no caben en la ventana; el botón de pantalla completa se
+    // queda fijo a la derecha (Ocram, 2026-12-15).
+    Column(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
+        if (showTop) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
+                val full = maxWidth
+                Row(
+                    Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        quickButtons()
+                        Box(Modifier.width(8.dp))
+                        tabNames()
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // El nombre no se pulsa: va tras una línea vertical y en un tono más suave (Ocram, 2026-12-23).
+                        BarDivider(ui.textSize.dp * 1.6f)
+                        documentName(Modifier.widthIn(max = 220.dp).padding(horizontal = 8.dp))
+                    }
+                }
+            }
+            fullScreen()
+        }
+        // Grupos de la pestaña elegida.
+        if (showTools) Row(
+            Modifier.fillMaxWidth().background(colors.surface).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp).height(IntrinsicSize.Max),
+            verticalAlignment = Alignment.Top,
+        ) {
+            groups.forEachIndexed { k, (gi, group) ->
+                if (k > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).fillMaxHeight().background(colors.outlineVariant))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    groupButtons(tabIndex, gi, group.commands)
+                    // En "solo iconos" no hay más texto que el de las pestañas (Ocram, 2026-12-23).
+                    if (ui.buttonMode != "icono") groupName(group.name)
+                }
+            }
+        }
+    }
+}
+
+/** Línea horizontal que separa las partes de una barra vertical. */
+@Composable
+internal fun BarLine() {
+    Box(Modifier.padding(vertical = 5.dp, horizontal = 4.dp).fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
 }
 
 /** Línea vertical que separa las partes de una barra. */
@@ -252,15 +323,15 @@ private fun FullScreenButton(on: Boolean, size: androidx.compose.ui.unit.Dp, col
 }
 
 /**
- * Desplazamiento horizontal de la cinta (RF-053): con el dedo, con la rueda del ratón (sin
+ * Desplazamiento de la cinta (RF-053), horizontal o, puesta a un lado, [vertical]: con el dedo, con la rueda del ratón (sin
  * mover el documento) y manteniendo pulsado el botón central y arrastrando, sin que al soltar
  * se pulse ningún botón. Funciona igual con el modo táctil activado o no.
  */
 @Composable
-internal fun Modifier.mouseScroll(): Modifier {
+internal fun Modifier.mouseScroll(vertical: Boolean = false): Modifier {
     val state = rememberScrollState()
     return this
-        .pointerInput(state) {
+        .pointerInput(state, vertical) {
             awaitPointerEventScope {
                 while (true) {
                     // Paso inicial: la cinta ve el ratón antes que sus botones.
@@ -282,7 +353,7 @@ internal fun Modifier.mouseScroll(): Modifier {
                             while (true) {
                                 val e = awaitPointerEvent(PointerEventPass.Initial)
                                 val c = e.changes.firstOrNull { it.id == change.id } ?: break
-                                state.dispatchRawDelta(last.x - c.position.x)
+                                state.dispatchRawDelta(if (vertical) last.y - c.position.y else last.x - c.position.x)
                                 last = c.position
                                 e.changes.forEach { it.consume() }
                                 if (!e.buttons.isTertiaryPressed || !c.pressed) break
@@ -292,7 +363,7 @@ internal fun Modifier.mouseScroll(): Modifier {
                 }
             }
         }
-        .horizontalScroll(state)
+        .then(if (vertical) Modifier.verticalScroll(state) else Modifier.horizontalScroll(state))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -309,6 +380,8 @@ private fun RibbonButton(
     icons: Map<String, String>,
     iconFiles: Map<String, ByteArray>,
     customizer: ButtonCustomizer?,
+    place: ButtonPlace,
+    vertical: Boolean,
     compact: Boolean = false,
 ) {
     val info = CommandCatalog.info(id)
@@ -390,6 +463,7 @@ private fun RibbonButton(
                         color = colors.onSurface,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         // La fuente y el tamaño ocupan siempre lo mismo para que la cinta no salte.
                         modifier = if (dynamicText == null) Modifier else Modifier.widthIn(min = (textStyle.fontSize.value * if (id == "fuente") 5.5f else 2f).dp),
                     )
@@ -410,7 +484,7 @@ private fun RibbonButton(
                 }
             }
             if (menuOpen || customizeOpen) KeepBarsOpen()
-            if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, textStyle) { customizeOpen = false }
+            if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, place, vertical, textStyle) { customizeOpen = false }
             if (menu != null) {
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     for (option in menu()) {
@@ -483,25 +557,42 @@ interface ButtonCustomizer {
     fun iconIsCustom(command: String): Boolean
     fun shortcutIsDefault(command: String): Boolean
     fun customize(command: String, action: ButtonAction)
+
+    /** Personalizar la cinta: mover, quitar y barra rápida; [place] es el sitio del botón pulsado. */
+    fun inQuickAccess(command: String): Boolean
+    fun canMoveButton(place: ButtonPlace, forward: Boolean): Boolean
+    fun moveButton(place: ButtonPlace, forward: Boolean)
+    fun removeButton(place: ButtonPlace)
+    fun toggleQuickAccess(command: String)
+    fun openRibbonOptions()
 }
 
 enum class ButtonAction { CHANGE_ICON, RESTORE_ICON, CHANGE_SHORTCUT, REMOVE_SHORTCUT, RESTORE_SHORTCUT }
 
-/** Menú de clic derecho o pulsación larga de una herramienta: su icono y su atajo (RF-061). */
+/** Menú de clic derecho o pulsación larga de una herramienta: su sitio en la cinta, su icono y su atajo (RF-061). */
 @Composable
-private fun ButtonMenu(id: String, label: String, shortcut: String?, c: ButtonCustomizer, textStyle: TextStyle, onClose: () -> Unit) {
+private fun ButtonMenu(id: String, label: String, shortcut: String?, c: ButtonCustomizer, place: ButtonPlace, vertical: Boolean, textStyle: TextStyle, onClose: () -> Unit) {
     DropdownMenu(expanded = true, onDismissRequest = onClose) {
         Text(label, style = textStyle.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
         HorizontalDivider()
         @Composable
-        fun item(text: String, action: ButtonAction, enabled: Boolean = true) = DropdownMenuItem(
+        fun item(text: String, enabled: Boolean = true, action: () -> Unit) = DropdownMenuItem(
             text = { Text(text, style = textStyle, maxLines = 1, softWrap = false) },
             enabled = enabled,
             onClick = {
                 onClose()
-                c.customize(id, action)
+                action()
             },
         )
+
+        @Composable
+        fun item(text: String, action: ButtonAction, enabled: Boolean = true) = item(text, enabled) { c.customize(id, action) }
+        item(if (vertical) "Mover hacia arriba" else "Mover a la izquierda", c.canMoveButton(place, false)) { c.moveButton(place, false) }
+        item(if (vertical) "Mover hacia abajo" else "Mover a la derecha", c.canMoveButton(place, true)) { c.moveButton(place, true) }
+        if (!place.isQuick) item("Quitar de la cinta") { c.removeButton(place) }
+        item(if (c.inQuickAccess(id)) "Quitar de la barra rápida" else "Añadir a la barra rápida") { c.toggleQuickAccess(id) }
+        item("Personalizar la cinta…") { c.openRibbonOptions() }
+        HorizontalDivider()
         item("Cambiar icono…", ButtonAction.CHANGE_ICON)
         item("Restaurar icono", ButtonAction.RESTORE_ICON, c.iconIsCustom(id))
         HorizontalDivider()

@@ -3,6 +3,7 @@ package com.procesadortexto.shared.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Surface
@@ -16,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -24,6 +26,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.procesadortexto.shared.config.BarSide
 
 /** Barras fijas en pantalla (RF-063): la superior, la de herramientas y la inferior. */
 data class ShownBars(val top: Boolean, val tools: Boolean, val bottom: Boolean)
@@ -31,29 +34,54 @@ data class ShownBars(val top: Boolean, val tools: Boolean, val bottom: Boolean)
 internal val NO_BARS = ShownBars(top = false, tools = false, bottom = false)
 
 /**
- * Barras ocultas (RF-063): salen por encima del documento al llevar el ratón al borde de arriba o
- * de abajo (o al tocarlo) y se van cuando el puntero sale de ellas, salvo con un menú suyo abierto.
+ * Barras ocultas (RF-063): salen por encima del documento al llevar el ratón al borde de la ventana
+ * en el que están colocadas (o al tocarlo) y se van cuando el puntero sale de ellas, salvo con un
+ * menú suyo abierto.
  */
 class EdgeBars {
-    var topShown by mutableStateOf(false)
-    var bottomShown by mutableStateOf(false)
-    internal var topHeight = 0
-    internal var bottomHeight = 0
+    /** Lados cuyas barras han salido. */
+    var shown by mutableStateOf(emptySet<BarSide>())
+        private set
+
+    /** Lo que ocupan, desde su borde, las barras que han salido por cada lado, en píxeles. */
+    internal val thickness = IntArray(BarSide.entries.size)
     internal var cornerSize = IntSize.Zero
 
     /** Menús abiertos de las barras. */
     internal var openMenus = 0
 
+    /** Lado abierto con un clic en una barra de otro sitio: no se va hasta que el puntero pase por él o se pulse fuera. */
+    private var called: BarSide? = null
+
+    /** Saca las barras de [side] sin llevar el puntero a su borde. */
+    internal fun call(side: BarSide) {
+        shown = shown + side
+        called = side
+    }
+
+    internal fun hide(sides: Set<BarSide> = BarSide.entries.toSet()) {
+        if (shown.any { it in sides }) shown = shown - sides
+    }
+
     /**
-     * Puntero en [y] de una ventana de alto [height]; [edge] es el grosor del borde sensible, en
-     * píxeles. Con un botón pulsado ([dragging]) no salen: se está seleccionando o arrastrando algo.
+     * Puntero en [at] de una ventana de tamaño [size]; [edge] es el grosor del borde sensible, en
+     * píxeles, y [hidden], los lados que tienen alguna barra oculta. Con un botón pulsado
+     * ([dragging]) no salen: se está seleccionando o arrastrando algo. [press]: acaba de pulsarse.
      */
-    internal fun pointerAt(y: Float, height: Float, edge: Float, dragging: Boolean, topHidden: Boolean, bottomHidden: Boolean) {
+    internal fun pointerAt(at: Offset, size: IntSize, edge: Float, dragging: Boolean, hidden: Set<BarSide>, press: Boolean = false) {
         if (dragging) return
-        if (topHidden && y <= edge) topShown = true
-        else if (topShown && openMenus == 0 && y > topHeight) topShown = false
-        if (bottomHidden && y >= height - edge) bottomShown = true
-        else if (bottomShown && openMenus == 0 && y < height - bottomHeight) bottomShown = false
+        for (side in BarSide.entries) {
+            val distance = when (side) {
+                BarSide.TOP -> at.y
+                BarSide.BOTTOM -> size.height - at.y
+                BarSide.LEFT -> at.x
+                BarSide.RIGHT -> size.width - at.x
+            }
+            val inside = distance <= thickness[side.ordinal]
+            if (side == called && (inside || press)) called = null
+            if (side in hidden && distance <= edge) shown = shown + side
+            else if (side in shown && openMenus == 0 && !inside && side != called) shown = shown - side
+        }
     }
 }
 
@@ -70,26 +98,24 @@ internal fun KeepBarsOpen() {
 }
 
 /**
- * [content] con las barras fijas y, por encima, [top] o [bottom] cuando están ocultas y el puntero
- * llega a su borde; [touchEdge] es el grosor de ese borde para el dedo. [corner] se ve abajo a la izquierda mientras la barra inferior no se ve.
+ * [content] con las barras fijas y, por encima, las de un lado ([barsAt]) cuando alguna está oculta
+ * ([hidden]) y el puntero llega a ese borde; [touchEdge] es el grosor del borde para el dedo.
+ * [corner], si no es null, se ve abajo a la izquierda.
  */
 @Composable
 internal fun EdgeBarsBox(
     bars: EdgeBars,
-    topHidden: Boolean,
-    bottomHidden: Boolean,
+    hidden: Set<BarSide>,
     touchEdge: Dp,
     modifier: Modifier,
-    top: @Composable () -> Unit,
-    bottom: @Composable () -> Unit,
+    barsAt: @Composable (BarSide) -> Unit,
     corner: (@Composable () -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val fingerEdge by rememberUpdatedState(touchEdge)
-    val hidden by rememberUpdatedState(topHidden to bottomHidden)
-    val hasCorner by rememberUpdatedState(corner != null && bottomHidden)
-    LaunchedEffect(topHidden) { if (!topHidden) bars.topShown = false }
-    LaunchedEffect(bottomHidden) { if (!bottomHidden) bars.bottomShown = false }
+    val hiddenNow by rememberUpdatedState(hidden)
+    val hasCorner by rememberUpdatedState(corner != null)
+    LaunchedEffect(hidden) { bars.hide(BarSide.entries.toSet() - hidden) }
     Box(
         modifier.pointerInput(bars) {
             awaitPointerEventScope {
@@ -98,27 +124,34 @@ internal fun EdgeBarsBox(
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     if (event.type == PointerEventType.Exit) continue
                     val change = event.changes.firstOrNull() ?: continue
-                    // Sobre el botón suelto de la esquina no sale la barra de abajo, que lo taparía al ir a pulsarlo.
-                    val onCorner = hasCorner && !bars.bottomShown && change.position.x < bars.cornerSize.width && change.position.y >= size.height - bars.cornerSize.height
+                    // Sobre el botón suelto de la esquina no sale la barra de ese borde, que lo taparía al ir a pulsarlo.
+                    val onCorner = hasCorner && change.position.x < bars.cornerSize.width && change.position.y >= size.height - bars.cornerSize.height
                     if (onCorner) continue
                     bars.pointerAt(
-                        change.position.y, size.height.toFloat(), (if (change.type == PointerType.Touch) fingerEdge else EDGE).toPx(),
+                        change.position, size, (if (change.type == PointerType.Touch) fingerEdge else EDGE).toPx(),
                         dragging = change.pressed && event.type != PointerEventType.Press,
-                        topHidden = hidden.first, bottomHidden = hidden.second,
+                        hidden = hiddenNow, press = event.type == PointerEventType.Press,
                     )
                 }
             }
         },
     ) {
         Column(Modifier.fillMaxSize(), content = content)
-        if (topHidden && bars.topShown) {
-            Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth().onSizeChanged { bars.topHeight = it.height }, shadowElevation = 6.dp) { top() }
+        for (side in BarSide.entries) {
+            if (side !in hidden || side !in bars.shown) continue
+            val place = when (side) {
+                BarSide.TOP -> Alignment.TopCenter
+                BarSide.BOTTOM -> Alignment.BottomCenter
+                BarSide.LEFT -> Alignment.CenterStart
+                BarSide.RIGHT -> Alignment.CenterEnd
+            }
+            Surface(
+                Modifier.align(place).then(if (side.vertical) Modifier.fillMaxHeight() else Modifier.fillMaxWidth())
+                    .onSizeChanged { bars.thickness[side.ordinal] = if (side.vertical) it.width else it.height },
+                shadowElevation = 6.dp,
+            ) { barsAt(side) }
         }
-        if (bottomHidden && bars.bottomShown) {
-            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bars.bottomHeight = it.height }, shadowElevation = 6.dp) { bottom() }
-        } else if (bottomHidden && corner != null) {
-            Box(Modifier.align(Alignment.BottomStart).onSizeChanged { bars.cornerSize = it }) { corner() }
-        }
+        if (corner != null) Box(Modifier.align(Alignment.BottomStart).onSizeChanged { bars.cornerSize = it }) { corner() }
     }
 }
 

@@ -158,8 +158,8 @@ class PestanasArrastradasTest {
         waitForIdle()
     }
 
-    private fun ComposeUiTest.dosPestanas() {
-        app()
+    private fun ComposeUiTest.dosPestanas(storage: MemoryConfigStorage = MemoryConfigStorage()) {
+        app(storage)
         InstanceRegistry.allDocuments().first { it.name == "uno.docx" }.editor.type("texto")
         shown = archivo("dos.docx")
         waitUntil(timeoutMillis = 10_000) { InstanceRegistry.allDocuments().size == 2 }
@@ -262,6 +262,35 @@ class PestanasArrastradasTest {
         assertEquals(listOf(0, 1, 1), docs.map { it.side })
         assertEquals(emptyList(), opened)
         capturar("vista-doble-despues")
+    }
+
+    /** Las pestañas a la izquierda (RF-061): una debajo de otra, también en cada vista, y se siguen arrastrando. */
+    @Test
+    fun pestanasEnVertical() = runDesktopComposeUiTest(1200, 800) {
+        dosPestanas(MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"posicionPestanasDocumentos\": \"izquierda\" }" })
+        fun tab(name: String) = onAllNodes(hasText(name) and hasClickAction()).onFirst()
+        val uno = tab("• uno.docx").fetchSemanticsNode().boundsInRoot
+        val dos = tab("dos.docx").fetchSemanticsNode().boundsInRoot
+        assertTrue(uno.left == 0f && dos.left == 0f && dos.top >= uno.bottom, "$uno $dos")
+        capturar("pestanas-vertical")
+        // Hacia el documento, lejos de la barra: ventana nueva.
+        tab("dos.docx").performMouseInput {
+            moveTo(center)
+            press()
+            moveBy(Offset(20f, 0f))
+            moveBy(Offset(400f, 0f))
+        }
+        waitForIdle()
+        onNodeWithText("Suelta para abrirlo en una ventana nueva").assertExists()
+        tab("dos.docx").performMouseInput { moveBy(Offset(-420f, 0f)); release() }
+        waitForIdle()
+        assertEquals(emptyList(), opened)
+        tab("dos.docx").performMouseInput { rightClick() }
+        waitForIdle()
+        onNodeWithText("Añadir a vista doble").performClick()
+        waitForIdle()
+        assertTrue(tab("dos.docx").fetchSemanticsNode().boundsInRoot.left > 550f)
+        capturar("pestanas-vertical-doble")
     }
 
     @Test

@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.procesadortexto.shared.config.BarSide
 import kotlin.math.roundToInt
 
 /** Pestaña que se está arrastrando fuera de la barra (RF-051): su nombre y dónde va, en la ventana. */
@@ -87,11 +88,11 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
     val activeView = side != null && state.doc?.side == side
     @Suppress("UNUSED_VARIABLE") val v = state.version
     var bar by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    Row(
-        Modifier.fillMaxWidth().background(if (activeView) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            .onGloballyPositioned { bar = it }
-            .horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
+    val vertical = state.ui.documentTabsSide.vertical
+    TabStrip(
+        vertical,
+        (if (vertical) Modifier.fillMaxHeight().width(TAB_COLUMN) else Modifier.fillMaxWidth()).background(if (activeView) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .onGloballyPositioned { bar = it },
     ) {
         for (d in if (side == null) state.docs.toList() else state.tabsOf(side)) key(d.id) {
             val active = d === state.doc
@@ -117,10 +118,13 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
                                         val right = top.x + (b?.size?.width?.toFloat() ?: Float.MAX_VALUE)
                                         val bottom = top.y + (b?.size?.height ?: 0)
                                         drag.at = at
+                                        // Hay que alejarla de la barra; por los extremos basta con salirse.
+                                        val out = PULL_OUT.toPx()
+                                        val (outX, outY) = if (vertical) out to 0f else 0f to out
                                         drag.target = when {
                                             side != null && drag.views[1 - side]?.contains(at) == true -> TabTarget.OTHER_VIEW
-                                            state.canMoveToNewWindow() && (at.y > bottom + PULL_OUT.toPx() || at.y < top.y - PULL_OUT.toPx() ||
-                                                at.x < top.x || at.x > right) -> TabTarget.NEW_WINDOW
+                                            state.canMoveToNewWindow() && (at.y > bottom + outY || at.y < top.y - outY ||
+                                                at.x < top.x - outX || at.x > right + outX) -> TabTarget.NEW_WINDOW
                                             else -> TabTarget.NONE
                                         }
                                         drag.name = shownName
@@ -146,7 +150,9 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
                         name,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = if (vertical) 2 else 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = if (vertical) Modifier.weight(1f) else Modifier,
                     )
                     TextButton(onClick = { state.closeDocument(d) }) { Text("✕", maxLines = 1) }
                 }
@@ -173,12 +179,22 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
     }
 }
 
+/** Ancho de las pestañas de documentos puestas a un lado de la ventana (RF-061). */
+private val TAB_COLUMN = 180.dp
+
+/** Las pestañas, una al lado de otra o, a un lado de la ventana, una debajo de otra; se deslizan si no caben. */
+@Composable
+private fun TabStrip(vertical: Boolean, modifier: Modifier, tabs: @Composable () -> Unit) {
+    if (vertical) Column(modifier.mouseScroll(vertical = true)) { tabs() }
+    else Row(modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) { tabs() }
+}
+
 /**
  * Gestos de una pestaña: clic derecho o pulsación larga del dedo sin moverse → [onMenu]; arrastre
  * con el botón izquierdo, o con el dedo tras la pulsación larga → [onMove] y, al acabar, [onEnd]
- * (true si se ha soltado). El clic y el desplazamiento de la barra siguen siendo de quien eran.
+ * (true si se ha soltado). [onDown]: dónde empieza. El clic y el desplazamiento de la barra siguen siendo de quien eran.
  */
-private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.tabGestures(onMenu: () -> Unit, onMove: (Offset) -> Unit, onEnd: (Boolean) -> Unit) {
+internal suspend fun androidx.compose.ui.input.pointer.PointerInputScope.tabGestures(onMenu: () -> Unit, onDown: (Offset) -> Unit = {}, onMove: (Offset) -> Unit, onEnd: (Boolean) -> Unit) {
     awaitEachGesture {
         val first = awaitPointerEvent(PointerEventPass.Initial)
         val down = first.changes.firstOrNull()?.takeIf { first.type == PointerEventType.Press && it.pressed } ?: return@awaitEachGesture
@@ -187,6 +203,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.tabGestu
             onMenu()
             return@awaitEachGesture
         }
+        onDown(down.position)
         val touch = down.type != PointerType.Mouse
         if (!touch && !first.buttons.isPrimaryPressed) return@awaitEachGesture
         val slop = viewConfiguration.touchSlop
@@ -279,9 +296,21 @@ internal fun DocumentPanes(state: AppState, drag: TabDrag, modifier: Modifier, a
         val total = if (sideBySide) constraints.maxWidth else constraints.maxHeight
 
         @Composable
-        fun pane(side: Int, d: OpenDocument, m: Modifier) = Column(m.onGloballyPositioned { drag.views[side] = it.boundsInRoot() }) {
-            DocumentTabs(state, drag, side)
-            if (d === state.doc) active(Modifier.weight(1f).fillMaxWidth()) else OtherDocument(state, d, Modifier.weight(1f).fillMaxWidth())
+        fun pane(side: Int, d: OpenDocument, m: Modifier) {
+            val at = m.onGloballyPositioned { drag.views[side] = it.boundsInRoot() }
+            val where = state.ui.documentTabsSide
+            val first = where == BarSide.TOP || where == BarSide.LEFT
+            val document: @Composable (Modifier) -> Unit = { if (d === state.doc) active(it) else OtherDocument(state, d, it) }
+            // Las pestañas de cada vista, en el lado elegido para las de los documentos (RF-061).
+            if (where.vertical) Row(at) {
+                if (first) DocumentTabs(state, drag, side)
+                document(Modifier.weight(1f).fillMaxHeight())
+                if (!first) DocumentTabs(state, drag, side)
+            } else Column(at) {
+                if (first) DocumentTabs(state, drag, side)
+                document(Modifier.weight(1f).fillMaxWidth())
+                if (!first) DocumentTabs(state, drag, side)
+            }
         }
 
         val separator = Modifier.testTag("separadorVistaDoble").background(MaterialTheme.colorScheme.outlineVariant)

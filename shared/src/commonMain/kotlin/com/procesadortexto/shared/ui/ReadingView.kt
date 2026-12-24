@@ -149,6 +149,9 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
         HorizontalDivider()
         option("modoVisualizacion", "Modo visualización")
         HorizontalDivider()
+        // Siempre a mano, aunque se haya quitado de la cinta (RF-061).
+        option("opciones", "Opciones…")
+        HorizontalDivider()
         val headings = remember(state.version) { state.headings() }
         if (headings.isEmpty()) {
             Text(
