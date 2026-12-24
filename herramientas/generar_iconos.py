@@ -71,7 +71,7 @@ for f in sorted(glob.glob(os.path.join(HERE, "iconos/*.svg"))):
 
 with open(OUT, "w", encoding="utf-8") as k:
     k.write("package com.procesadortexto.shared.ui\n\n")
-    k.write("/**\n * Trazados de los iconos de serie, uno por comando (RF-061). Archivo generado por\n")
+    k.write("/**\n * Trazados de los iconos de serie, uno por comando y por pestaña de la cinta (RF-061). Archivo generado por\n")
     k.write(" * herramientas/generar_iconos.py: no lo edites a mano. Iconos de Microsoft Fluent UI System Icons\n")
     k.write(" * (Copyright (c) 2020 Microsoft Corporation, licencia MIT: herramientas/iconos) o hechos con ellos.\n */\n")
     k.write("internal val FLUENT_ICON_LAYERS: Map<String, String> = mapOf(\n")

@@ -75,9 +75,35 @@ class RibbonConfig(
         )
     }
 
+    /**
+     * Con los iconos de las pestañas de la cinta, cuya clave lleva el nombre de la pestaña, al
+     * cambiar [old] por [new] (RF-061): la pestaña conserva el que tenía, también el de serie.
+     */
+    fun withRenamedTabIcon(old: String, new: String): RibbonConfig {
+        val icon = icons[tabIconKey(old)] ?: if (old in TAB_ICONS) "#" + tabIconKey(old) else null
+        val rest = icons - tabIconKey(old) - tabIconKey(new)
+        val isDefault = icon == null || icon == "#" + tabIconKey(new)
+        return RibbonConfig(quickAccess, tabs, version, if (isDefault) rest else rest + (tabIconKey(new) to icon!!))
+    }
+
     fun allCommands(): Set<String> = (quickAccess + tabs.flatMap { t -> t.groups.flatMap { it.commands } }).toSet()
 
     companion object {
+        private const val TAB_ICON_PREFIX = "pestana-"
+
+        /** Nombre, en la sección "iconos" y en la carpeta iconos/, del icono de la pestaña [tab]. */
+        fun tabIconKey(tab: String): String = TAB_ICON_PREFIX + tab.map { if (it in "\\/:*?\"<>|") '_' else it }.joinToString("")
+
+        /** Pestaña de la que es el icono [key], o null si es el de una herramienta. */
+        fun tabOfIcon(key: String): String? = if (key.startsWith(TAB_ICON_PREFIX)) key.removePrefix(TAB_ICON_PREFIX) else null
+
+        /** Icono de serie de cada pestaña de fábrica. */
+        val TAB_ICONS: Map<String, String> = mapOf(
+            "Archivo" to "pestanaArchivo", "Inicio" to "pestanaInicio", "Insertar" to "pestanaInsertar", "Disposición" to "pestanaDisposicion",
+            "Referencias" to "pestanaReferencias", "Vista" to "pestanaVista", "Tabla" to "pestanaTabla", "Formato de imagen" to "pestanaImagen",
+            "Encabezado y pie de página" to "pestanaEncabezado",
+        )
+
         fun parse(json: Any?): RibbonConfig {
             val root = json.asObject("El archivo")
             val quick = (root["barraRapida"] ?: emptyList<Any?>()).asList("\"barraRapida\"").map { it.asText("Cada botón de la barra rápida") }
@@ -171,11 +197,16 @@ enum class BarSide(val id: String) {
     val vertical: Boolean get() = this == LEFT || this == RIGHT
 }
 
+/** Dónde va el texto de un botón que muestra icono y texto (RF-061), respecto al icono. */
+enum class TextSide(val id: String) {
+    BELOW("debajo"), RIGHT("derecha"), LEFT("izquierda");
+}
+
 /** interfaz.json: apariencia de la interfaz (RF-045, RF-046, RF-048). */
 data class UiConfig(
     /** Fuente de los textos de la cinta e interfaz: "Sistema" o una familia incluida (Carlito, Liberation Sans…). */
     val font: String = "Sistema",
-    /** Tamaño de los textos de la cinta, en puntos de pantalla (sp; crece con la letra del sistema). */
+    /** Barra de herramientas: tamaño de los textos, en puntos de pantalla (sp; crece con la letra del sistema). */
     val textSize: Float = 13f,
     /** Alto mínimo de los botones de la cinta, en dp. */
     val buttonSize: Float = 32f,
@@ -198,7 +229,7 @@ data class UiConfig(
     val noticeSeconds: Float = 5f,
     /** Pantalla completa (RF-060): barras del sistema ocultas; así arranca la app por omisión. */
     val fullScreen: Boolean = true,
-    /** Tamaño de toda la cinta, en % (Opciones > Apariencia). */
+    /** Tamaño de toda la barra de herramientas, en % (Opciones > Herramientas). */
     val ribbonScale: Float = 100f,
     /** Barra inferior (página, palabras, zoom): tamaño de toda la barra en % y de su texto (sp). */
     val statusScale: Float = 100f,
@@ -210,11 +241,31 @@ data class UiConfig(
     val topBar: Boolean = true,
     val toolBar: Boolean = true,
     val bottomBar: Boolean = true,
-    /** Cómo se ven los botones de la cinta (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
+    /** Cómo se ven las herramientas (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
     val buttonMode: String = "icono",
-    /** Filas de herramientas que puede ocupar como mucho la cinta (en vertical, columnas); no cuenta si hay [ribbonPerLine]. */
+    val textSide: TextSide = TextSide.BELOW,
+    /** Fuente de los nombres de las herramientas; vacía = la de la interfaz ([font]). */
+    val toolFont: String = "",
+    /** Nombre de cada grupo de herramientas (RF-061): si se ve, su tamaño y su fuente (vacía = la de la interfaz). */
+    val groupNames: Boolean = false,
+    val groupNameSize: Float = 10f,
+    val groupFont: String = "",
+    /**
+     * Barra superior (barra rápida, pestañas y nombre), aparte de la de herramientas (Ocram,
+     * 2026-12-24). [tabMode] y [quickMode], como [buttonMode], para las pestañas y la barra rápida.
+     */
+    val topScale: Float = 100f,
+    val topTextSize: Float = 13f,
+    val topButtonSize: Float = 32f,
+    val topIconSize: Float = 16f,
+    val topFont: String = "",
+    val tabMode: String = "texto",
+    val quickMode: String = "icono",
+    val topTextSide: TextSide = TextSide.BELOW,
+    /** Filas de la barra de herramientas arriba o abajo, y columnas a un lado; no cuentan si hay [ribbonPerLine]. */
     val ribbonRows: Int = 1,
-    /** Herramientas por línea dentro de cada grupo de la cinta, como mucho; 0 = manda [ribbonRows]. */
+    val ribbonColumns: Int = 1,
+    /** Herramientas por línea dentro de cada grupo de la cinta, como mucho; 0 = mandan [ribbonRows] y [ribbonColumns]. */
     val ribbonPerLine: Int = 0,
     /** Dónde va cada barra: la superior (barra rápida y pestañas), la de herramientas, las pestañas de documentos y la inferior. */
     val topBarSide: BarSide = BarSide.TOP,
@@ -251,7 +302,21 @@ data class UiConfig(
             "barraHerramientas" to toolBar,
             "barraInferior" to bottomBar,
             "modoBotones" to buttonMode,
+            "textoDeLosBotones" to textSide.id,
+            "fuenteHerramientas" to toolFont,
+            "nombresDeGrupo" to groupNames,
+            "tamanoNombresDeGrupo" to groupNameSize,
+            "fuenteNombresDeGrupo" to groupFont,
+            "tamanoBarraSuperior" to topScale,
+            "tamanoTextoBarraSuperior" to topTextSize,
+            "tamanoBotonBarraSuperior" to topButtonSize,
+            "tamanoIconoBarraSuperior" to topIconSize,
+            "fuenteBarraSuperior" to topFont,
+            "modoPestanas" to tabMode,
+            "modoBarraRapida" to quickMode,
+            "textoDeLosBotonesBarraSuperior" to topTextSide.id,
             "filasCinta" to ribbonRows,
+            "columnasCinta" to ribbonColumns,
             "herramientasPorLinea" to ribbonPerLine,
             "posicionBarraSuperior" to topBarSide.id,
             "posicionBarraHerramientas" to toolBarSide.id,
@@ -263,12 +328,17 @@ data class UiConfig(
         ),
     )
 
-    /** Herramientas por línea en un grupo de [count]: el máximo elegido, o las que hacen falta para no pasar de [ribbonRows] filas. */
-    fun toolsPerLine(count: Int, vertical: Boolean): Int = when {
-        ribbonPerLine > 0 -> ribbonPerLine
-        vertical -> ribbonRows
-        else -> (count + ribbonRows - 1) / ribbonRows
-    }.coerceAtLeast(1)
+    /**
+     * Herramientas de cada línea en un grupo de [count], de arriba abajo, repartidas por igual (13 en
+     * 3 filas: 5, 4 y 4). Las líneas son las filas elegidas o, en vertical o con un máximo por línea,
+     * las que hagan falta.
+     */
+    fun toolLines(count: Int, vertical: Boolean): List<Int> {
+        if (count <= 0) return emptyList()
+        val perLine = if (ribbonPerLine > 0) ribbonPerLine else if (vertical) ribbonColumns else 0
+        val lines = if (perLine > 0) (count + perLine - 1) / perLine else ribbonRows.coerceAtMost(count)
+        return List(lines) { count / lines + if (it < count % lines) 1 else 0 }
+    }
 
     /** Las opciones del cuadro Opciones como al instalar; lo demás (regla, recientes…) se conserva. */
     fun withDefaultOptions(): UiConfig {
@@ -276,7 +346,10 @@ data class UiConfig(
         return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
             historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
             verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode,
-            ribbonRows = d.ribbonRows, ribbonPerLine = d.ribbonPerLine, topBarSide = d.topBarSide, toolBarSide = d.toolBarSide,
+            textSide = d.textSide, toolFont = d.toolFont, groupNames = d.groupNames, groupNameSize = d.groupNameSize, groupFont = d.groupFont,
+            topScale = d.topScale, topTextSize = d.topTextSize, topButtonSize = d.topButtonSize, topIconSize = d.topIconSize, topFont = d.topFont,
+            tabMode = d.tabMode, quickMode = d.quickMode, topTextSide = d.topTextSide,
+            ribbonRows = d.ribbonRows, ribbonColumns = d.ribbonColumns, ribbonPerLine = d.ribbonPerLine, topBarSide = d.topBarSide, toolBarSide = d.toolBarSide,
             documentTabsSide = d.documentTabsSide, bottomBarSide = d.bottomBarSide,
             spellCheck = d.spellCheck, grammarCheck = d.grammarCheck)
     }
@@ -305,13 +378,26 @@ data class UiConfig(
                 val v = o[key] ?: return def
                 return BarSide.entries.firstOrNull { it.id == v } ?: throw ConfigException("\"$key\" debe ser uno de: ${BarSide.entries.joinToString(", ") { it.id }}")
             }
+            fun textSide(key: String, def: TextSide): TextSide {
+                val v = o[key] ?: return def
+                return TextSide.entries.firstOrNull { it.id == v } ?: throw ConfigException("\"$key\" debe ser uno de: ${TextSide.entries.joinToString(", ") { it.id }}")
+            }
+            fun mode(key: String, def: String): String = (o[key] ?: def).asText("\"$key\"").also {
+                if (it !in BUTTON_MODES) throw ConfigException("\"$key\" debe ser uno de: ${BUTTON_MODES.joinToString(", ")}")
+            }
+            // Hasta la 0.39.0 las dos barras compartían estos valores: un archivo de entonces se ve igual que antes.
+            val scale = num("tamanoCinta", d.ribbonScale, 50f..200f)
+            val textSize = num("tamanoTexto", d.textSize, 8f..40f)
+            val buttonSize = num("tamanoBoton", d.buttonSize, 20f..96f)
+            val iconSize = num("tamanoIcono", d.iconSize, 8f..48f)
+            val buttonMode = mode("modoBotones", d.buttonMode)
             val tema = (o["tema"] ?: "claro").asText("\"tema\"")
             if (tema != "claro" && tema != "oscuro") throw ConfigException("\"tema\" debe ser \"claro\" u \"oscuro\"")
             return UiConfig(
                 font = (o["fuente"] ?: d.font).asText("\"fuente\""),
-                textSize = num("tamanoTexto", d.textSize, 8f..40f),
-                buttonSize = num("tamanoBoton", d.buttonSize, 20f..96f),
-                iconSize = num("tamanoIcono", d.iconSize, 8f..48f),
+                textSize = textSize,
+                buttonSize = buttonSize,
+                iconSize = iconSize,
                 dark = tema == "oscuro",
                 touchMode = (o["modoTactil"] ?: false) as? Boolean ?: throw ConfigException("\"modoTactil\" debe ser true o false"),
                 // "versionesHistorial" (antes, 50 por omisión) ya no se lee: ahora son 10 (Ocram, 2026-12-10).
@@ -325,7 +411,7 @@ data class UiConfig(
                     .map { it.asText("Cada símbolo de \"simbolosRecientes\"") }.take(MAX_RECENT_SYMBOLS),
                 noticeSeconds = num("segundosAviso", d.noticeSeconds, 0f..120f),
                 fullScreen = (o["pantallaCompleta"] ?: d.fullScreen) as? Boolean ?: throw ConfigException("\"pantallaCompleta\" debe ser true o false"),
-                ribbonScale = num("tamanoCinta", d.ribbonScale, 50f..200f),
+                ribbonScale = scale,
                 statusScale = num("tamanoBarraInferior", d.statusScale, 50f..200f),
                 statusTextSize = num("tamanoTextoBarraInferior", d.statusTextSize, 8f..28f),
                 verticalScrollbar = (o["barraDesplazamientoVertical"] ?: d.verticalScrollbar) as? Boolean
@@ -336,6 +422,8 @@ data class UiConfig(
                 toolBar = (o["barraHerramientas"] ?: d.toolBar) as? Boolean ?: throw ConfigException("\"barraHerramientas\" debe ser true o false"),
                 bottomBar = (o["barraInferior"] ?: d.bottomBar) as? Boolean ?: throw ConfigException("\"barraInferior\" debe ser true o false"),
                 ribbonRows = num("filasCinta", d.ribbonRows.toFloat(), 1f..MAX_RIBBON_ROWS.toFloat()).toInt(),
+                // En la 0.39.0 las filas eran también las columnas.
+                ribbonColumns = num("columnasCinta", num("filasCinta", d.ribbonColumns.toFloat(), 1f..MAX_RIBBON_ROWS.toFloat()), 1f..MAX_RIBBON_ROWS.toFloat()).toInt(),
                 ribbonPerLine = num("herramientasPorLinea", d.ribbonPerLine.toFloat(), 0f..MAX_PER_LINE.toFloat()).toInt(),
                 topBarSide = side("posicionBarraSuperior", d.topBarSide),
                 toolBarSide = side("posicionBarraHerramientas", d.toolBarSide),
@@ -344,9 +432,20 @@ data class UiConfig(
                 spellCheck = (o["revisarOrtografia"] ?: d.spellCheck) as? Boolean ?: throw ConfigException("\"revisarOrtografia\" debe ser true o false"),
                 grammarCheck = (o["revisarGramatica"] ?: d.grammarCheck) as? Boolean ?: throw ConfigException("\"revisarGramatica\" debe ser true o false"),
                 proofLanguage = (o["idiomaRevision"] ?: d.proofLanguage).asText("\"idiomaRevision\"").trim().ifEmpty { d.proofLanguage },
-                buttonMode = (o["modoBotones"] ?: d.buttonMode).asText("\"modoBotones\"").also {
-                    if (it !in BUTTON_MODES) throw ConfigException("\"modoBotones\" debe ser uno de: ${BUTTON_MODES.joinToString(", ")}")
-                },
+                buttonMode = buttonMode,
+                textSide = textSide("textoDeLosBotones", d.textSide),
+                toolFont = (o["fuenteHerramientas"] ?: d.toolFont).asText("\"fuenteHerramientas\""),
+                groupNames = (o["nombresDeGrupo"] ?: (buttonMode != "icono")) as? Boolean ?: throw ConfigException("\"nombresDeGrupo\" debe ser true o false"),
+                groupNameSize = num("tamanoNombresDeGrupo", (textSize * 0.8f).toInt().toFloat().coerceAtLeast(6f), 6f..40f),
+                groupFont = (o["fuenteNombresDeGrupo"] ?: d.groupFont).asText("\"fuenteNombresDeGrupo\""),
+                topScale = num("tamanoBarraSuperior", scale, 50f..200f),
+                topTextSize = num("tamanoTextoBarraSuperior", textSize, 8f..40f),
+                topButtonSize = num("tamanoBotonBarraSuperior", buttonSize, 20f..96f),
+                topIconSize = num("tamanoIconoBarraSuperior", iconSize, 8f..48f),
+                topFont = (o["fuenteBarraSuperior"] ?: d.topFont).asText("\"fuenteBarraSuperior\""),
+                tabMode = mode("modoPestanas", d.tabMode),
+                quickMode = mode("modoBarraRapida", buttonMode),
+                topTextSide = textSide("textoDeLosBotonesBarraSuperior", d.topTextSide),
             )
         }
     }

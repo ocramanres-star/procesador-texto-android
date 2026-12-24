@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.procesadortexto.shared.config.BarSide
 import com.procesadortexto.shared.config.RibbonEdit
+import com.procesadortexto.shared.config.TextSide
 import com.procesadortexto.shared.config.UiConfig
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +46,7 @@ val UI_FONTS = listOf("Sistema", "Carlito", "Caladea", "Liberation Sans", "Liber
 
 /** Pestañas del cuadro Opciones. */
 enum class OptionsTab(val label: String) {
-    APPEARANCE("Apariencia"), BARS("Barras"), RIBBON("Cinta"), USE("Uso"), PROOFING("Revisión"), NOTICES("Avisos"), FILES("Archivos")
+    APPEARANCE("Apariencia"), TOP("Barra superior"), TOOLS("Herramientas"), OTHER_BARS("Otras barras"), RIBBON("Cinta"), USE("Uso"), PROOFING("Revisión"), NOTICES("Avisos"), FILES("Archivos")
 }
 
 /**
@@ -128,33 +129,14 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         when (tab) {
             OptionsTab.APPEARANCE -> {
                 OptionGroup("General", first = true) {
-                    FontMenu(ui.font) { preview(ui.copy(font = it)) }
+                    FontMenu("Fuente de la interfaz", ui.font) { preview(ui.copy(font = it)) }
                     OptionCheck("Modo oscuro (el documento se sigue viendo en blanco)", ui.dark) { preview(ui.copy(dark = it)) }
                     OptionCheck("Pantalla completa: oculta las barras del sistema (salen al deslizar desde el borde)", ui.fullScreen) { preview(ui.copy(fullScreen = it)) }
                 }
-                OptionGroup("Cinta de herramientas") {
-                    Text("Qué muestran los botones")
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for ((mode, name) in listOf("texto" to "Solo texto", "iconoTexto" to "Icono y texto", "icono" to "Solo icono")) {
-                            FilterChip(selected = ui.buttonMode == mode, onClick = { preview(ui.copy(buttonMode = mode)) }, label = { Text(name, maxLines = 1, softWrap = false) })
-                        }
-                    }
-                    OptionSlider("Tamaño de la cinta: ${ui.ribbonScale.roundToInt()} %", ui.ribbonScale, 50f..200f) { preview(ui.copy(ribbonScale = (it / 5f).roundToInt() * 5f)) }
-                    OptionSlider("Tamaño del texto: ${ui.textSize.roundToInt()}", ui.textSize, 8f..28f) { preview(ui.copy(textSize = it.roundToInt().toFloat())) }
-                    OptionSlider("Tamaño de los botones: ${ui.buttonSize.roundToInt()}", ui.buttonSize, 20f..72f) { preview(ui.copy(buttonSize = it.roundToInt().toFloat())) }
-                    OptionSlider("Tamaño de los iconos: ${ui.iconSize.roundToInt()}", ui.iconSize, 10f..36f) { preview(ui.copy(iconSize = it.roundToInt().toFloat())) }
-                    Text("Clic derecho o pulsación larga en una herramienta para cambiar su sitio, su icono o su atajo.", style = MaterialTheme.typography.bodySmall)
-                }
-                OptionGroup("Barra inferior") {
-                    OptionSlider("Tamaño de la barra: ${ui.statusScale.roundToInt()} %", ui.statusScale, 50f..200f) { preview(ui.copy(statusScale = (it / 5f).roundToInt() * 5f)) }
-                    OptionSlider("Tamaño del texto: ${ui.statusTextSize.roundToInt()}", ui.statusTextSize, 8f..28f) { preview(ui.copy(statusTextSize = it.roundToInt().toFloat())) }
-                }
-                OptionGroup("Barras de desplazamiento") {
-                    OptionCheck("Vertical", ui.verticalScrollbar) { preview(ui.copy(verticalScrollbar = it)) }
-                    OptionCheck("Horizontal", ui.horizontalScrollbar) { preview(ui.copy(horizontalScrollbar = it)) }
-                }
             }
-            OptionsTab.BARS -> BarOptions(ui, ::preview)
+            OptionsTab.TOP -> TopBarOptions(ui, ::preview)
+            OptionsTab.TOOLS -> ToolBarOptions(ui, ::preview)
+            OptionsTab.OTHER_BARS -> OtherBarOptions(ui, ::preview)
             OptionsTab.RIBBON -> RibbonOptions(state)
             OptionsTab.USE -> {
                 OptionGroup("Pantalla táctil", first = true) {
@@ -205,20 +187,55 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     }
 }
 
-/** Opciones > Barras (RF-061): dónde va cada barra y cómo se reparten las herramientas en la cinta. */
+/** Opciones > Barra superior (RF-059): la barra rápida, las pestañas y el nombre del documento. */
 @Composable
-private fun BarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
-    OptionGroup("Posición de cada barra", first = true) {
-        BarSideRow("Barra superior (Archivo, Inicio…)", ui.topBarSide) { preview(ui.copy(topBarSide = it)) }
-        BarSideRow("Barra de herramientas", ui.toolBarSide) { preview(ui.copy(toolBarSide = it)) }
-        BarSideRow("Pestañas de los documentos", ui.documentTabsSide) { preview(ui.copy(documentTabsSide = it)) }
-        BarSideRow("Barra inferior (página y zoom)", ui.bottomBarSide) { preview(ui.copy(bottomBarSide = it)) }
-        Text("A la izquierda o a la derecha, la barra se pone en vertical.", style = MaterialTheme.typography.bodySmall)
+private fun TopBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+    OptionGroup("Qué muestra", first = true) {
+        ModeRow("Pestañas (Archivo, Inicio…)", ui.tabMode) { preview(ui.copy(tabMode = it)) }
+        ModeRow("Barra rápida (Guardar, Deshacer…)", ui.quickMode) { preview(ui.copy(quickMode = it)) }
+        if (ui.tabMode == "iconoTexto" || ui.quickMode == "iconoTexto") TextSideRow(ui.topTextSide) { preview(ui.copy(topTextSide = it)) }
+        Text("Clic derecho o pulsación larga en una pestaña para cambiar su icono.", style = MaterialTheme.typography.bodySmall)
     }
-    OptionGroup("Reparto de las herramientas") {
+    OptionGroup("Tamaño") {
+        PercentSlider("Tamaño de la barra", ui.topScale) { preview(ui.copy(topScale = it)) }
+        SizeSlider("Tamaño de los botones", ui.topButtonSize, 20f..72f) { preview(ui.copy(topButtonSize = it)) }
+        SizeSlider("Tamaño de los iconos", ui.topIconSize, 10f..36f) { preview(ui.copy(topIconSize = it)) }
+    }
+    OptionGroup("Texto") {
+        FontMenu("Fuente", ui.topFont, withDefault = true) { preview(ui.copy(topFont = it)) }
+        SizeSlider("Tamaño del texto", ui.topTextSize, 8f..28f) { preview(ui.copy(topTextSize = it)) }
+    }
+    OptionGroup("Posición") { BarSideRow("Barra superior", ui.topBarSide) { preview(ui.copy(topBarSide = it)) } }
+}
+
+/** Opciones > Herramientas (RF-059): la barra de herramientas y los nombres de sus grupos. */
+@Composable
+private fun ToolBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+    OptionGroup("Qué muestra", first = true) {
+        ModeRow("Herramientas", ui.buttonMode) { preview(ui.copy(buttonMode = it)) }
+        if (ui.buttonMode == "iconoTexto") TextSideRow(ui.textSide) { preview(ui.copy(textSide = it)) }
+        Text("Clic derecho o pulsación larga en una herramienta para cambiar su sitio, su icono o su atajo.", style = MaterialTheme.typography.bodySmall)
+    }
+    OptionGroup("Nombres de los grupos") {
+        OptionCheck("Mostrar el nombre de cada grupo", ui.groupNames) { preview(ui.copy(groupNames = it)) }
+        if (ui.groupNames) {
+            FontMenu("Fuente", ui.groupFont, withDefault = true) { preview(ui.copy(groupFont = it)) }
+            SizeSlider("Tamaño de los nombres", ui.groupNameSize, 6f..28f) { preview(ui.copy(groupNameSize = it)) }
+        }
+    }
+    OptionGroup("Tamaño") {
+        PercentSlider("Tamaño de la barra", ui.ribbonScale) { preview(ui.copy(ribbonScale = it)) }
+        SizeSlider("Tamaño de los botones", ui.buttonSize, 20f..72f) { preview(ui.copy(buttonSize = it)) }
+        SizeSlider("Tamaño de los iconos", ui.iconSize, 10f..36f) { preview(ui.copy(iconSize = it)) }
+    }
+    OptionGroup("Texto de las herramientas") {
+        FontMenu("Fuente", ui.toolFont, withDefault = true) { preview(ui.copy(toolFont = it)) }
+        SizeSlider("Tamaño del texto", ui.textSize, 8f..28f) { preview(ui.copy(textSize = it)) }
+    }
+    OptionGroup("Reparto") {
         val byLine = ui.ribbonPerLine > 0
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            FilterChip(selected = !byLine, onClick = { preview(ui.copy(ribbonPerLine = 0)) }, label = { Text("Máximo de filas", maxLines = 1, softWrap = false) })
+            FilterChip(selected = !byLine, onClick = { preview(ui.copy(ribbonPerLine = 0)) }, label = { Text("Filas o columnas fijas", maxLines = 1, softWrap = false) })
             FilterChip(
                 selected = byLine, onClick = { if (!byLine) preview(ui.copy(ribbonPerLine = DEFAULT_PER_LINE)) },
                 label = { Text("Máximo por línea en cada grupo", maxLines = 1, softWrap = false) },
@@ -226,11 +243,58 @@ private fun BarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
         }
         if (byLine) OptionSlider("Herramientas por línea en cada grupo: ${ui.ribbonPerLine}", ui.ribbonPerLine.toFloat(), 1f..UiConfig.MAX_PER_LINE.toFloat()) {
             preview(ui.copy(ribbonPerLine = it.roundToInt()))
-        } else OptionSlider("Filas de la cinta (columnas, si está en vertical): ${ui.ribbonRows}", ui.ribbonRows.toFloat(), 1f..UiConfig.MAX_RIBBON_ROWS.toFloat()) {
-            preview(ui.copy(ribbonRows = it.roundToInt()))
+        } else {
+            OptionSlider("Filas, con la barra arriba o abajo: ${ui.ribbonRows}", ui.ribbonRows.toFloat(), 1f..UiConfig.MAX_RIBBON_ROWS.toFloat()) { preview(ui.copy(ribbonRows = it.roundToInt())) }
+            OptionSlider("Columnas, con la barra a un lado: ${ui.ribbonColumns}", ui.ribbonColumns.toFloat(), 1f..UiConfig.MAX_RIBBON_ROWS.toFloat()) { preview(ui.copy(ribbonColumns = it.roundToInt())) }
         }
     }
+    OptionGroup("Posición") { BarSideRow("Barra de herramientas", ui.toolBarSide) { preview(ui.copy(toolBarSide = it)) } }
 }
+
+/** Opciones > Otras barras (RF-059): la inferior, las pestañas de los documentos y las de desplazamiento. */
+@Composable
+private fun OtherBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+    OptionGroup("Barra inferior (página y zoom)", first = true) {
+        PercentSlider("Tamaño de la barra", ui.statusScale) { preview(ui.copy(statusScale = it)) }
+        SizeSlider("Tamaño del texto", ui.statusTextSize, 8f..28f) { preview(ui.copy(statusTextSize = it)) }
+        BarSideRow("Barra inferior", ui.bottomBarSide) { preview(ui.copy(bottomBarSide = it)) }
+    }
+    OptionGroup("Documentos abiertos") { BarSideRow("Pestañas de los documentos", ui.documentTabsSide) { preview(ui.copy(documentTabsSide = it)) } }
+    OptionGroup("Barras de desplazamiento") {
+        OptionCheck("Vertical", ui.verticalScrollbar) { preview(ui.copy(verticalScrollbar = it)) }
+        OptionCheck("Horizontal", ui.horizontalScrollbar) { preview(ui.copy(horizontalScrollbar = it)) }
+    }
+}
+
+@Composable
+private fun PercentSlider(label: String, value: Float, onChange: (Float) -> Unit) =
+    OptionSlider("$label: ${value.roundToInt()} %", value, 50f..200f) { onChange((it / 5f).roundToInt() * 5f) }
+
+@Composable
+private fun SizeSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) =
+    OptionSlider("$label: ${value.roundToInt()}", value, range) { onChange(it.roundToInt().toFloat()) }
+
+/** Una opción entre varias, con sus nombres en una línea que se desliza si no cabe. */
+@Composable
+private fun <T> ChipRow(label: String, options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Unit) {
+    Text(label)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for ((value, name) in options) FilterChip(
+            selected = value == chosen, onClick = { onChoose(value) },
+            modifier = Modifier.semantics { contentDescription = "$label: ${name.lowercase()}" },
+            label = { Text(name, maxLines = 1, softWrap = false) },
+        )
+    }
+}
+
+@Composable
+private fun ModeRow(label: String, mode: String, onChoose: (String) -> Unit) =
+    ChipRow(label, listOf("texto" to "Solo texto", "iconoTexto" to "Icono y texto", "icono" to "Solo icono"), mode, onChoose)
+
+/** Dónde va el texto respecto al icono. */
+@Composable
+private fun TextSideRow(side: TextSide, onChoose: (TextSide) -> Unit) =
+    ChipRow("Texto respecto al icono", listOf(TextSide.BELOW to "Debajo", TextSide.RIGHT to "A la derecha", TextSide.LEFT to "A la izquierda"), side, onChoose)
 
 /** Herramientas por línea al elegir ese reparto por primera vez. */
 private const val DEFAULT_PER_LINE = 5
@@ -238,14 +302,8 @@ private const val DEFAULT_PER_LINE = 5
 /** Los cuatro lados de la ventana para una barra. */
 @Composable
 private fun BarSideRow(label: String, side: BarSide, onChoose: (BarSide) -> Unit) {
-    Text(label)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (s in BarSide.entries) FilterChip(
-            selected = s == side, onClick = { onChoose(s) },
-            modifier = Modifier.semantics { contentDescription = "$label: ${s.id}" },
-            label = { Text(s.id.replaceFirstChar { it.uppercase() }, maxLines = 1, softWrap = false) },
-        )
-    }
+    ChipRow(label, BarSide.entries.map { it to it.id.replaceFirstChar { c -> c.uppercase() } }, side, onChoose)
+    if (side.vertical) Text("A un lado, la barra se pone en vertical.", style = MaterialTheme.typography.bodySmall)
 }
 
 /** Grupo de opciones con su título, separado del anterior por una línea (Ocram, 2026-12-23). */
@@ -273,17 +331,17 @@ private fun OptionSlider(label: String, value: Float, range: ClosedFloatingPoint
     }
 }
 
-/** Fuente de la interfaz en un desplegable; cada nombre se ve con su propia letra. */
+/** Una fuente en un desplegable; cada nombre se ve con su propia letra. [withDefault]: vacía es la de la interfaz. */
 @Composable
-private fun FontMenu(font: String, onChoose: (String) -> Unit) {
+private fun FontMenu(label: String, font: String, withDefault: Boolean = false, onChoose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Fuente")
+        Text(label)
         Box {
-            OutlinedButton(onClick = { open = true }) { Text("$font  ▾", maxLines = 1, softWrap = false) }
+            OutlinedButton(onClick = { open = true }) { Text("${font.ifEmpty { "La de la interfaz" }}  ▾", maxLines = 1, softWrap = false) }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                for (f in UI_FONTS) DropdownMenuItem(
-                    text = { Text(f, fontFamily = com.procesadortexto.shared.rememberUiFont(f), maxLines = 1, softWrap = false) },
+                for (f in if (withDefault) listOf("") + UI_FONTS else UI_FONTS) DropdownMenuItem(
+                    text = { Text(f.ifEmpty { "La de la interfaz" }, fontFamily = if (f.isEmpty()) null else com.procesadortexto.shared.rememberUiFont(f), maxLines = 1, softWrap = false) },
                     leadingIcon = { Text(if (f == font) "✓" else "") },
                     onClick = { open = false; onChoose(f) },
                 )

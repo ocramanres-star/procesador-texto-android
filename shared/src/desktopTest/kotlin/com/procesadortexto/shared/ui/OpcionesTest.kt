@@ -8,7 +8,7 @@ import com.procesadortexto.shared.PickedFile
 import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.config.MemoryConfigStorage
 import kotlin.test.Test
-import kotlin.test.assertTrue
+import kotlin.test.assertEquals
 
 /** Cuadro Opciones por grupos y con la fuente en un desplegable (RF-059, Ocram 2026-12-23). */
 @OptIn(ExperimentalTestApi::class)
@@ -27,7 +27,6 @@ class OpcionesTest {
         waitForIdle()
         onNodeWithContentDescription("Opciones").performClick()
         waitForIdle()
-        for (g in listOf("General", "Cinta de herramientas", "Barra inferior", "Barras de desplazamiento")) onNodeWithText(g).assertExists()
         onNodeWithText("Caladea").assertDoesNotExist()
         captura("opciones")
         onNodeWithText("Sistema  ▾").performClick()
@@ -36,9 +35,24 @@ class OpcionesTest {
         onNodeWithText("Caladea").performClick()
         waitForIdle()
         onNodeWithText("Caladea  ▾").assertExists()
+        // Cada barra tiene su pestaña y sus propios valores (Ocram, 2026-12-24).
+        onNodeWithText("Barra superior").performClick()
+        waitForIdle()
+        for (g in listOf("Qué muestra", "Tamaño", "Texto", "Posición")) onNodeWithText(g).assertExists()
+        onNodeWithContentDescription("Pestañas (Archivo, Inicio…): solo icono").performClick()
+        onNodeWithText("Herramientas").performClick()
+        waitForIdle()
+        for (g in listOf("Qué muestra", "Nombres de los grupos", "Tamaño", "Texto de las herramientas", "Reparto", "Posición")) onNodeWithText(g).assertExists()
+        onNodeWithText("Mostrar el nombre de cada grupo").performScrollTo().performClick()
+        waitForIdle()
+        onNodeWithText("Tamaño de los nombres: 10").assertExists()
+        onNodeWithText("Otras barras").performClick()
+        waitForIdle()
+        onNodeWithText("Barras de desplazamiento").assertExists()
         onNodeWithText("Aceptar").performClick()
         waitForIdle()
-        assertTrue("Caladea" in storage.files["interfaz.json"]!!)
+        val ui = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(storage.files["interfaz.json"]!!))
+        assertEquals(com.procesadortexto.shared.config.UiConfig(font = "Caladea", tabMode = "icono", groupNames = true), ui)
     }
 
     /** Con CAPTURAR_OPCIONES=<carpeta>, guarda la imagen del cuadro. */

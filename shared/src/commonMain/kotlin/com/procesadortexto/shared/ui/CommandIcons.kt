@@ -15,6 +15,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import com.procesadortexto.shared.commands.CommandCatalog
 import com.procesadortexto.shared.config.IconFiles
+import com.procesadortexto.shared.config.RibbonConfig
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
 /** De dónde sale el icono de un comando (RF-061). */
@@ -43,8 +44,15 @@ object CommandIcons {
 
     fun hasBuiltin(command: String) = FlatIcons.has(command) || CommandCatalog.info(command)?.glyph != null
 
-    /** Icono de serie de [command]. */
-    fun builtin(command: String): IconSource = if (hasBuiltin(command)) IconSource.Builtin(command) else IconSource.None
+    /** Icono de serie de [command], o el de una pestaña de la cinta ([RibbonConfig.tabIconKey]). */
+    fun builtin(command: String): IconSource {
+        val id = RibbonConfig.tabOfIcon(command)?.let { RibbonConfig.TAB_ICONS[it] } ?: command
+        return if (hasBuiltin(id)) IconSource.Builtin(id) else IconSource.None
+    }
+
+    /** Nombre de lo que lleva el icono [id]: una herramienta o una pestaña de la cinta. */
+    fun label(id: String): String = CommandCatalog.info(id)?.label
+        ?: (RibbonConfig.tabOfIcon(id) ?: RibbonConfig.TAB_ICONS.entries.firstOrNull { it.value == id }?.key)?.let { "Pestaña $it" } ?: id
 
     /**
      * Icono de [command]: el de la sección "iconos" de cinta.json, si no un archivo iconos/<comando>.*,
@@ -67,8 +75,8 @@ object CommandIcons {
     fun isCustom(command: String, icons: Map<String, String>, files: Set<String>): Boolean =
         command in icons || IconFiles.forCommand(command, files) != null
 
-    /** Iconos de serie que se ofrecen en la galería: los de todos los comandos. */
-    val gallery: List<String> by lazy { CommandCatalog.all.map { it.id }.filter(::hasBuiltin) }
+    /** Iconos de serie que se ofrecen en la galería: los de todos los comandos y los de las pestañas. */
+    val gallery: List<String> by lazy { CommandCatalog.all.map { it.id }.filter(::hasBuiltin) + RibbonConfig.TAB_ICONS.values }
 }
 
 /** Imagen decodificada de un archivo de iconos/. */

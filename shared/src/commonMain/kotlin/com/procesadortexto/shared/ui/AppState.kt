@@ -588,7 +588,7 @@ class AppState(
 
     /** Vuelve a poner la barra rápida, las pestañas y los grupos de fábrica; los iconos elegidos se conservan. */
     fun restoreRibbon() {
-        val factory = RibbonEdit.factory()
+        val factory = RibbonEdit.factory().let { RibbonConfig(it.quickAccess, it.tabs, it.version, config.ribbon.icons) }
         editConfigText(AppConfig.CINTA) { text ->
             // Un archivo estropeado a mano no se puede cambiar por partes: se escribe el de fábrica entero.
             val whole = runCatching { RibbonConfig.parse(Json.parse(text)) }.isFailure

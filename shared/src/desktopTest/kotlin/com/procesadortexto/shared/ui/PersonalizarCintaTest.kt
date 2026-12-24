@@ -16,6 +16,7 @@ import com.procesadortexto.shared.config.RibbonConfig
 import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.RibbonGroup
 import com.procesadortexto.shared.config.RibbonTab
+import com.procesadortexto.shared.config.TextSide
 import com.procesadortexto.shared.config.UiConfig
 import com.procesadortexto.shared.docx.BlankDocument
 import com.procesadortexto.shared.docx.DocxDocument
@@ -144,6 +145,38 @@ class PersonalizarCintaTest {
         assertEquals(listOf("B", "A"), movida.tabs[0].groups.map { it.name })
     }
 
+    /** Las pestañas de la cinta con solo iconos (Ocram, 2026-12-24): se dicen, se pulsan y se cambia su icono. */
+    @Test
+    fun pestanasConSoloIconos() = runDesktopComposeUiTest(1200, 800) {
+        val storage = interfaz(UiConfig(tabMode = "icono"))
+        abrir("iconos.docx", storage)
+        onNodeWithText("Insertar").assertDoesNotExist()
+        onNodeWithContentDescription("Insertar").performClick()
+        waitForIdle()
+        onNodeWithContentDescription("Tabla", substring = true).assertExists()
+        onNodeWithContentDescription("Vista").performMouseInput { rightClick() }
+        waitForIdle()
+        onNodeWithText("Cambiar icono…").performClick()
+        waitForIdle()
+        onNodeWithText("Icono de Pestaña Vista").assertExists()
+        onNodeWithText("Escribe o pega uno").performTextInput("★")
+        onNodeWithText("Usar").performClick()
+        waitForIdle()
+        assertEquals("★", cinta(storage).icons["pestana-Vista"])
+        onNodeWithText("★").assertExists()
+    }
+
+    /** Los grupos se reparten por igual y ocupan todo el alto de las filas. */
+    @Test
+    fun lasHerramientasLlenanLasFilas() = runDesktopComposeUiTest(1200, 800) {
+        abrir("filas.docx", interfaz(UiConfig(ribbonRows = 2, groupNames = true, groupNameSize = 14f)))
+        fun en(name: String) = onAllNodesWithContentDescription(name, substring = true).onLast().fetchSemanticsNode().boundsInRoot
+        assertEquals(en("Pegar (").top, en("Negrita").top)
+        assertEquals(en("Copiar (").top, en("Tachado").top)
+        assertTrue(en("Copiar (").top >= en("Pegar (").bottom - 1)
+        onNodeWithText("Portapapeles").assertExists()
+    }
+
     @Test
     fun lasBarrasVanAlLadoElegido() = runDesktopComposeUiTest(1200, 800) {
         val storage = interfaz(UiConfig(topBarSide = BarSide.LEFT, toolBarSide = BarSide.RIGHT, bottomBarSide = BarSide.TOP, ribbonRows = 2))
@@ -204,7 +237,13 @@ class PersonalizarCintaTest {
             put("filas2", UiConfig(ribbonRows = 2))
             put("filas3texto", UiConfig(ribbonRows = 3, buttonMode = "iconoTexto"))
             put("linea4", UiConfig(ribbonPerLine = 4))
-            for (l in lados) put("todo-${l.id}", UiConfig(topBarSide = l, toolBarSide = l, documentTabsSide = l, bottomBarSide = l, ribbonRows = 2))
+            for (l in lados) put("todo-${l.id}", UiConfig(topBarSide = l, toolBarSide = l, documentTabsSide = l, bottomBarSide = l, ribbonRows = 2, ribbonColumns = 2))
+            put("solo-iconos", UiConfig(tabMode = "icono", ribbonRows = 2, groupNames = true))
+            put("solo-iconos-izq", UiConfig(tabMode = "icono", topBarSide = BarSide.LEFT, toolBarSide = BarSide.LEFT, ribbonColumns = 2, groupNames = true, groupNameSize = 8f))
+            put("texto-al-lado", UiConfig(tabMode = "iconoTexto", topTextSide = TextSide.RIGHT, buttonMode = "iconoTexto", textSide = TextSide.RIGHT, ribbonRows = 3))
+            put("texto-al-lado-izq", UiConfig(tabMode = "iconoTexto", topTextSide = TextSide.RIGHT, topBarSide = BarSide.LEFT, toolBarSide = BarSide.LEFT, buttonMode = "iconoTexto", textSide = TextSide.RIGHT, groupNames = true))
+            put("icono-a-la-derecha", UiConfig(tabMode = "iconoTexto", topTextSide = TextSide.LEFT, topBarSide = BarSide.LEFT, toolBarSide = BarSide.LEFT, buttonMode = "iconoTexto", textSide = TextSide.LEFT))
+            put("tamanos", UiConfig(topScale = 150f, topFont = "Caladea", groupNames = true, groupNameSize = 16f, groupFont = "Liberation Serif", ribbonRows = 2))
             put("izq-texto", UiConfig(topBarSide = BarSide.LEFT, toolBarSide = BarSide.LEFT, buttonMode = "iconoTexto"))
             put("der-solotexto", UiConfig(toolBarSide = BarSide.RIGHT, buttonMode = "texto", ribbonPerLine = 3))
             put("tactil-izq", UiConfig(topBarSide = BarSide.LEFT, toolBarSide = BarSide.LEFT, bottomBarSide = BarSide.RIGHT, touchMode = true))
@@ -218,7 +257,7 @@ class PersonalizarCintaTest {
             onNodeWithContentDescription("Menú").performClick()
             onNodeWithText("Opciones…").performClick()
             waitForIdle()
-            for (t in listOf("Barras", "Cinta")) {
+            for (t in listOf("Barra superior", "Herramientas", "Otras barras", "Cinta")) {
                 onNodeWithText(t).performClick()
                 waitForIdle()
                 captura("opc-$t-$w")

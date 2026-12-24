@@ -112,7 +112,8 @@ object RibbonEdit {
         val clean = name.trim()
         if (clean.isEmpty() || clean == t.name) return r
         val others = r.tabs.filterIndexed { i, _ -> i != tab }.map { it.name }
-        return r.with(tabs = r.tabs.replaced(tab, RibbonTab(unique(clean, others), t.groups, t.context)))
+        val new = unique(clean, others)
+        return r.with(tabs = r.tabs.replaced(tab, RibbonTab(new, t.groups, t.context))).withRenamedTabIcon(t.name, new)
     }
 
     /**
@@ -170,13 +171,17 @@ object RibbonEdit {
         }
 
     /**
-     * Texto de cinta.json con la barra rápida y las pestañas de [r]; lo demás (iconos, comentarios
-     * de la cabecera) se queda como estaba. "version" pasa a la actual para que no vuelvan los
+     * Texto de cinta.json con la barra rápida, las pestañas de [r] y los iconos de estas; lo demás
+     * (los iconos de las herramientas, los comentarios de la cabecera) se queda como estaba. "version" pasa a la actual para que no vuelvan los
      * botones que se han quitado.
      */
     fun write(text: String, r: RibbonConfig): String {
         var t = JsonText.setMember(text, listOf("version"), RibbonConfig.CURRENT_VERSION)
         t = JsonText.setMember(t, listOf("barraRapida"), r.quickAccess)
+        val icons = RibbonConfig.parse(Json.parse(text)).icons
+        for (key in (icons.keys + r.icons.keys).filter { RibbonConfig.tabOfIcon(it) != null }) {
+            if (icons[key] != r.icons[key]) t = JsonText.setMember(t, listOf("iconos", key), r.icons[key])
+        }
         return JsonText.setMember(
             t, listOf("pestanas"),
             r.tabs.map { tab ->

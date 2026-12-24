@@ -220,11 +220,12 @@ fun App(
             val baseDensity = LocalDensity.current
             // Cinta fija (con las partes elegidas en el menú ☰) o, entera, la que sale al llevar el ratón arriba (RF-063).
             // Cada parte se coloca en el lado elegido en Opciones > Barras (RF-061).
-            val ribbon: @Composable (Boolean, Boolean, Boolean) -> Unit = { showTop, showTools, vertical ->
+            val ribbon: @Composable (Boolean, Boolean) -> Unit = { showTop, vertical ->
                 val doc = state.doc
-                // Tamaño de la cinta (Opciones > Apariencia): escala toda la cinta, botones, textos y márgenes.
+                // Tamaño de cada barra (Opciones): escala toda la barra, botones, textos y márgenes.
+                val scale = if (showTop) ui.topScale else ui.ribbonScale
                 androidx.compose.runtime.CompositionLocalProvider(
-                    LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * ui.ribbonScale / 100f, baseDensity.fontScale),
+                    LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * scale / 100f, baseDensity.fontScale),
                 ) {
                     Ribbon(
                         ribbon = state.config.ribbon,
@@ -243,7 +244,7 @@ fun App(
                         },
                         selectedTab = ribbonTab,
                         showTop = showTop,
-                        showTools = showTools,
+                        showTools = !showTop,
                         onTab = { if (!state.shownBars.tools) bars.call(ui.toolBarSide) },
                         vertical = vertical,
                     )
@@ -275,13 +276,14 @@ fun App(
                 val rest: @Composable () -> Unit = {
                     val top = ui.topBarSide == side && (all || shown.top)
                     val tools = ui.toolBarSide == side && (all || shown.tools)
-                    if (side == BarSide.BOTTOM) {
-                        if (tools) ribbon(false, true, false)
-                        if (top) ribbon(true, false, false)
-                    } else if (side == BarSide.RIGHT) {
-                        if (tools) ribbon(false, true, true)
-                        if (top) ribbon(true, false, true)
-                    } else if (top || tools) ribbon(top, tools, side.vertical)
+                    // La de herramientas, siempre más cerca del documento.
+                    if (side == BarSide.BOTTOM || side == BarSide.RIGHT) {
+                        if (tools) ribbon(false, side.vertical)
+                        if (top) ribbon(true, side.vertical)
+                    } else {
+                        if (top) ribbon(true, side.vertical)
+                        if (tools) ribbon(false, side.vertical)
+                    }
                 }
                 val documents: @Composable () -> Unit = {
                     if (tabs && ui.documentTabsSide == side) com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag)

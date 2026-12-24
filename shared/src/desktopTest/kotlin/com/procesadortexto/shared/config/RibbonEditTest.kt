@@ -93,14 +93,46 @@ class RibbonEditTest {
     fun filasYPosiciones() {
         val ui = UiConfig(ribbonRows = 3, toolBarSide = BarSide.LEFT, bottomBarSide = BarSide.TOP)
         assertEquals(ui, UiConfig.parse(Json.parse(ui.toJson())))
-        assertEquals(5, ui.toolsPerLine(13, vertical = false))
-        assertEquals(1, ui.toolsPerLine(2, vertical = false))
-        assertEquals(3, ui.toolsPerLine(13, vertical = true))
-        assertEquals(4, ui.copy(ribbonPerLine = 4).toolsPerLine(13, vertical = false))
-        assertEquals(13, UiConfig().toolsPerLine(13, vertical = false), "de fábrica, una sola fila")
-        assertEquals(1, UiConfig().toolsPerLine(13, vertical = true))
+        assertEquals(listOf(5, 4, 4), ui.toolLines(13, vertical = false))
+        assertEquals(listOf(1, 1), ui.toolLines(2, vertical = false))
+        assertEquals(listOf(2, 2, 1), ui.copy(ribbonColumns = 2).toolLines(5, vertical = true))
+        assertEquals(listOf(4, 3, 3, 3), ui.copy(ribbonPerLine = 4).toolLines(13, vertical = false))
+        assertEquals(listOf(13), UiConfig().toolLines(13, vertical = false), "de fábrica, una sola fila")
+        assertEquals(List(13) { 1 }, UiConfig().toolLines(13, vertical = true))
+        assertEquals(3, UiConfig.parse(Json.parse("{\"filasCinta\": 3}")).ribbonColumns, "archivo de la 0.39.0")
         assertEquals(UiConfig(), ui.withDefaultOptions())
         assertFailsWith<ConfigException> { UiConfig.parse(Json.parse("{\"posicionBarraInferior\": \"centro\"}")) }
         assertFailsWith<ConfigException> { UiConfig.parse(Json.parse("{\"filasCinta\": 0}")) }
+    }
+
+    /** Un interfaz.json de antes de separar las dos barras se ve igual que entonces. */
+    @Test
+    fun cadaBarraConSusValores() {
+        val antiguo = UiConfig.parse(Json.parse("{\"tamanoCinta\": 150, \"tamanoTexto\": 20, \"tamanoIcono\": 24, \"modoBotones\": \"iconoTexto\"}"))
+        assertEquals(listOf(150f, 20f, 24f, 32f), listOf(antiguo.topScale, antiguo.topTextSize, antiguo.topIconSize, antiguo.topButtonSize))
+        assertEquals("iconoTexto", antiguo.quickMode)
+        assertEquals("texto", antiguo.tabMode)
+        assertTrue(antiguo.groupNames)
+        assertEquals(16f, antiguo.groupNameSize)
+        val ui = UiConfig(
+            topScale = 80f, topTextSize = 10f, topIconSize = 20f, topButtonSize = 40f, topFont = "Carlito", tabMode = "icono", quickMode = "texto", topTextSide = TextSide.LEFT,
+            textSide = TextSide.RIGHT, toolFont = "Caladea", groupNames = true, groupNameSize = 8f, groupFont = "Carlito", ribbonColumns = 2,
+        )
+        assertEquals(ui, UiConfig.parse(Json.parse(ui.toJson())))
+        assertEquals(UiConfig(), ui.withDefaultOptions())
+        assertEquals(UiConfig(), UiConfig.parse(Json.parse("{}")))
+    }
+
+    /** Al cambiar el nombre de una pestaña se queda con su icono. */
+    @Test
+    fun elIconoSigueALaPestana() {
+        val r = RibbonEdit.renameTab(RibbonEdit.factory(), 1, "Casa")
+        assertEquals("#pestana-Inicio", r.icons["pestana-Casa"])
+        val texto = RibbonEdit.write(Defaults.CINTA, r)
+        assertEquals("#pestana-Inicio", RibbonConfig.parse(Json.parse(texto)).icons["pestana-Casa"])
+        val vuelta = RibbonEdit.renameTab(r, 1, "Inicio")
+        assertEquals(emptyMap(), vuelta.icons)
+        assertEquals(emptyMap(), RibbonConfig.parse(Json.parse(RibbonEdit.write(texto, vuelta))).icons)
+        assertEquals("pestana-a_b", RibbonConfig.tabIconKey("a/b"))
     }
 }
