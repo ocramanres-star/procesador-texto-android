@@ -336,7 +336,7 @@ private fun OptionSlider(label: String, value: Float, range: ClosedFloatingPoint
 private fun FontMenu(label: String, font: String, withDefault: Boolean = false, onChoose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(label)
+        Text(label, Modifier.weight(1f, fill = false))
         Box {
             OutlinedButton(onClick = { open = true }) { Text("${font.ifEmpty { "La de la interfaz" }}  ▾", maxLines = 1, softWrap = false) }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

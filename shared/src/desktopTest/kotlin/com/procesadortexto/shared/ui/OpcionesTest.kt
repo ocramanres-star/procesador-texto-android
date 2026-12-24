@@ -9,6 +9,7 @@ import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.config.MemoryConfigStorage
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Cuadro Opciones por grupos y con la fuente en un desplegable (RF-059, Ocram 2026-12-23). */
 @OptIn(ExperimentalTestApi::class)
@@ -53,6 +54,36 @@ class OpcionesTest {
         waitForIdle()
         val ui = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(storage.files["interfaz.json"]!!))
         assertEquals(com.procesadortexto.shared.config.UiConfig(font = "Caladea", tabMode = "icono", groupNames = true), ui)
+    }
+
+    /** En un teléfono, en vertical y en horizontal y con la letra grande, se ven enteros los tres botones (Ocram, 2026-12-24). */
+    @Test
+    fun losBotonesSeVenEnUnTelefono() {
+        for ((w, h) in listOf(360 to 740, 740 to 340)) for (letra in listOf(1f, 1.3f)) runDesktopComposeUiTest(w, h) {
+            val storage = MemoryConfigStorage()
+            setContent {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f, letra),
+                ) { App(files, null, storage) }
+            }
+            waitForIdle()
+            onNodeWithContentDescription("Menú").performClick()
+            onNodeWithText("Opciones…").performClick()
+            waitForIdle()
+            captura("telefono-$w-$letra")
+            for (t in OptionsTab.entries) {
+                onNode(hasText(t.label) and hasClickAction()).performScrollTo().performClick()
+                waitForIdle()
+                for (b in listOf("Restaurar predeterminados", "Cancelar", "Aceptar")) {
+                    val n = onNodeWithText(b).fetchSemanticsNode()
+                    val r = n.boundsInRoot
+                    assertTrue(r.width >= n.size.width - 1 && r.height >= n.size.height - 1 && r.height > 14 && r.width > 40, "$t, $b en $w x $h: $r de ${n.size}")
+                }
+            }
+            onNodeWithText("Aceptar").performClick()
+            waitForIdle()
+            onNodeWithText("Aceptar").assertDoesNotExist()
+        }
     }
 
     /** Con CAPTURAR_OPCIONES=<carpeta>, guarda la imagen del cuadro. */

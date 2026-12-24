@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -231,6 +233,7 @@ private fun PinButton(pinned: Boolean, onToggle: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DialogPanel(
     title: String,
@@ -296,18 +299,19 @@ private fun DialogPanel(
             val scroll = rememberScrollState()
             androidx.compose.runtime.CompositionLocalProvider(LocalDialogGrowth provides growth) {
                 Column(
-                    (if (chosen == null) Modifier.heightIn(max = 460.dp) else Modifier.weight(1f).fillMaxWidth())
+                    // Lo que se encoge en una pantalla baja es esto: el título y los botones se ven siempre.
+                    (if (chosen == null) Modifier.weight(1f, fill = false).heightIn(max = 460.dp) else Modifier.weight(1f).fillMaxWidth())
                         .mouseWheel(scroll).verticalScroll(scroll).padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     content = content,
                 )
             }
-            Row(
+            // Si no caben en una línea (un teléfono, letra grande), pasan a la siguiente (Ocram, 2026-12-24).
+            FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-                content = buttons,
-            )
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) { buttons() }
         }
     }
     val min = with(density) { androidx.compose.ui.geometry.Size(280.dp.toPx(), 180.dp.toPx()) }
