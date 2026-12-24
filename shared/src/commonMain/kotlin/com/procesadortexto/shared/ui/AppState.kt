@@ -29,6 +29,9 @@ import com.procesadortexto.shared.SaveTarget
 import com.procesadortexto.shared.commands.CommandCatalog
 import com.procesadortexto.shared.commands.CommandHandler
 import com.procesadortexto.shared.commands.MenuOption
+import com.procesadortexto.shared.config.ButtonPlace
+import com.procesadortexto.shared.config.RibbonConfig
+import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.AppConfig
 import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.DeadKeyComposer
@@ -78,9 +81,19 @@ class OpenDocument(
     /** Identificador único en el proceso: copia de recuperación propia de cada documento (RF-004, RF-044). */
     val id: Int = nextId()
 
-    /** Dónde estaba la vista al cambiar a otra pestaña (RF-044). */
-    internal var scrollIndex = 0
-    internal var scrollOffset = 0
+    /** Por dónde va la vista de este documento: cada pestaña conserva la suya (RF-044, vista doble). */
+    var listState = LazyListState()
+        internal set
+    val horizontalScroll = androidx.compose.foundation.ScrollState(0)
+
+    /** Vista de la vista doble en la que está su pestaña: 0, izquierda; 1, derecha (RF-044). */
+    var side by mutableStateOf(0)
+        internal set
+
+    /** Sale hacia otra ventana (RF-051): su vista se vuelve a crear allí en el mismo sitio. */
+    internal fun detachView() {
+        listState = LazyListState(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+    }
 
     /** Revisión con la última copia de recuperación (para no repetirla). */
     internal var autosavedRevision = -1
@@ -147,6 +160,9 @@ class AppState(
     var viewportHeight = 0f
     var fitWidthPending by mutableStateOf(false)
     var optionsOpen by mutableStateOf(false)
+
+    /** Pestaña con la que se abre el cuadro Opciones. */
+    var optionsTab by mutableStateOf(OptionsTab.APPEARANCE)
     /** Cuadro "Insertar tabla" (RF-011) abierto. */
     var insertTableOpen by mutableStateOf(false)
 
@@ -176,6 +192,7 @@ class AppState(
                 show(null)
             }
             contextMenuAt != null -> contextMenuAt = null
+            viewing -> toggleViewMode()
             cropMode -> endCrop()
             equationEdit != null -> cancelEquation()
             findOpen -> closeFind()
@@ -191,7 +208,8 @@ class AppState(
     /** Pide el foco para el documento (después de pulsar un botón de la cinta). */
     var focusRequests by mutableIntStateOf(0)
 
-    val listState = LazyListState()
+    private val emptyListState = LazyListState()
+    val listState: LazyListState get() = doc?.listState ?: emptyListState
     var clipboard: TextClipboard? = null
 
     private val composer = DeadKeyComposer()
@@ -281,7 +299,7 @@ class AppState(
     /** Edita el archivo de configuración [name] en una ventana nueva (RF-025, RF-051). */
     fun editConfigFile(name: String) {
         val open = InstanceRegistry.openWindow ?: return show("Esta plataforma no puede abrir otra ventana.", true)
-        open(name)
+        open(name, null)
     }
 
     /** Texto actual del archivo de configuración [name] (o el de fábrica si no existe). */
@@ -559,6 +577,40 @@ class AppState(
         }
     }
 
+    // ------------------------------------------------------------ Personalizar la cinta (RF-061)
+
+    /** Cambia la cinta con [change], lo escribe en cinta.json y lo aplica en todas las ventanas. */
+    fun editRibbon(change: (RibbonConfig) -> RibbonConfig) {
+        val old = config.ribbon
+        val new = change(old)
+        if (new !== old) editConfigText(AppConfig.CINTA) { RibbonEdit.write(it, new) }
+    }
+
+    /** Vuelve a poner la barra rápida, las pestañas y los grupos de fábrica; los iconos elegidos se conservan. */
+    fun restoreRibbon() {
+        val factory = RibbonEdit.factory().let { RibbonConfig(it.quickAccess, it.tabs, it.version, config.ribbon.icons) }
+        editConfigText(AppConfig.CINTA) { text ->
+            // Un archivo estropeado a mano no se puede cambiar por partes: se escribe el de fábrica entero.
+            val whole = runCatching { RibbonConfig.parse(Json.parse(text)) }.isFailure
+            RibbonEdit.write(if (whole) com.procesadortexto.shared.config.Defaults.CINTA else text, factory)
+        }
+    }
+
+    override fun inQuickAccess(command: String): Boolean = command in config.ribbon.quickAccess
+
+    override fun canMoveButton(place: ButtonPlace, forward: Boolean): Boolean = RibbonEdit.canShift(config.ribbon, place, forward)
+
+    override fun moveButton(place: ButtonPlace, forward: Boolean) = editRibbon { RibbonEdit.shift(it, place, forward) }
+
+    override fun removeButton(place: ButtonPlace) = editRibbon { RibbonEdit.remove(it, place) }
+
+    override fun toggleQuickAccess(command: String) = editRibbon { RibbonEdit.toggleQuick(it, command) }
+
+    override fun openRibbonOptions() {
+        optionsTab = OptionsTab.RIBBON
+        optionsOpen = true
+    }
+
     /** Pone el icono [source] a [command] en la sección "iconos" de cinta.json (RF-061). */
     fun setCommandIcon(command: String, source: IconSource) {
         iconPickerFor = null
@@ -776,6 +828,8 @@ class AppState(
     private suspend fun setDocument(d: OpenDocument, replace: Boolean = false) {
         val current = doc
         val at = current?.let { docs.indexOf(it) } ?: -1
+        // Con la vista doble, se abre en la vista activa.
+        d.side = current?.side ?: 0
         if (at >= 0 && (replace || current!!.pristine)) {
             documents.clearAutosave(current!!.slot)
             docs[at] = d
@@ -794,22 +848,22 @@ class AppState(
             return
         }
         if (equationEdit != null) cancelEquation()
-        if (previous != null) {
-            previous.scrollIndex = listState.firstVisibleItemIndex
-            previous.scrollOffset = listState.firstVisibleItemScrollOffset
-        }
         contextMenuAt = null
+        viewTarget = null
         if (cropMode) endCrop()
         brushArmed = false
         styleBrushArmed = false
         paragraphDialog = null
         composer.reset()
         desiredX = null
+        // Con la vista doble puesta, cada pestaña se enseña en su vista (Ocram, 2026-12-23).
+        val split = splitDocs
+        if (split != null) splitDocs = split.withShown(d)
+        lastActive = previous
         doc = d
-        // Aparte: sin la vista compuesta (pruebas) el desplazamiento espera a una maquetación que no llega.
-        val (index, offset) = d.scrollIndex to d.scrollOffset
-        scope.launch { listState.scrollToItem(index, offset) }
-        if (index == 0 && offset == 0) fitWidthPending = true
+        // Se queda como estaba al salir de esta pestaña, sin ir a buscar el cursor.
+        keepView = true
+        if (split == null && d.listState.firstVisibleItemIndex == 0 && d.listState.firstVisibleItemScrollOffset == 0) fitWidthPending = true
         focusRequests++
         changed()
     }
@@ -822,8 +876,10 @@ class AppState(
     /** Ctrl+Tab: la pestaña siguiente (o la anterior con [back]), en círculo (RF-044). */
     fun nextDocument(back: Boolean = false) {
         if (docs.size < 2) return
-        val i = docs.indexOf(doc).coerceAtLeast(0)
-        switchTo((i + (if (back) -1 else 1) + docs.size) % docs.size)
+        // Con la vista doble, primero las pestañas de la izquierda y luego las de la derecha.
+        val order = docs.sortedBy { it.side }
+        val i = order.indexOf(doc).coerceAtLeast(0)
+        activate(order[(i + (if (back) -1 else 1) + order.size) % order.size])
     }
 
     /**
@@ -848,13 +904,211 @@ class AppState(
             changed()
             return
         }
+        removeTab(d)
+        InstanceRegistry.changed()
+        changed()
+    }
+
+    // ------------------------------------------------------------ Ventana nueva y vista doble (RF-051, RF-044)
+
+    /** La pestaña que estaba activa antes de la de ahora. */
+    private var lastActive: OpenDocument? = null
+
+    /** El documento que se ve en cada vista (izquierda y derecha) de la vista doble, o null. */
+    private var splitDocs by mutableStateOf<Pair<OpenDocument, OpenDocument>?>(null)
+
+    /** Vista doble (Ocram, 2026-12-23): los dos documentos que se ven a la vez; null si solo se ve uno. */
+    val split: Pair<OpenDocument, OpenDocument>? get() = splitDocs?.takeIf { !viewing }
+
+    /** Parte de la ventana que ocupa la vista de la izquierda. */
+    var splitFraction by mutableFloatStateOf(0.5f)
+
+    /** Al cambiar el sitio de los documentos, se ajustan otra vez al ancho. */
+    var refitOnResize = false
+
+    /** Pestañas de una vista de la vista doble: 0, izquierda; 1, derecha. */
+    fun tabsOf(side: Int): List<OpenDocument> = docs.filter { it.side == side }
+
+    private fun Pair<OpenDocument, OpenDocument>.withShown(d: OpenDocument) = if (d.side == 0) d to second else first to d
+
+    /** La pestaña que queda a la vista al quitar [d] de su barra: la que se veía antes o la de al lado. */
+    private fun neighbour(d: OpenDocument): OpenDocument? {
+        val bar = tabsOf(d.side)
+        val rest = bar.filter { it !== d }
+        return lastActive?.takeIf { splitDocs != null && it in rest } ?: rest.getOrNull(minOf(bar.indexOf(d), rest.size - 1))
+    }
+
+    /**
+     * Vista doble (Ocram, 2026-12-23): [d] pasa a la vista de la derecha y las demás pestañas se
+     * quedan en la de la izquierda. Con la vista doble ya puesta, [d] pasa a la otra vista.
+     */
+    fun addToSplit(d: OpenDocument) {
+        if (splitDocs != null) return moveToOtherView(d)
+        val left = neighbourForSplit(d) ?: return
+        for (o in docs) o.side = if (o === d) 1 else 0
+        splitDocs = left to d
+        splitFraction = 0.5f
+        refitOnResize = true
+        focusRequests++
+        changed()
+    }
+
+    /** El documento que acompaña a [d] al empezar la vista doble: el activo o, si es él, el que se veía antes. */
+    private fun neighbourForSplit(d: OpenDocument): OpenDocument? =
+        doc?.takeIf { it !== d } ?: lastActive?.takeIf { it !== d && it in docs } ?: docs.firstOrNull { it !== d }
+
+    /** Pasa la pestaña [d] a la otra vista y la activa; si su vista se queda sin pestañas, se acaba la vista doble. */
+    fun moveToOtherView(d: OpenDocument) {
+        val pair = splitDocs ?: return
+        val next = neighbour(d)
+        if (next == null) {
+            activate(d)
+            closeSplit()
+            return
+        }
+        val left = if (pair.first === d || pair.second === d) pair.withShown(next) else pair
+        d.side = 1 - d.side
+        splitDocs = left.withShown(d)
+        activate(d)
+        focusRequests++
+        changed()
+    }
+
+    /** Vuelve a verse solo el documento activo, con todas las pestañas en una barra. */
+    fun closeSplit() {
+        if (splitDocs == null) return
+        endSplit()
+        focusRequests++
+        changed()
+    }
+
+    private fun endSplit() {
+        splitDocs = null
+        for (o in docs) o.side = 0
+        refitOnResize = true
+    }
+
+    /** Ajusta otra vez las páginas al ancho del documento activo. */
+    fun refit() {
+        if (viewportWidth > 100f) zoom = minOf(1.5f, fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth))
+    }
+
+    /**
+     * [d] se cierra o se va a otra ventana: sale de su barra de pestañas y queda a la vista la de
+     * al lado. Si era la última de su vista, se acaba la vista doble; si era la única, la ventana
+     * se queda sin documento, como al arrancar.
+     */
+    private fun removeTab(d: OpenDocument) {
         val wasActive = doc === d
-        docs.removeAt(i)
+        val pair = splitDocs
+        val next = neighbour(d) ?: pair?.let { if (d.side == 0) it.second else it.first }
+        if (lastActive === d) lastActive = null
+        if (pair != null && next != null) {
+            if (next.side != d.side) endSplit()
+            else if (pair.first === d || pair.second === d) splitDocs = pair.withShown(next)
+        }
+        docs.remove(d)
+        d.side = 0
         if (wasActive) {
             doc = null
-            activate(docs[minOf(i, docs.size - 1)])
+            next?.let(::activate)
+        }
+    }
+
+    /** Pulsar en el documento de la vista doble que no está activo: pasa a estarlo y recibe la pulsación. */
+    fun pointerOnOther(d: OpenDocument, p: PagePointer) {
+        if (p.kind == PagePointer.Kind.HOVER || p.kind == PagePointer.Kind.DRAG || p.kind == PagePointer.Kind.RELEASE) return
+        activate(d)
+        onPointer(p)
+        // Lo que siga del gesto lo recibe ya la otra vista: aquí termina.
+        if (p.kind == PagePointer.Kind.PRESS || p.kind == PagePointer.Kind.LONG_PRESS) {
+            onPointer(PagePointer(p.page, p.x, p.y, PagePointer.Kind.RELEASE, p.clicks, p.shift, p.ctrl, p.gapPt, p.viewX, p.viewY, p.touch))
+        }
+    }
+
+    fun canMoveToNewWindow(): Boolean = InstanceRegistry.openWindow != null && docs.size > 1
+
+    /**
+     * Abrir la pestaña [d] en una ventana nueva (RF-051): se lleva el documento tal como está, con
+     * sus cambios sin guardar y su Deshacer, y desaparece de esta ventana.
+     */
+    fun moveToNewWindow(d: OpenDocument) {
+        val open = InstanceRegistry.openWindow ?: return show("Esta plataforma no puede abrir otra ventana.", true)
+        if (busy || docs.size < 2) return
+        val i = docs.indexOf(d)
+        if (i < 0) return
+        prepareToLeave(d)
+        removeTab(d)
+        d.detachView()
+        val ticket = InstanceRegistry.hand(d)
+        if (runCatching { open(null, ticket) }.isFailure) {
+            InstanceRegistry.take(ticket)?.let { back ->
+                docs.add(i.coerceAtMost(docs.size), back)
+                activate(back)
+            }
+            show("No se ha podido abrir la ventana nueva.", true)
+            return
         }
         InstanceRegistry.changed()
+        changed()
+    }
+
+    /** Antes de llevarse [d] a otra ventana: lo que esté a medias se termina y queda copia de recuperación (RF-004). */
+    private fun prepareToLeave(d: OpenDocument) {
+        if (d === doc) {
+            if (equationEdit != null) cancelEquation()
+            if (cropMode) endCrop()
+        }
+        autosave()
+    }
+
+    /** Las otras ventanas abiertas, a las que se puede pasar un documento, con su nombre (RF-051). */
+    val otherWindows: List<Pair<String, AppState>>
+        get() = InstanceRegistry.others(this).map { w ->
+            val more = w.docs.size - 1
+            (w.doc?.name ?: "Ventana sin documentos") + (if (more > 0) " y $more más" else "") to w
+        }
+
+    /**
+     * Pasa la pestaña [d] a la ventana [target], ya abierta, y trae esa ventana al frente (Ocram,
+     * 2026-12-23): con sus cambios sin guardar y su Deshacer. Si era el único documento de esta
+     * ventana, la ventana se cierra.
+     */
+    fun moveToWindow(d: OpenDocument, target: AppState) {
+        if (busy || target === this || d !in docs) return
+        if (target.busy) return show("La otra ventana está ocupada. Inténtalo otra vez.", true)
+        prepareToLeave(d)
+        removeTab(d)
+        d.detachView()
+        target.receive(d)
+        InstanceRegistry.changed()
+        changed()
+        InstanceRegistry.moved(from = this, to = target)
+    }
+
+    /** Ventana recién abierta para el documento que otra le pasa ([moveToNewWindow]). */
+    fun adopt(ticket: Int) {
+        InstanceRegistry.take(ticket)?.let(::receive)
+    }
+
+    /** Un documento que llega de otra ventana, como pestaña nueva y activa. */
+    private fun receive(d: OpenDocument) {
+        // Guardar pide permisos desde la ventana que tiene el documento, no desde la que se quedó atrás.
+        val location = d.location
+        if (d.writer != null && location != null) runCatching { files.reopen(location) }.getOrNull()?.write?.let { d.writer = it }
+        val current = doc
+        d.side = current?.side ?: 0
+        val at = current?.takeIf { it.pristine }?.let { docs.indexOf(it) } ?: -1
+        if (at >= 0) {
+            documents.clearAutosave(current!!.slot)
+            docs[at] = d
+        } else {
+            docs += d
+        }
+        activate(d)
+        fitWidthPending = true
+        keepView = true
+        focusRequests++
         changed()
     }
 
@@ -1044,7 +1298,7 @@ class AppState(
     /** Al arrancar: si quedó una copia de recuperación, se ofrece recuperarla. */
     fun checkRecovery() {
         // Las copias de documentos abiertos en otra ventana de la app no son para recuperar (RF-051).
-        val open = InstanceRegistry.allDocuments().map { it.slot }.toSet()
+        val open = (InstanceRegistry.allDocuments() + docs).map { it.slot }.toSet()
         recovery = runCatching { documents.readAutosaves().firstOrNull { it.slot !in open } }.getOrNull()
     }
 
@@ -2272,6 +2526,11 @@ class AppState(
     fun goToHeading(h: DocxEditor.Heading) {
         val e = editor ?: return
         if (h.paragraph >= e.paragraphs.size) return
+        // En el modo visualización se mueve la página HTML; el cursor del documento se queda donde estaba.
+        if (viewing) {
+            showInView(h.paragraph)
+            return
+        }
         e.select(Selection(DocPos(h.paragraph, 0)))
         desiredX = null
         changed()
@@ -2298,6 +2557,85 @@ class AppState(
 
     /** Cuadro de números abierto (dividir celdas, ancho, alto, sangría), o null. */
     var numberPrompt by mutableStateOf<NumberPrompt?>(null)
+
+    // ---------------------------------------------------------- Modo visualización (RF-063)
+
+    private var viewMode by mutableStateOf(false)
+
+    /** Se está leyendo el documento en HTML, sin editarlo. */
+    val viewing: Boolean get() = viewMode && doc != null
+
+    /**
+     * Barras a la vista en el modo visualización: al entrar, ninguna. El menú ☰ las pone y las quita
+     * solo mientras se lee; las de la edición (interfaz.json) no cambian.
+     */
+    private var viewBars by mutableStateOf(NO_BARS)
+
+    /** Barras fijas de lo que se está viendo: la edición o la lectura. */
+    val shownBars: ShownBars
+        get() = if (viewing) viewBars else ShownBars(ui.topBar, ui.toolBar, ui.bottomBar)
+
+    private fun setBars(bars: ShownBars) {
+        if (viewing) viewBars = bars else saveUi(ui.copy(topBar = bars.top, toolBar = bars.tools, bottomBar = bars.bottom))
+    }
+
+    /** Sitio de la página HTML al que ir. */
+    var viewTarget by mutableStateOf<HtmlTarget?>(null)
+        private set
+
+    /** Zoom del texto en el modo visualización; el del documento paginado ([zoom]) no cambia. */
+    private var viewZoom by mutableFloatStateOf(1f)
+
+    /** Zoom de lo que se está viendo: es el que mueve la barra inferior (RF-036). */
+    var shownZoom: Float
+        get() = if (viewing) viewZoom else zoom
+        set(value) {
+            if (viewing) viewZoom = value else zoom = value
+        }
+
+    private fun showInView(paragraph: Int) {
+        viewTarget = HtmlTarget(com.procesadortexto.shared.export.HtmlPage.paragraphId(paragraph), (viewTarget?.request ?: 0) + 1)
+    }
+
+    /** Pasa al modo visualización, por la página que se estaba viendo, o vuelve a la edición donde se dejó. */
+    fun toggleViewMode() {
+        val e = editor ?: return
+        if (viewing) {
+            viewMode = false
+            return
+        }
+        // Lo que esté a medias en el documento se cierra antes.
+        if (equationEdit != null) cancelEquation()
+        if (cropMode) endCrop()
+        if (findOpen) closeFind()
+        if (e.story != null) e.exitStory()
+        brushArmed = false
+        styleBrushArmed = false
+        contextMenuAt = null
+        viewBars = NO_BARS
+        viewMode = true
+        viewTarget = null
+        val page = listState.firstVisibleItemIndex
+        if (page > 0) e.pages.getOrNull(page)?.items?.firstNotNullOfOrNull { it as? CaretLine }?.let { showInView(it.paragraph) }
+        changed()
+    }
+
+    /** El documento como página HTML (se crea fuera del hilo de la interfaz). */
+    suspend fun htmlPage(d: OpenDocument): com.procesadortexto.shared.export.HtmlPage {
+        val fonts = DocumentFonts.catalog()
+        val e = d.editor
+        val levels = e.headings().associate { it.paragraph to it.level }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.procesadortexto.shared.export.HtmlExport(e.model, e.document, fonts, levels, d.name).build()
+        }
+    }
+
+    /** Botones de la cinta: en el modo visualización, los que editan se ven atenuados. */
+    val shownHandlers: Map<String, CommandHandler>
+        get() = if (viewing) viewHandlers else handlers
+    private val viewHandlers by lazy {
+        handlers.mapValues { (id, h) -> if (id in VIEW_COMMANDS) h else CommandHandler(enabled = { false }, checked = h.checked, menu = h.menu, text = h.text) }
+    }
 
     // ---------------------------------------------------------- Hipervínculos (RF-037, DOCX-008)
 
@@ -2543,7 +2881,10 @@ class AppState(
                 (if (list.isNotEmpty()) listOf(MenuOption("Borrar la lista de recientes…") { confirmClearRecents = true }) else emptyList())
                 .ifEmpty { listOf(MenuOption("(ninguno todavía)") {}) }
         })
-        m["opciones"] = CommandHandler { optionsOpen = true }
+        m["opciones"] = CommandHandler {
+            optionsTab = OptionsTab.APPEARANCE
+            optionsOpen = true
+        }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
         m["archivosConfiguracion"] = CommandHandler { configFilesDialog = true }
         // Documentos en pestañas (RF-044) y ventanas (RF-051).
@@ -2556,7 +2897,17 @@ class AppState(
             },
         )
         m["cerrarDocumento"] = CommandHandler(enabled = { doc != null }) { closeDocument() }
-        m["nuevaVentana"] = CommandHandler(enabled = { InstanceRegistry.openWindow != null }) { InstanceRegistry.openWindow?.invoke(null) }
+        m["nuevaVentana"] = CommandHandler(enabled = { InstanceRegistry.openWindow != null }) { InstanceRegistry.openWindow?.invoke(null, null) }
+        // Vista doble (Ocram, 2026-12-23): dos pestañas a la vez en la misma ventana.
+        m["vistaDoble"] = CommandHandler(
+            enabled = { !viewing && docs.size > 1 && doc != null },
+            checked = { splitDocs != null },
+        ) { if (splitDocs != null) closeSplit() else doc?.let(::neighbourForSplit)?.let(::addToSplit) }
+        // El documento activo, a otra ventana ya abierta, como pestaña (Ocram, 2026-12-23).
+        m["pasarAVentana"] = CommandHandler(
+            enabled = { !viewing && doc != null && InstanceRegistry.others(this).isNotEmpty() },
+            menu = { otherWindows.map { (name, w) -> MenuOption(name) { doc?.let { moveToWindow(it, w) } } } },
+        )
         // Dentro de una ecuación, deshacer y rehacer van paso a paso por lo escrito en ella (RF-019).
         m["deshacer"] = CommandHandler(enabled = { version.let { equationEdit != null || editor?.canUndo == true } }) {
             if (equationEdit != null) undoInEquation() else editing { undo() }
@@ -2721,9 +3072,21 @@ class AppState(
             },
         )
         // Recortar (RF-027): como en Word, tiradores de recorte que se arrastran con el ratón o el dedo.
-        m["recortar"] = CommandHandler(enabled = onImage, checked = { cropMode }) { if (cropMode) endCrop() else startCrop() }
-        m["recortarMedidas"] = CommandHandler(enabled = onImage) { openCrop() }
-        m["bordeImagen"] = CommandHandler(enabled = onImage) { openImageBorder() }
+        val onPicture = { onImage() && editor?.selectedImageCrop() != null && editor?.shapeSelected() == false }
+        m["recortar"] = CommandHandler(enabled = onPicture, checked = { cropMode }) { if (cropMode) endCrop() else startCrop() }
+        m["recortarMedidas"] = CommandHandler(enabled = onPicture) { openCrop() }
+        m["bordeImagen"] = CommandHandler(enabled = { onImage() && editor?.canOutlineSelected() == true }) { openImageBorder() }
+        // Relleno de una forma (DOCX-013), con los colores de Word.
+        m["rellenoForma"] = CommandHandler(
+            enabled = { onImage() && editor?.canFillShape() == true },
+            menu = {
+                val current = version.let { editor?.shapeFill() }
+                (listOf("Blanco" to "FFFFFF") + Menus.FONT_COLORS).map { (name, hex) ->
+                    val argb = 0xFF000000L or hex.toLong(16)
+                    MenuOption(name, checked = current == argb, swatch = argb) { editing { setShapeFill(hex) } }
+                } + MenuOption("Sin relleno", checked = current == null, separatorBefore = true) { editing { setShapeFill(null) } }
+            },
+        )
         m["tamanoImagen"] = CommandHandler(enabled = { canEdit() && version.let { editor?.selectedImage() != null } }) { openImageSize() }
         fun table(id: String, op: DocxEditor.() -> Boolean) {
             m[id] = CommandHandler(enabled = { canEdit() && version.let { editor?.inTable() == true } }) { editing(op) }
@@ -2795,9 +3158,14 @@ class AppState(
         m["saltoPagina"] = CommandHandler(enabled = ::canEdit) { editing { insertPageBreak() } }
         pageCommands(m)
         hyperlinkCommands(m)
-        m["zoom100"] = CommandHandler { zoom = 1f }
+        m["zoom100"] = CommandHandler { shownZoom = 1f }
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
+        // Menú ☰ (RF-063): barras a la vista y modo visualización.
+        m["verBarraSuperior"] = CommandHandler(checked = { shownBars.top }) { setBars(shownBars.copy(top = !shownBars.top)) }
+        m["verBarraHerramientas"] = CommandHandler(checked = { shownBars.tools }) { setBars(shownBars.copy(tools = !shownBars.tools)) }
+        m["verBarraInferior"] = CommandHandler(checked = { shownBars.bottom }) { setBars(shownBars.copy(bottom = !shownBars.bottom)) }
+        m["modoVisualizacion"] = CommandHandler(enabled = hasDoc, checked = { viewing }) { toggleViewMode() }
         m["modoOscuro"] = CommandHandler(checked = { ui.dark }) { saveUi(ui.copy(dark = !ui.dark)) }
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
@@ -2907,6 +3275,10 @@ class AppState(
             show("${info?.label ?: id}: llegará en una fase posterior${info?.requirement?.let { " ($it)" } ?: ""}.")
             return
         }
+        if (viewing && id !in VIEW_COMMANDS) {
+            show("En el modo visualización no se puede editar. Para volver a la edición: ☰ > Modo visualización.")
+            return
+        }
         if (!h.enabled()) return
         h.run()
         // Un comando que abre su propio campo de texto (Buscar) se queda con el foco.
@@ -2922,6 +3294,8 @@ class AppState(
         copiedImage = e.selectedImageData()
         // Con sus cambios (tamaño, recorte, ajuste) si se pega en el mismo documento.
         copiedDrawing = (e.selectedDrawingCopy() ?: e.selectedEquationCopy())?.let { it to e }
+        // Una forma no tiene imagen: se pega su dibujo (DOCX-013).
+        if (copiedImage == null && copiedDrawing?.first?.localName == "drawing") copiedImage = ByteArray(0)
         // Una ecuación sola se copia como su formato lineal (se pega igual en otra app).
         e.selectedEquation()?.let { ref ->
             val linear = com.procesadortexto.shared.math.LinearMath.write(ref.equation.row)
@@ -2936,7 +3310,7 @@ class AppState(
         if (text.length > SYSTEM_CLIP_LIMIT) {
             // Android pasa el portapapeles entre apps en bloques de 1 MB como mucho: con más, copiar
             // se atasca y pegar cierra la app (revisión 34 de la 0.29.0). Se queda solo en la app.
-            val mark = "[${e.selectedParagraphCount()} párrafos copiados en el procesador de texto: demasiado texto para el portapapeles del sistema; se pegan solo dentro de la app]"
+            val mark = "[${e.selectedParagraphCount()} párrafos copiados en PiWord: demasiado texto para el portapapeles del sistema; se pegan solo dentro de la app]"
             copiedRich = copiedRich?.let { it.first to mark }
             bigTextClip = text.takeIf { copiedRich == null }?.let { mark to it }
             runCatching { clipboard?.setText(mark) }
@@ -2993,6 +3367,10 @@ class AppState(
             val drawing = copiedDrawing?.takeIf { it.second === editor }?.first
             if (drawing != null && (drawing.localName == "oMath" || drawing.localName == "oMathPara")) {
                 editing { pasteEquation(drawing) }
+                return
+            }
+            if (own.isEmpty() && copiedDrawing?.first?.localName == "drawing") {
+                editing { pasteDrawing(copiedDrawing!!.first) }
                 return
             }
             if (own.isEmpty()) {
@@ -3259,13 +3637,20 @@ class AppState(
     private fun imageAt(page: Int, x: Float, y: Float): ImageItem? {
         val items = editor?.pages?.getOrNull(page)?.items ?: return null
         val hit = items.lastOrNull {
-            it is ImageItem && it.paragraph >= 0 && x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height &&
+            if (it !is ImageItem || it.paragraph < 0) return@lastOrNull false
+            // Una línea fina (una flecha horizontal) también se puede pulsar.
+            val padX = ((8f - it.width) / 2).coerceAtLeast(0f)
+            val padY = ((8f - it.height) / 2).coerceAtLeast(0f)
+            val (hx, hy) = it.turn?.undo(x, y) ?: (x to y)
+            hx >= it.x - padX && hx <= it.x + it.width + padX && hy >= it.y - padY && hy <= it.y + it.height + padY &&
                 it.picture.let { r -> r == null || (y >= r[1] && y <= r[1] + r[3]) }
         } as ImageItem? ?: return null
         // Forma con texto (DOCX-013): sobre una línea de su texto se pone el cursor, como en Word.
         if (hit.hasText && hit.picture == null && items.any {
-                it is CaretLine && y >= it.top && y <= it.top + it.height && it.top >= hit.y && it.top + it.height <= hit.y + hit.height + 1f &&
-                    it.xs.isNotEmpty() && x >= it.xs.first() - 2f && x <= maxOf(it.xs.last(), it.xs.first() + 6f) + 2f &&
+                if (it !is CaretLine) return@any false
+                val (lx, ly) = it.local(x, y)
+                ly >= it.top && ly <= it.top + it.height && it.top >= hit.y && it.top + it.height <= hit.y + hit.height + 1f &&
+                    it.xs.isNotEmpty() && lx >= it.xs.first() - 2f && lx <= maxOf(it.xs.last(), it.xs.first() + 6f) + 2f &&
                     it.xs.first() >= hit.x && it.xs.first() <= hit.x + hit.width
             }
         ) return null
@@ -3277,11 +3662,12 @@ class AppState(
         val (p, item) = selectedImageItem() ?: return null
         if (p != page) return null
         val r = (if (touch) 14f else 8f) / zoomFactor()
+        val (lx, ly) = item.turn?.undo(x, y) ?: (x to y)
         for (hx in -1..1) for (hy in -1..1) {
             if (hx == 0 && hy == 0) continue
             val cx = item.x + item.width * (hx + 1) / 2f
             val cy = item.y + item.height * (hy + 1) / 2f
-            if (abs(x - cx) <= r && abs(y - cy) <= r) return ImageDrag(page, item, hx, hy, crop = cropMode)
+            if (abs(lx - cx) <= r && abs(ly - cy) <= r) return ImageDrag(page, item, hx, hy, crop = cropMode)
         }
         return null
     }
@@ -3311,7 +3697,7 @@ class AppState(
         while (page < d.page) { y -= (editor!!.pages[page].height + p.gapPt); page++ }
         while (page > d.page) { page--; y += editor!!.pages[page].height + p.gapPt }
         val it = d.item
-        if (d.hx == 0 && d.hy == 0) return ImageFrame(d.page, it.x + p.x - d.startX, it.y + y - d.startY, it.width, it.height)
+        if (d.hx == 0 && d.hy == 0) return ImageFrame(d.page, it.x + p.x - d.startX, it.y + y - d.startY, it.width, it.height, it.rotation)
         if (d.crop) {
             // Recorte: cada borde se mueve por separado, sin salirse de la imagen original.
             val full = uncroppedFrame(d.page, it)
@@ -3327,9 +3713,14 @@ class AppState(
         val top = it.y
         val right = it.x + it.width
         val bottom = it.y + it.height
-        var w = when (d.hx) { 1 -> p.x - left; -1 -> right - p.x; else -> it.width }.coerceAtLeast(4f)
+        // En una forma girada se mide a lo largo de sus propios lados.
+        val turn = it.turn
+        val px = turn?.undo(p.x, y)?.first ?: p.x
+        if (turn != null) y = turn.undo(p.x, y).second
+        var w = when (d.hx) { 1 -> px - left; -1 -> right - px; else -> it.width }.coerceAtLeast(4f)
         var h = when (d.hy) { 1 -> y - top; -1 -> bottom - y; else -> it.height }.coerceAtLeast(4f)
-        if (d.hx != 0 && d.hy != 0) {
+        // Una línea sin alto (o sin ancho) no crece en esa dirección: no hay proporción que mantener.
+        if (d.hx != 0 && d.hy != 0 && editor?.shapeSelected() != true && it.width > 0f && it.height > 0f) {
             // Esquina: mantiene la proporción, como Word.
             val k = maxOf(w / it.width, h / it.height)
             w = it.width * k
@@ -3337,7 +3728,9 @@ class AppState(
         }
         val x = if (d.hx == -1) right - w else left
         val ty = if (d.hy == -1) bottom - h else top
-        return ImageFrame(d.page, x, ty, w, h)
+        // El centro nuevo, girado alrededor del de antes: así el lado contrario no se mueve.
+        val (ncx, ncy) = turn?.apply(x + w / 2, ty + h / 2) ?: (x + w / 2 to ty + h / 2)
+        return ImageFrame(d.page, ncx - w / 2, ncy - h / 2, w, h, it.rotation)
     }
 
     /**
@@ -3427,7 +3820,7 @@ class AppState(
                     } else if (d.crop) {
                         applyCropFrame(d.page, d.item, f)
                     } else {
-                        editing { resizeImage(f.width, f.height) }
+                        editing { resizeImage(f.width, f.height, corner = if (d.item.floating) f.x to f.y else null) }
                     }
                 }
                 return true
@@ -3872,7 +4265,8 @@ class AppState(
             val l = placed.line
             val cx = l.xOf(pos.offset) + if (k == 0) -r else r
             val cy = l.baseline + l.descent + r
-            val d = kotlin.math.hypot(p.x - cx, y - cy)
+            val (lx, ly) = l.local(p.x, y)
+            val d = kotlin.math.hypot(lx - cx, ly - cy)
             if (d < r * 2.4f && d < bestD) { best = k; bestD = d }
         }
         return best
@@ -4146,6 +4540,14 @@ class AppState(
     }
 
     private companion object {
+        /** Comandos que no editan el documento: los únicos que funcionan en el modo visualización (RF-063). */
+        val VIEW_COMMANDS = setOf(
+            "modoVisualizacion", "verBarraSuperior", "verBarraHerramientas", "verBarraInferior", "nuevo", "nuevoDesdePlantilla", "abrir", "recientes",
+            "guardar", "guardarComo", "guardarComoPlantilla", "imprimirPdf", "exportarPdf", "imprimir", "historialVersiones", "opciones",
+            "archivosConfiguracion", "recargarConfiguracion", "panelNavegacion", "zoom100", "documentosAbiertos", "cambiarDocumento",
+            "cerrarDocumento", "nuevaVentana", "modoOscuro", "modoTactil", "pantallaCompleta",
+        )
+
         /** Texto que se deja en el portapapeles al copiar solo una imagen (para reconocerla al pegar). */
         const val IMAGE_MARK = "\uFFFC"
         /** Nombre de un documento nuevo, sin guardar todavía (RF-001). */

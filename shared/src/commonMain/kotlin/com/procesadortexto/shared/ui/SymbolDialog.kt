@@ -86,19 +86,20 @@ fun SymbolDialog(recent: List<String>, onInsert: (String) -> Unit, onClose: () -
         // El grupo se copia antes de la rejilla: su contenido se vuelve a calcular cuando cambia
         // el estado, y leer "group" dentro daba GROUPS[-1] al pasar a Caracteres especiales (cierre en Android).
         val shown = group
+        val wide = if (LocalDialogGrowth.current == null) Modifier.width(420.dp) else Modifier.fillMaxWidth()
         if (shown >= 0) {
             val symbols = SymbolSets.GROUPS[shown].symbols
             val grid = rememberLazyGridState()
             LazyVerticalGrid(
                 GridCells.Adaptive(36.dp),
-                Modifier.width(420.dp).height(200.dp).mouseWheel(grid),
+                wide.height(growingHeight(200)).mouseWheel(grid),
                 state = grid,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) { items(symbols) { Cell(it) } }
         } else {
             val list = rememberScrollState()
-            Column(Modifier.width(420.dp).heightIn(max = 200.dp).mouseWheel(list).verticalScroll(list)) {
+            Column(wide.heightIn(max = growingHeight(200)).mouseWheel(list).verticalScroll(list)) {
                 for ((s, name) in SymbolSets.SPECIAL) {
                     val selected = s == chosen
                     Row(

@@ -1,6 +1,6 @@
-# Procesador de texto Android
+# PiWord
 
-Procesador de texto para tablet Android, compatible con documentos de Word (.docx), pensado para usarse con ratón y teclado como Word de escritorio. Se puede compilar también para Windows.
+PiWord es un procesador de texto para tablet Android, compatible con documentos de Word (.docx), pensado para usarse con ratón y teclado como Word de escritorio. Se puede compilar también para Windows.
 
 - Especificación: [docs/requisitos.md](docs/requisitos.md)
 - Instrucciones para Claude: [CLAUDE.md](CLAUDE.md)

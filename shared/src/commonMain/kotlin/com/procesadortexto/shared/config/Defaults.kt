@@ -170,7 +170,7 @@ internal object Defaults {
       "grupos": [
         { "nombre": "Mostrar", "botones": ["panelNavegacion", "mostrarTodo", "regla"] },
         { "nombre": "Zoom", "botones": ["zoom100", "anchoPagina", "paginaCompleta"] },
-        { "nombre": "Ventana", "botones": ["documentosAbiertos", "nuevaVentana"] },
+        { "nombre": "Ventana", "botones": ["documentosAbiertos", "nuevaVentana", "pasarAVentana", "vistaDoble"] },
         { "nombre": "Revisión", "botones": ["revisarOrtografia", "revisarGramatica", "diccionarioPersonal", "idiomaRevision"] },
         { "nombre": "Apariencia", "botones": ["modoOscuro", "modoTactil"] }
       ]
@@ -193,7 +193,7 @@ internal object Defaults {
       "nombre": "Formato de imagen",
       "contexto": "imagen",
       "grupos": [
-        { "nombre": "Estilos de imagen", "botones": ["bordeImagen"] },
+        { "nombre": "Estilos de imagen", "botones": ["bordeImagen", "rellenoForma"] },
         { "nombre": "Organizar", "botones": ["ajusteTexto"] },
         { "nombre": "Tamaño", "botones": ["recortar", "recortarMedidas", "tamanoImagen"] }
       ]

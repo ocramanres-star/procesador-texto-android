@@ -1082,6 +1082,7 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
                 x, y, f.width, f.height, f.data, f.description, paragraph, offset, f.crop, floating = true,
                 anchorRef = floatArrayOf(left, paragraphTop, lineTop, charX), border = f.border, picture = picture,
                 placeholder = !shapesOnly, hasText = f.textBoxes.isNotEmpty(),
+                rotation = f.shapes.singleOrNull()?.rotation?.takeIf { shapesOnly } ?: 0f,
             )
             // Formas (DOCX-013): las de debajo de la imagen del grupo, la imagen y las de encima.
             val drawing = ArrayList<PageItem>()
@@ -1107,14 +1108,21 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
                     "b" -> (room - total).coerceAtLeast(0f)
                     else -> 0f
                 }
+                val text = ArrayList<PageItem>()
                 for ((k, pl) in lines.withIndex()) {
                     val (p, ls) = pl
                     if (k > 0) by += p.props.spaceBefore
                     for (l in ls) {
-                        emitLine(l, bx, by, drawing)
+                        emitLine(l, bx, by, text)
                         by += l.height
                     }
                     by += p.props.spaceAfter
+                }
+                // Forma girada (DOCX-013): su texto gira con ella alrededor del centro.
+                if (b.rotation == 0f) drawing += text
+                else {
+                    val turn = Turn(x + (b.x + b.width / 2) * f.width, y + (b.y + b.height / 2) * f.height, b.rotation)
+                    for (t in text) drawing += if (t is CaretLine) t.turned(turn) else TurnedItem(t, turn)
                 }
             }
             when (f.wrap) {
@@ -1449,6 +1457,7 @@ class LayoutEngine(private val fonts: FontCatalog, private val cache: MeasureCac
         is LineItem -> LineItem(item.x1 + dx, item.y1 + dy, item.x2 + dx, item.y2 + dy, item.thickness, item.color, item.style)
         is RectItem -> RectItem(item.x + dx, item.y + dy, item.width, item.height, item.color)
         is ShapeItem -> item.shifted(dx, dy)
+        is TurnedItem -> TurnedItem(shiftItem(item.item, dx, dy), Turn(item.turn.cx + dx, item.turn.cy + dy, item.turn.degrees))
         else -> item
     }
 

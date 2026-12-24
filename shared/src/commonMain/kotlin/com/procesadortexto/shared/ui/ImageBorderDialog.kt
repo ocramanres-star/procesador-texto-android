@@ -54,6 +54,7 @@ internal val IMAGE_BORDER_COLORS = listOf(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImageBorderDialog(
+    title: String,
     init: ImageBorder?,
     onPreview: (ImageBorder?) -> Unit,
     onAccept: () -> Unit,
@@ -66,7 +67,7 @@ fun ImageBorderDialog(
     LaunchedEffect(border) { onPreview(border) }
 
     MovableDialog(
-        title = "Borde de imagen",
+        title = title,
         onDismiss = onCancel,
         onConfirm = onAccept,
         buttons = {

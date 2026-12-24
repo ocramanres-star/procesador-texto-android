@@ -2,36 +2,40 @@ package com.procesadortexto.shared.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.use
+import com.procesadortexto.shared.commands.CommandCatalog
+import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** Iconos planos (RF-046): se dibujan con relleno de color y sin sombras (solo colores de la paleta). */
+/** Iconos de serie (RF-046, RF-061): todas las herramientas tienen el suyo y se ven sobre claro y oscuro. */
 class IconosPlanosTest {
     @Test
-    fun cadaIconoTieneRellenoDeColor() {
-        for (name in FlatIcons.COMMANDS + "papelera") {
+    fun todasLasHerramientasTienenIcono() {
+        assertEquals(emptyList(), CommandCatalog.all.map { it.id }.filterNot(FlatIcons::has))
+    }
+
+    @Test
+    fun cadaIconoSeVeEnClaroYEnOscuro() {
+        for ((paper, ink) in listOf(Color.White to Color.Black, Color(0xFF202020) to Color.White)) for (name in FlatIcons.COMMANDS) {
             val img = ImageComposeScene(48, 48, Density(1f)) {
-                Row(Modifier.background(Color.White)) { FlatIcon(name, 48.dp) }
+                Row(Modifier.background(paper)) { FlatIcon(name, 48.dp, color = ink) }
             }.use { it.render() }
             val bmp = org.jetbrains.skia.Bitmap.makeFromImage(img)
-            var colored = 0
-            for (x in 0 until 48 step 2) for (y in 0 until 48 step 2) {
+            val back = bmp.getColor(0, 47)
+            fun part(c: Int, s: Int) = (c shr s) and 0xFF
+            var drawn = 0
+            for (x in 0 until 48) for (y in 0 until 48) {
                 val c = bmp.getColor(x, y)
-                val r = (c shr 16) and 0xFF; val g = (c shr 8) and 0xFF; val b = c and 0xFF
-                if (maxOf(r, g, b) - minOf(r, g, b) > 30) colored++
+                if (listOf(0, 8, 16).maxOf { abs(part(c, it) - part(back, it)) } > 90) drawn++
             }
-            assertTrue(colored > 20, "$name tiene color ($colored puntos)")
-            System.getenv("CAPTURAR_ICONOS")?.let { dir ->
-                java.io.File(dir, "$name.png").writeBytes(img.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
-            }
+            assertTrue(drawn in 60..1700, "$name no se ve bien ($drawn puntos)")
         }
     }
 }

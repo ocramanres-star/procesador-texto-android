@@ -53,7 +53,7 @@ import com.procesadortexto.shared.config.KeyChord
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun IconPickerDialog(state: AppState, command: String) {
-    val label = CommandCatalog.info(command)?.label ?: command
+    val label = CommandIcons.label(command)
     var glyph by remember { mutableStateOf("") }
     val close = { state.iconPickerFor = null }
     val colors = MaterialTheme.colorScheme
@@ -74,7 +74,7 @@ fun IconPickerDialog(state: AppState, command: String) {
             for (id in CommandIcons.gallery) {
                 TooltipBox(
                     positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                    tooltip = { PlainTooltip { Text(CommandCatalog.info(id)?.label ?: id) } },
+                    tooltip = { PlainTooltip { Text(CommandIcons.label(id)) } },
                     state = rememberTooltipState(),
                 ) {
                     Box(

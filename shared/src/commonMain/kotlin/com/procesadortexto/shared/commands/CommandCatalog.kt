@@ -99,6 +99,7 @@ object CommandCatalog {
         CommandInfo("recortar", "Recortar", "⌗", "RF-027"),
         CommandInfo("recortarMedidas", "Recortar con medidas", null, "RF-027"),
         CommandInfo("bordeImagen", "Borde de imagen", "▢", "RF-027"),
+        CommandInfo("rellenoForma", "Relleno de forma", null, "DOCX-013"),
         CommandInfo("tabla", "Tabla", "▦", "RF-011"),
         CommandInfo("ecuacion", "Ecuación", "π", "RF-019"),
         CommandInfo("indice", "Índice", null, "RF-018"),
@@ -145,8 +146,15 @@ object CommandCatalog {
         CommandInfo("cambiarDocumento", "Cambiar de documento", null, "RF-044"),
         CommandInfo("cerrarDocumento", "Cerrar documento", "✕", "RF-044"),
         CommandInfo("nuevaVentana", "Nueva ventana", null, "RF-051"),
+        CommandInfo("pasarAVentana", "Pasar a otra ventana", null, "RF-051"),
+        CommandInfo("vistaDoble", "Vista doble", null, "RF-044"),
         CommandInfo("modoOscuro", "Modo oscuro", "◐", "RF-045"),
         CommandInfo("modoTactil", "Modo táctil", "☝", "RF-048"),
+        // Menú ☰ de la barra inferior (RF-063).
+        CommandInfo("verBarraSuperior", "Barra superior", null, "RF-063"),
+        CommandInfo("verBarraHerramientas", "Barra de herramientas", null, "RF-063"),
+        CommandInfo("verBarraInferior", "Barra inferior", null, "RF-063"),
+        CommandInfo("modoVisualizacion", "Modo visualización", null, "RF-063"),
         // Vista > Revisión (RF-034).
         CommandInfo("revisarOrtografia", "Ortografía", null, "RF-034"),
         CommandInfo("revisarGramatica", "Gramática", null, "RF-034"),

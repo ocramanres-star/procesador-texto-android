@@ -24,6 +24,19 @@ expect fun PlatformFullScreen(enabled: Boolean)
  */
 expect fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer.PointerIcon
 
+/**
+ * Modo visualización (RF-063): enseña [page] y va a [target] cuando cambia. [zoom] es el tamaño del
+ * texto (1 = 100 %). Los vínculos internos saltan a su sitio; los externos llaman a [onExternalLink].
+ */
+@androidx.compose.runtime.Composable
+expect fun HtmlView(
+    page: com.procesadortexto.shared.export.HtmlPage,
+    target: com.procesadortexto.shared.ui.HtmlTarget?,
+    zoom: Float,
+    onExternalLink: (String) -> Unit,
+    modifier: androidx.compose.ui.Modifier,
+)
+
 /** Hora actual en milisegundos desde 1970 (autoguardado, recientes e historial). */
 expect fun nowMillis(): Long
 

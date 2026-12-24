@@ -32,7 +32,7 @@ class PestanasVentanasTest {
     private fun ventana(files: Archivos = Archivos(), storage: MemoryConfigStorage = MemoryConfigStorage(), data: MemoryDataStore = MemoryDataStore(), front: () -> Unit = {}): AppState {
         val s = AppState(files, storage, CoroutineScope(Dispatchers.Unconfined), data)
         s.loadConfig()
-        InstanceRegistry.register(s, front)
+        InstanceRegistry.register(s, bringToFront = front)
         created += s
         return s
     }

@@ -10,6 +10,9 @@ import com.procesadortexto.shared.model.ImageWrap
 import com.procesadortexto.shared.model.Paragraph
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -143,5 +146,73 @@ class TituloFlotanteTest {
         assertEquals(1, e.captions().size)
         // La imagen sigue siendo la del párrafo 0.
         assertNotNull(e.imageSelection(0, 0))
+    }
+
+    private fun reabierto(e: DocxEditor, change: (String) -> String): DocxEditor {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            val input = ZipInputStream(e.document.save().inputStream())
+            while (true) {
+                val entry = input.nextEntry ?: break
+                val bytes = input.readBytes()
+                zip.putNextEntry(ZipEntry(entry.name))
+                zip.write(if (entry.name == "word/document.xml") change(bytes.decodeToString()).encodeToByteArray() else bytes)
+            }
+        }
+        val doc = DocxDocument.open(out.toByteArray())
+        return DocxEditor(doc, PruebaFuentes.catalogo)
+    }
+
+    /** Revisión de la 0.36.1: un grupo de Word con la imagen y un texto que no es título admite su título. */
+    @Test
+    fun unCuadroDeTextoQueNoEsTituloNoCuentaComoTitulo() {
+        val first = documento()
+        assertTrue(first.insertCaption("Figura", ": x", above = false))
+        // El mismo grupo, pero con un texto suelto ("a)") en vez del título, como los que dibuja Word.
+        val e = reabierto(first) { xml ->
+            val a = xml.indexOf("<w:txbxContent>")
+            val b = xml.indexOf("</w:txbxContent>")
+            xml.substring(0, a) + "<w:txbxContent><w:p><w:r><w:t>a)</w:t></w:r></w:p>" + xml.substring(b)
+        }
+        assertEquals(0, e.captions().size)
+        val before = e.pages[0].items.filterIsInstance<ImageItem>().single()
+        for (above in listOf(false, true)) {
+            e.select(e.imageSelection(0, 0)!!)
+            assertTrue(e.insertCaption("Figura", ": Gato", above), e.notice)
+            assertEquals(": Gato", e.captions().single().text)
+            val img = e.pages[0].items.filterIsInstance<ImageItem>().single()
+            val pic = img.picture!!
+            assertEquals(before.picture!![3], pic[3], 0.5f)
+            val title = e.pages[0].items.filterIsInstance<TextItem>().first { it.text.startsWith("Figura") }
+            val label = e.pages[0].items.filterIsInstance<TextItem>().first { it.text == "a)" }
+            assertTrue(if (above) title.baseline <= pic[1] + 1f else title.baseline > label.baseline, "$above ${title.baseline} ${pic[1]}")
+            // Al quitarlo, el grupo de antes queda como estaba.
+            assertTrue(e.deleteCaption(e.captions().single()))
+            assertTrue("a)" in e.xml() && "wgp" in e.xml())
+            assertEquals(before.height, e.pages[0].items.filterIsInstance<ImageItem>().single().height, 0.5f)
+        }
+    }
+
+    /** Si se borra a mano el texto del título, se puede volver a poner: ocupa el cuadro vacío. */
+    @Test
+    fun trasBorrarElTextoDelTituloSePuedePonerOtro() {
+        val e = documento()
+        assertTrue(e.insertCaption("Figura", ": Gato", above = false))
+        e.select(Selection(DocPos(1, 0), DocPos(1, e.paragraphs[1].source!!.length)))
+        assertTrue(e.deleteSelection())
+        assertEquals(0, e.captions().count { !it.empty })
+        e.select(e.imageSelection(0, 0)!!)
+        assertTrue(e.insertCaption("Figura", ": Perro", above = false), e.notice)
+        assertEquals("Figura 1: Perro", e.captions().single().display)
+        assertEquals(1, "<wps:txbx>".toRegex().findAll(e.xml()).count())
+    }
+
+    /** El giro de la imagen se conserva al agruparla con su título. */
+    @Test
+    fun elGiroDeLaImagenSeConserva() {
+        val e = reabierto(documento()) { it.replaceFirst("<a:xfrm>", "<a:xfrm rot=\"5400000\">") }
+        e.select(e.imageSelection(0, 0)!!)
+        assertTrue(e.insertCaption("Figura", ": Gato", above = false))
+        assertTrue("<a:xfrm rot=\"5400000\"><a:off" in e.xml(), e.xml())
     }
 }

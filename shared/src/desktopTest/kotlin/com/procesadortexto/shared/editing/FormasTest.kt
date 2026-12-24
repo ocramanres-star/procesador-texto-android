@@ -8,6 +8,7 @@ import com.procesadortexto.shared.layout.ImageItem
 import com.procesadortexto.shared.layout.PruebaFuentes
 import com.procesadortexto.shared.layout.ShapeItem
 import com.procesadortexto.shared.layout.TextItem
+import com.procesadortexto.shared.layout.TurnedItem
 import com.procesadortexto.shared.model.FloatingImage
 import com.procesadortexto.shared.model.Paragraph
 import com.procesadortexto.shared.model.PathCommand
@@ -124,9 +125,14 @@ class FormasTest {
         assertNotNull(line.stroke)
         val head = s.outlines[1]
         assertEquals(0xFF000000L, head.fill)
-        // La punta está en el final de la línea (abajo a la derecha).
+        // La punta está en el extremo (abajo a la derecha del marco) y la línea acaba dentro de ella:
+        // si llegara al extremo, la punta saldría roma (revisión 27 de Ocram, 2026-12-23).
+        val frame = e.pages[0].items.filterIsInstance<ImageItem>().single()
+        val tip = points(ShapeItem(listOf(head))).first()
+        assertEquals(frame.x + frame.width, tip.first, 0.05f)
+        assertEquals(frame.y + frame.height, tip.second, 0.05f)
         val end = points(ShapeItem(listOf(line))).last()
-        assertTrue(points(ShapeItem(listOf(head))).any { kotlin.math.abs(it.first - end.first) < 0.01f && kotlin.math.abs(it.second - end.second) < 0.01f })
+        assertEquals(4.05f, kotlin.math.hypot(tip.first - end.first, tip.second - end.second), 0.1f)
 
         // Un rectángulo girado 90° ocupa el marco girado: 72 de ancho y 144 de alto.
         val rot = editor(anchor(wsp("rect", "<a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill>", xfrm = "<a:xfrm rot=\"5400000\"><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1828800\" cy=\"914400\"/></a:xfrm>")))
@@ -192,6 +198,58 @@ class FormasTest {
         val e = editor(anchor("<c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"/>", "http://schemas.openxmlformats.org/drawingml/2006/chart"))
         assertTrue(e.model.notices.any { "gráfico" in it }, e.model.notices.toString())
         assertTrue(e.shapes().isEmpty())
+    }
+
+    /** El texto de una forma girada gira con ella, como en Word, y se puede señalar donde se ve. */
+    @Test
+    fun elTextoGiraConSuForma() {
+        fun turned(rot: String, body: String = "") = editor(
+            anchor(
+                wsp("rect", text = "Girado", xfrm = "<a:xfrm $rot><a:off x=\"0\" y=\"0\"/><a:ext cx=\"1828800\" cy=\"914400\"/></a:xfrm>")
+                    .replace("<wps:bodyPr anchor=\"ctr\"/>", "<wps:bodyPr anchor=\"ctr\" $body/>"),
+            ),
+        )
+        val e = turned("rot=\"5400000\"")
+        val item = e.pages[0].items.filterIsInstance<TurnedItem>().single { it.item is TextItem }
+        assertEquals(90f, item.turn.degrees, 0.01f)
+        val left = 1701 / 20f + 72f
+        assertEquals(left + 72f, item.turn.cx, 0.5f)
+        // El texto, centrado en la forma, se ve en vertical: su mitad cae en el centro de la forma.
+        val text = item.item as TextItem
+        val (sx, sy) = item.turn.apply(text.x, text.baseline)
+        assertTrue(sy < item.turn.cy - 10f && kotlin.math.abs(sx - item.turn.cx) < 8f, "$sx $sy")
+        // Un clic en el principio (arriba) y en el final (abajo) del texto girado.
+        val map = CaretMap(e.caretPages)
+        val boxed = e.paragraphs.indexOfFirst { it.source?.text == "Girado" }
+        assertEquals(DocPos(boxed, 0), map.hit(0, sx, sy))
+        val (ex, ey) = item.turn.apply(text.x + text.width, text.baseline)
+        assertEquals(DocPos(boxed, 6), map.hit(0, ex, ey))
+        assertEquals(90f, CaretMap.turnOf(map.selectionRects(0, Selection(DocPos(boxed, 0), DocPos(boxed, 6))).single(), 4)!!.degrees, 0.01f)
+        // En el PDF, el mismo giro.
+        assertTrue("0 -1 1 0 0 0 cm" in inflatedStreams(PdfExport.create(e.pages, "giro")).joinToString("\n"))
+        // Volteada en vertical, del revés; con upright, el texto no gira.
+        assertEquals(180f, turned("flipV=\"1\"").pages[0].items.filterIsInstance<TurnedItem>().first().turn.degrees, 0.01f)
+        assertTrue(turned("rot=\"5400000\"", "upright=\"1\"").pages[0].items.none { it is TurnedItem })
+    }
+
+    /** Una forma flotante se selecciona, se mueve, cambia de tamaño y admite un título (DOCX-013, RF-043). */
+    @Test
+    fun unaFormaSeSeleccionaYAdmiteTitulo() {
+        val e = editor(anchor(wsp("ellipse", "<a:solidFill><a:srgbClr val=\"0000FF\"/></a:solidFill>")))
+        val sel = assertNotNull(e.imageSelection(0, 0))
+        e.select(sel)
+        assertTrue(e.resizeImage(100f, 50f))
+        assertEquals(100f, points(e.shapes().single()).let { p -> p.maxOf { it.first } - p.minOf { it.first } }, 0.5f)
+        e.select(assertNotNull(e.imageSelection(0, 0)))
+        assertTrue(e.insertCaption("Figura", ": Elipse", above = false))
+        assertEquals(": Elipse", e.captions().single().text)
+        assertEquals(1, e.shapes().filter { it.outlines.any { o -> o.fill != null } }.size)
+        val again = DocxEditor(DocxDocument.open(e.document.save()), PruebaFuentes.catalogo)
+        assertEquals(1, again.captions().size)
+        assertTrue(again.deleteCaption(again.captions().single()))
+        val xml = again.document.mainDocument!!.root.toXmlString()
+        assertTrue("wps:wsp" in xml && "wgp" !in xml, xml)
+        assertEquals(50f, points(again.shapes().single()).let { p -> p.maxOf { it.second } - p.minOf { it.second } }, 0.5f)
     }
 
     private fun inflatedStreams(pdf: ByteArray): List<String> {

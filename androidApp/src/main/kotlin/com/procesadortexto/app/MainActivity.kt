@@ -101,20 +101,26 @@ class MainActivity : ComponentActivity(), FileAccess {
         val storage = configStorage()
         val data = com.procesadortexto.shared.storage.FileDataStore(File(filesDir, "datos"))
         // Vista > Nueva ventana (RF-051): otra tarea de la app, al lado si la pantalla está dividida.
-        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file -> openNewWindow(file) }
+        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file, ticket -> openNewWindow(file, ticket) }
         val configFile = intent?.getStringExtra(EXTRA_CONFIG_FILE)
+        val ticket = intent?.getIntExtra(EXTRA_TICKET, -1)?.takeIf { it >= 0 }
         setContent {
             App(
                 files = this, incomingFile = incomingFile, configStorage = storage, lastCrash = lastCrash.takeIf { configFile == null }, dataStore = data,
                 bringToFront = ::bringToFront, editConfigFile = configFile, closeWindow = ::finishAndRemoveTask,
+                ticket = ticket,
             )
         }
     }
 
-    /** Ventana nueva de la app (RF-051), con sus propias pestañas, o para editar un archivo de configuración. */
-    private fun openNewWindow(configFile: String?) {
+    /**
+     * Ventana nueva de la app (RF-051), con sus propias pestañas, para editar un archivo de
+     * configuración o para un documento que se saca de esta ([ticket]).
+     */
+    private fun openNewWindow(configFile: String?, ticket: Int?) {
         val intent = Intent(this, MainActivity::class.java).addFlags(WindowFlags.NEW_WINDOW)
         configFile?.let { intent.putExtra(EXTRA_CONFIG_FILE, it) }
+        ticket?.let { intent.putExtra(EXTRA_TICKET, it) }
         startActivity(intent)
     }
 
@@ -153,6 +159,12 @@ class MainActivity : ComponentActivity(), FileAccess {
     override fun pickConfigFolder(onPicked: (ConfigStorage?) -> Unit) {
         onFolderPicked = onPicked
         folderLauncher.launch(null)
+    }
+
+    /** Las ventanas nuevas las abre la que se está usando: la última creada puede haberse cerrado ya (RF-051). */
+    override fun onResume() {
+        super.onResume()
+        com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file, ticket -> openNewWindow(file, ticket) }
     }
 
     // Cerrar desde Recientes o con la ✕ de la ventana no pasa por la app: lo modificado se copia al
@@ -221,15 +233,10 @@ class MainActivity : ComponentActivity(), FileAccess {
     /** Carpeta del PDF guardado (RF-049): solo el almacenamiento del dispositivo dice cuál es la carpeta de un archivo. */
     override fun canOpenFolderOf(location: String): Boolean = folderUriOf(location) != null
 
-    override fun openFolderOf(location: String): Boolean {
-        val folder = folderUriOf(location) ?: return false
-        val dir = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(folder, DocumentsContract.Document.MIME_TYPE_DIR)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching { startActivity(dir) }.isSuccess ||
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(folder, "resource/folder") }) }.isSuccess
-    }
+    override fun openFolderOf(location: String): Boolean = folderUriOf(location)?.let { openFolder(it) } == true
+
+    /** Abre el explorador de archivos en la carpeta [folder] (o, si no se puede, el explorador a secas). */
+    private fun openFolder(folder: Uri): Boolean = FolderIntents.forFolder(folder).any { runCatching { startActivity(it) }.isSuccess }
 
     /** URI de la carpeta que contiene [location] en el gestor de archivos del sistema, o null. */
     private fun folderUriOf(location: String): Uri? {
@@ -401,13 +408,7 @@ class MainActivity : ComponentActivity(), FileAccess {
      */
     override fun openConfigFolder(storage: ConfigStorage): Boolean {
         val tree = storage as? TreeConfigStorage ?: return false
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(tree.folderUri, DocumentsContract.Document.MIME_TYPE_DIR)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        }
-        return runCatching { startActivity(intent) }.isSuccess ||
-            // Algunos gestores solo abren la carpeta raíz: al menos se abre el gestor de archivos.
-            runCatching { startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(tree.folderUri, "resource/folder") }) }.isSuccess
+        return openFolder(tree.folderUri)
     }
 
     private fun keepPermission(uri: Uri) {
@@ -614,6 +615,9 @@ class MainActivity : ComponentActivity(), FileAccess {
         const val DOTM_MIME = "application/vnd.ms-word.template.macroEnabled.12"
         const val PDF_MIME = "application/pdf"
         const val EXTRA_CONFIG_FILE = "archivoConfiguracion"
+
+        /** Documento que otra ventana de la app pasa a esta (RF-051). */
+        const val EXTRA_TICKET = "documentoTraspasado"
         const val EXTRA_OWN_WINDOW = "ventanaPropia"
         const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
         const val PREFS = "procesador"

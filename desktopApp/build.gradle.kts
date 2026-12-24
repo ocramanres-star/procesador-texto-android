@@ -30,8 +30,9 @@ compose.desktop {
         nativeDistributions {
             // Windows es la plataforma secundaria (RNF-004); el instalador llegará en una fase posterior.
             targetFormats(TargetFormat.Msi)
-            packageName = "ProcesadorDeTexto"
+            packageName = "PiWord"
             packageVersion = "1.0.0"
+            windows { iconFile.set(project.file("icono.ico")) }
         }
     }
 }

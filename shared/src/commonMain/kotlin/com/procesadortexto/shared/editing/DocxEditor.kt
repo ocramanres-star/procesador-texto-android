@@ -4203,17 +4203,22 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             // tras un salto de línea): el párrafo se parte para que el título quede justo debajo (o
             // encima) de ella, como pidió Ocram (2026-12-11).
             val i = s.start.paragraph
-            val imageSelected = !s.isCollapsed && s.start.paragraph == s.end.paragraph && s.end.offset - s.start.offset == 1 &&
-                source(i).text.getOrNull(s.start.offset) == '\uFFFC' && element(i).parent === b
+            val objectSelected = !s.isCollapsed && s.start.paragraph == s.end.paragraph && s.end.offset - s.start.offset == 1 &&
+                source(i).text.getOrNull(s.start.offset) == '\uFFFC'
+            val imageSelected = objectSelected && element(i).parent === b
             // Imagen flotante: el título va en un cuadro de texto agrupado con ella, para que se mueva
             // con la imagen, como hace Word al agruparlos (revisión de la 0.30.1).
-            val floating = if (imageSelected) drawingAt(i, s.start.offset)?.takeIf { frameOf(it)?.localName == "anchor" } else null
+            val floating = if (objectSelected) drawingAt(i, s.start.offset)?.takeIf { frameOf(it)?.localName == "anchor" } else null
             if (floating != null) {
-                if (floating.descendantsAndSelf().any { it.localName == "txbxContent" }) {
+                // Solo es un título si tiene su campo SEQ: un cuadro de texto cualquiera del dibujo no lo es.
+                if (fieldsIn(floating).any { it.kind == "SEQ" && it.parts.size >= 2 }) {
                     notice = "Esta imagen ya tiene un título."
                     return@editIn null
                 }
-                groupWithCaption(floating, p, above, label.length + 3 + extra.length)
+                if (!fillEmptyTextBox(floating, p) && !groupWithCaption(floating, p, above, label.length + 3 + extra.length)) {
+                    notice = "No se puede poner un título a este dibujo."
+                    return@editIn null
+                }
                 created = p
                 renumberCaptions()
                 return@editIn s
@@ -4245,114 +4250,236 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     /**
-     * Convierte la imagen flotante [d] (w:drawing con wp:anchor) en un grupo de Word (wpg:wgp) con
-     * la imagen y un cuadro de texto (wps:wsp/wps:txbx) con el párrafo [caption] debajo (o encima)
-     * de ella, dentro de mc:AlternateContent como lo escribe Word. El grupo se mueve y ajusta como
-     * una sola imagen. [chars] es la longitud aproximada del título, para el alto del cuadro.
+     * Cuadro de texto sin texto dentro del grupo [d] (el que queda al borrar a mano un título): el
+     * título nuevo [caption] ocupa su sitio. false si no hay ninguno.
      */
-    private fun groupWithCaption(d: XmlElement, caption: XmlElement, above: Boolean, chars: Int) {
-        val anchor = frameOf(d) ?: return
-        val graphic = anchor.childElements.firstOrNull { it.localName == "graphic" } ?: return
-        val data = graphic.childElements.firstOrNull { it.localName == "graphicData" } ?: return
-        val pic = data.childElements.firstOrNull { it.localName == "pic" } ?: return
-        val extent = anchor.childElements.firstOrNull { it.localName == "extent" } ?: return
-        val cx = attr(extent, "cx")?.toLongOrNull() ?: return
-        val picH = attr(extent, "cy")?.toLongOrNull() ?: return
+    private fun fillEmptyTextBox(d: XmlElement, caption: XmlElement): Boolean {
+        val content = d.descendantsAndSelf().firstOrNull { c ->
+            c.localName == "txbxContent" && ancestor(c, "wgp") != null &&
+                ancestor(c, "wsp")?.childElements?.firstOrNull { it.localName == "cNvSpPr" }?.let { attr(it, "txBox") } == "1" &&
+                c.descendantsAndSelf().none { it.localName == "drawing" || it.localName == "pict" || it.localName == "tbl" || it.localName == "oMath" } &&
+                c.descendantsAndSelf().filter { it.localName == "t" }.all { OoxmlEdit.textOf(it).isBlank() }
+        } ?: return false
+        val at = content.childElements.firstOrNull { it.localName == "p" }?.let { content.indexOf(it) } ?: 0
+        content.childElements.filter { it.localName == "p" }.toList().forEach { content.removeChild(it) }
+        content.addChild(caption, at)
+        return true
+    }
+
+    /**
+     * Agrupa el dibujo flotante [d] (w:drawing con wp:anchor) con un cuadro de texto (wps:wsp con
+     * wps:txbx) que lleva el párrafo [caption] debajo (o encima), como hace Word: una imagen o una
+     * forma suelta pasan a un grupo (wpg:wgp) dentro de mc:AlternateContent; en un grupo que ya
+     * existe se añade el cuadro y el grupo crece. Se mueve y ajusta todo como una sola imagen.
+     * [chars] es la longitud aproximada del título, para el alto del cuadro. false si no se puede.
+     */
+    private fun groupWithCaption(d: XmlElement, caption: XmlElement, above: Boolean, chars: Int): Boolean {
+        val anchor = frameOf(d) ?: return false
+        val graphic = anchor.childElements.firstOrNull { it.localName == "graphic" } ?: return false
+        val data = graphic.childElements.firstOrNull { it.localName == "graphicData" } ?: return false
+        val shown = data.childElements.firstOrNull { it.localName == "pic" || it.localName == "wsp" || it.localName == "wgp" } ?: return false
+        val extent = anchor.childElements.firstOrNull { it.localName == "extent" } ?: return false
+        val cx = attr(extent, "cx")?.toLongOrNull() ?: return false
+        val oldH = attr(extent, "cy")?.toLongOrNull() ?: return false
         // Alto del cuadro: las líneas que ocupará el título con la letra de Descripción (9 pt).
         val widthPt = cx / 12700f
         val perLine = (widthPt / 4.6f).toInt().coerceAtLeast(1)
         val lines = (chars + perLine - 1) / perLine
         val boxH = (lines.coerceAtLeast(1) * 9f * 1.25f * 12700f + 3f * 12700f).roundToInt().toLong()
-        val totalH = picH + boxH
+        val totalH = oldH + boxH
         val a = prefixFor(A_NS, "a")
         val wpg = prefixFor(WPG_NS, "wpg")
         val wps = prefixFor(WPS_NS, "wps")
         val mc = prefixFor(MC_NS, "mc")
         fun e(n: String, vararg at: Pair<String, String>) = OoxmlEdit.element(n, *at)
-        fun xfrm(y: Long, h: Long, group: Boolean = false) = e("$a:xfrm").apply {
-            addChild(e("$a:off", "x" to "0", "y" to y.toString()))
-            addChild(e("$a:ext", "cx" to cx.toString(), "cy" to h.toString()))
-            if (group) {
-                addChild(e("$a:chOff", "x" to "0", "y" to "0"))
-                addChild(e("$a:chExt", "cx" to cx.toString(), "cy" to h.toString()))
+        fun XmlElement.kid(n: String) = childElements.firstOrNull { it.localName == n }
+        fun put(el: XmlElement, n: String, v: Long) = el.setAttribute(el.attributes.firstOrNull { it.localName == n }?.name ?: n, v.toString())
+        fun num(el: XmlElement?, n: String): Long? = el?.let { attr(it, n)?.toDoubleOrNull()?.toLong() }
+        val ids = allRoots().flatMap { it.descendantsAndSelf().filter { x -> x.localName == "docPr" || x.localName == "cNvPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
+        var nextId = (ids.maxOrNull() ?: 0) + 1
+
+        fun captionBox(x: Long, y: Long, w: Long, h: Long): XmlElement {
+            val id = (nextId++).toString()
+            return e("$wps:wsp").apply {
+                addChild(e("$wps:cNvPr", "id" to id, "name" to "Cuadro de texto $id"))
+                addChild(e("$wps:cNvSpPr", "txBox" to "1"))
+                addChild(e("$wps:spPr").apply {
+                    addChild(e("$a:xfrm").apply {
+                        addChild(e("$a:off", "x" to x.toString(), "y" to y.toString()))
+                        addChild(e("$a:ext", "cx" to w.toString(), "cy" to h.toString()))
+                    })
+                    addChild(e("$a:prstGeom", "prst" to "rect").apply { addChild(e("$a:avLst")) })
+                    addChild(e("$a:noFill"))
+                    addChild(e("$a:ln").apply { addChild(e("$a:noFill")) })
+                })
+                addChild(e("$wps:txbx").apply {
+                    addChild(XmlElement("${ns(caption)}txbxContent").apply { addChild(caption) })
+                })
+                addChild(e("$wps:bodyPr", "rot" to "0", "vert" to "horz", "wrap" to "square", "lIns" to "0", "tIns" to "0", "rIns" to "0", "bIns" to "0", "anchor" to "t", "anchorCtr" to "0").apply {
+                    addChild(e("$a:spAutoFit"))
+                })
             }
         }
-        // La imagen, dentro del grupo, en su sitio.
-        pic.childElements.firstOrNull { it.localName == "spPr" }?.let { spPr ->
-            spPr.childElements.firstOrNull { it.localName == "xfrm" }?.let { spPr.removeChild(it) }
-            spPr.addChild(xfrm(if (above) boxH else 0L, picH), 0)
+
+        if (shown.localName == "wgp") {
+            // Grupo que ya existe: el cuadro va en las coordenadas de sus hijos (chOff/chExt).
+            val xfrm = shown.kid("grpSpPr")?.kid("xfrm") ?: return false
+            val ext = xfrm.kid("ext") ?: return false
+            val extH = num(ext, "cy") ?: return false
+            val chExt = xfrm.kid("chExt")
+            val chOff = xfrm.kid("chOff")
+            val childW = num(chExt ?: ext, "cx")?.takeIf { it > 0 } ?: return false
+            val childH = num(chExt ?: ext, "cy")?.takeIf { it > 0 } ?: return false
+            val x0 = num(chOff, "x") ?: 0L
+            val y0 = num(chOff, "y") ?: 0L
+            fun scaled(total: Long) = (boxH.toDouble() * total / oldH.coerceAtLeast(1)).toLong().coerceAtLeast(1)
+            val h = scaled(childH)
+            shown.addChild(captionBox(x0, if (above) y0 - h else y0 + childH, childW, h))
+            if (above) {
+                if (chOff != null) put(chOff, "y", y0 - h)
+                else xfrm.addChild(e("$a:chOff", "x" to x0.toString(), "y" to (y0 - h).toString()), xfrm.indexOf(ext) + 1)
+            }
+            if (chExt != null) put(chExt, "cy", childH + h)
+            else xfrm.addChild(e("$a:chExt", "cx" to childW.toString(), "cy" to (childH + h).toString()))
+            put(ext, "cy", extH + scaled(extH))
+        } else {
+            // La imagen o la forma, dentro del grupo, en su sitio; conserva su giro y sus volteos.
+            val spPr = shown.kid("spPr") ?: return false
+            val old = spPr.kid("xfrm")
+            val xfrm = e("$a:xfrm").apply {
+                for (n in listOf("rot", "flipH", "flipV")) old?.let { attr(it, n) }?.let { setAttribute(n, it) }
+                addChild(e("$a:off", "x" to "0", "y" to (if (above) boxH else 0L).toString()))
+                addChild(e("$a:ext", "cx" to cx.toString(), "cy" to oldH.toString()))
+            }
+            old?.let { spPr.removeChild(it) }
+            spPr.addChild(xfrm, 0)
+            if (shown.localName == "wsp" && shown.kid("cNvPr") == null) {
+                val id = (nextId++).toString()
+                shown.addChild(e("${shown.name.substringBefore(':', wps)}:cNvPr", "id" to id, "name" to "Forma $id"), 0)
+            }
+            val group = e("$wpg:wgp").apply {
+                addChild(e("$wpg:cNvGrpSpPr"))
+                addChild(e("$wpg:grpSpPr").apply {
+                    addChild(e("$a:xfrm").apply {
+                        addChild(e("$a:off", "x" to "0", "y" to "0"))
+                        addChild(e("$a:ext", "cx" to cx.toString(), "cy" to totalH.toString()))
+                        addChild(e("$a:chOff", "x" to "0", "y" to "0"))
+                        addChild(e("$a:chExt", "cx" to cx.toString(), "cy" to totalH.toString()))
+                    })
+                })
+            }
+            for (c in data.children.toList()) data.removeChild(c)
+            group.addChild(shown)
+            group.addChild(captionBox(0L, if (above) 0L else oldH, cx, boxH))
+            data.setAttribute("uri", WPG_NS)
+            data.addChild(group)
         }
-        val ids = allRoots().flatMap { it.descendantsAndSelf().filter { x -> x.localName == "docPr" || x.localName == "cNvPr" } }.mapNotNull { attr(it, "id")?.toIntOrNull() }
-        val boxId = ((ids.maxOrNull() ?: 0) + 1).toString()
-        val wsp = e("$wps:wsp").apply {
-            addChild(e("$wps:cNvPr", "id" to boxId, "name" to "Cuadro de texto $boxId"))
-            addChild(e("$wps:cNvSpPr", "txBox" to "1"))
-            addChild(e("$wps:spPr").apply {
-                addChild(xfrm(if (above) 0L else picH, boxH))
-                addChild(e("$a:prstGeom", "prst" to "rect").apply { addChild(e("$a:avLst")) })
-                addChild(e("$a:noFill"))
-                addChild(e("$a:ln").apply { addChild(e("$a:noFill")) })
-            })
-            addChild(e("$wps:txbx").apply {
-                addChild(XmlElement("${ns(caption)}txbxContent").apply { addChild(caption) })
-            })
-            addChild(e("$wps:bodyPr", "rot" to "0", "vert" to "horz", "wrap" to "square", "lIns" to "0", "tIns" to "0", "rIns" to "0", "bIns" to "0", "anchor" to "t", "anchorCtr" to "0").apply {
-                addChild(e("$a:spAutoFit"))
-            })
-        }
-        val group = e("$wpg:wgp").apply {
-            addChild(e("$wpg:cNvGrpSpPr"))
-            addChild(e("$wpg:grpSpPr").apply { addChild(xfrm(0L, totalH, group = true)) })
-            addChild(pic)
-            addChild(wsp)
-        }
-        data.setAttribute("uri", WPG_NS)
-        for (c in data.children.toList()) data.removeChild(c)
-        data.addChild(group)
-        extent.setAttribute(extent.attributes.first { it.localName == "cy" }.name, totalH.toString())
+        put(extent, "cy", totalH)
         // Como Word: mc:AlternateContent con la opción que exige wpg.
-        val run = d.parent ?: return
-        if (run.localName != "Choice") {
+        val run = d.parent ?: return true
+        if (run.localName == "Choice") {
+            run.setAttribute("Requires", wpg)
+        } else {
             val i = run.indexOf(d)
             val alt = e("$mc:AlternateContent").apply {
                 addChild(e("$mc:Choice", "Requires" to wpg).apply { addChild(d) })
             }
             run.addChild(alt, i)
         }
+        return true
     }
 
-    /** Deshace el grupo de imagen y título que contiene el párrafo [captionP]: queda la imagen sola. */
+    /**
+     * Quita del dibujo el cuadro del título [captionP]. Si en el grupo solo queda una imagen o una
+     * forma, se deshace el grupo; si hay más cosas, se quedan como estaban y el grupo encoge.
+     */
     private fun ungroupCaption(captionP: XmlElement): Boolean {
-        val group = generateSequence(captionP) { it.parent }.firstOrNull { it.localName == "wgp" } ?: return false
+        fun XmlElement.kid(n: String) = childElements.firstOrNull { it.localName == n }
+        fun num(el: XmlElement?, n: String): Float? = el?.let { attr(it, n)?.toFloatOrNull() }
+        fun put(el: XmlElement, n: String, v: Float) = el.setAttribute(el.attributes.firstOrNull { it.localName == n }?.name ?: n, v.roundToInt().toString())
+        val box = generateSequence(captionP) { it.parent }.firstOrNull { it.localName == "wsp" } ?: return false
+        val content = captionP.parent ?: return false
+        // El cuadro tiene más texto que el título: se quita solo su párrafo.
+        if (content.childElements.any { it !== captionP && it.localName != "sectPr" && paragraphHasContent(it) }) {
+            content.removeChild(captionP)
+            return true
+        }
+        val group = box.parent?.takeIf { it.localName == "wgp" }
+        if (group == null) {
+            // Cuadro de texto suelto (o en un grupo interior): se queda, vacío.
+            val w = ns(captionP)
+            val at = content.indexOf(captionP)
+            content.removeChild(captionP)
+            if (content.childElements.none { it.localName == "p" }) content.addChild(XmlElement("${w}p"), at)
+            return true
+        }
         val data = group.parent?.takeIf { it.localName == "graphicData" } ?: return false
         val anchor = generateSequence(data) { it.parent }.firstOrNull { it.localName == "anchor" || it.localName == "inline" } ?: return false
-        val extent = anchor.childElements.firstOrNull { it.localName == "extent" } ?: return false
-        val pic = group.childElements.firstOrNull { it.localName == "pic" } ?: return false
-        val gx = group.childElements.firstOrNull { it.localName == "grpSpPr" }?.childElements?.firstOrNull { it.localName == "xfrm" }
-        val chExt = gx?.childElements?.firstOrNull { it.localName == "chExt" } ?: gx?.childElements?.firstOrNull { it.localName == "ext" }
-        val pxfrm = pic.childElements.firstOrNull { it.localName == "spPr" }?.childElements?.firstOrNull { it.localName == "xfrm" }
-        val pext = pxfrm?.childElements?.firstOrNull { it.localName == "ext" }
-        val ecx = attr(extent, "cx")?.toFloatOrNull() ?: return false
-        val ecy = attr(extent, "cy")?.toFloatOrNull() ?: return false
-        val sx = ecx / (chExt?.let { attr(it, "cx")?.toFloatOrNull() } ?: ecx)
-        val sy = ecy / (chExt?.let { attr(it, "cy")?.toFloatOrNull() } ?: ecy)
-        val w = ((pext?.let { attr(it, "cx")?.toFloatOrNull() } ?: ecx) * sx).roundToInt().toString()
-        val h = ((pext?.let { attr(it, "cy")?.toFloatOrNull() } ?: ecy) * sy).roundToInt().toString()
-        pxfrm?.childElements?.firstOrNull { it.localName == "off" }?.let { it.setAttribute("x", "0"); it.setAttribute("y", "0") }
-        pext?.let { it.setAttribute("cx", w); it.setAttribute("cy", h) }
+        val extent = anchor.kid("extent") ?: return false
+        val gx = group.kid("grpSpPr")?.kid("xfrm")
+        val gext = gx?.kid("ext")
+        val chOff = gx?.kid("chOff")
+        val chExt = gx?.kid("chExt")
+        val ecx = num(extent, "cx") ?: return false
+        val ecy = num(extent, "cy") ?: return false
+        val childW = num(chExt ?: gext, "cx")?.takeIf { it > 0f } ?: ecx
+        val childH = num(chExt ?: gext, "cy")?.takeIf { it > 0f } ?: ecy
+        val others = group.childElements.filter { it !== box && it.localName !in setOf("cNvPr", "cNvGrpSpPr", "grpSpPr", "extLst") }
+        val only = others.singleOrNull()?.takeIf { it.localName == "pic" || it.localName == "wsp" }
+        if (only == null) {
+            // Quedan varias cosas: el grupo encoge si el cuadro ocupaba su borde de arriba o de abajo.
+            val bx = box.kid("spPr")?.kid("xfrm")
+            val top = num(bx?.kid("off"), "y")
+            val h = num(bx?.kid("ext"), "cy")
+            val y0 = num(chOff, "y") ?: 0f
+            group.removeChild(box)
+            if (top != null && h != null && chExt != null && gext != null && h < childH) {
+                val atTop = abs(top - y0) < 2f
+                val atBottom = abs(top + h - y0 - childH) < 2f
+                val free = others.all { o ->
+                    val x = (o.kid("spPr") ?: o.kid("grpSpPr"))?.kid("xfrm")
+                    val oy = num(x?.kid("off"), "y")
+                    val oh = num(x?.kid("ext"), "cy")
+                    oy != null && oh != null && (if (atTop) oy >= y0 + h - 2f else oy + oh <= y0 + childH - h + 2f)
+                }
+                if ((atTop || atBottom) && free) {
+                    val k = (childH - h) / childH
+                    put(chExt, "cy", childH - h)
+                    if (atTop && chOff != null) put(chOff, "y", y0 + h)
+                    put(gext, "cy", (num(gext, "cy") ?: ecy) * k)
+                    put(extent, "cy", ecy * k)
+                }
+            }
+            return true
+        }
+        val pxfrm = only.kid("spPr")?.kid("xfrm")
+        val pext = pxfrm?.kid("ext")
+        val w = (num(pext, "cx") ?: childW) * ecx / childW
+        val h = (num(pext, "cy") ?: childH) * ecy / childH
+        pxfrm?.kid("off")?.let { it.setAttribute("x", "0"); it.setAttribute("y", "0") }
+        pext?.let { put(it, "cx", w); put(it, "cy", h) }
         data.removeChild(group)
-        data.setAttribute("uri", PIC_NS)
-        data.addChild(pic)
-        extent.setAttribute(extent.attributes.first { it.localName == "cx" }.name, w)
-        extent.setAttribute(extent.attributes.first { it.localName == "cy" }.name, h)
-        // Fuera de mc:AlternateContent: vuelve a ser un w:drawing normal.
+        data.setAttribute("uri", if (only.localName == "pic") PIC_NS else WPS_NS)
+        data.addChild(only)
+        put(extent, "cx", w)
+        put(extent, "cy", h)
         val drawing = anchor.parent ?: return true
         val choice = drawing.parent?.takeIf { it.localName == "Choice" } ?: return true
+        if (only.localName == "wsp") {
+            choice.setAttribute("Requires", prefixFor(WPS_NS, "wps"))
+            return true
+        }
+        // Una imagen, fuera de mc:AlternateContent: vuelve a ser un w:drawing normal.
         val alt = choice.parent?.takeIf { it.localName == "AlternateContent" } ?: return true
         val run = alt.parent ?: return true
         run.addChild(drawing, run.indexOf(alt))
         run.removeChild(alt)
         return true
+    }
+
+    /** Un párrafo (o tabla) con texto u objetos, aunque no se vea su formato. */
+    private fun paragraphHasContent(p: XmlElement): Boolean = p.descendantsAndSelf().any {
+        it.localName == "drawing" || it.localName == "pict" || it.localName == "oMath" || (it.localName == "t" && OoxmlEdit.textOf(it).isNotEmpty())
     }
 
     /** Elementos a los que se puede hacer referencia: títulos del documento ("Título") o títulos de un rótulo. */
@@ -5252,12 +5379,12 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
-    /** w:drawing con una imagen (en línea o flotante) que ocupa la posición [offset] del párrafo [i], o null. */
+    /** w:drawing con una imagen, una forma o un grupo (en línea o flotante, DOCX-013) que ocupa la posición [offset] del párrafo [i], o null. */
     private fun drawingAt(i: Int, offset: Int): XmlElement? {
         if (i !in paragraphs.indices) return null
         val piece = view.scan(element(i)).pieces.firstOrNull { it.start == offset && it.length == 1 && it.kind == PieceKind.ATOM } ?: return null
         val d = piece.node.descendantsAndSelf().firstOrNull { it.localName == "drawing" } ?: return null
-        return d.takeIf { frameOf(it) != null && it.descendantsAndSelf().any { c -> c.localName == "pic" } }
+        return d.takeIf { frameOf(it) != null && it.descendantsAndSelf().any { c -> c.localName == "pic" || c.localName == "wsp" || c.localName == "wgp" } }
     }
 
     /** wp:inline o wp:anchor de un w:drawing. */
@@ -5278,15 +5405,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun imageSelection(paragraph: Int, offset: Int): Selection? =
         drawingAt(paragraph, offset)?.let { Selection(DocPos(paragraph, offset), DocPos(paragraph, offset + 1)) }
 
-    /** Cambia el tamaño de la imagen seleccionada (wp:extent y a:ext), en puntos. */
-    fun resizeImage(width: Float, height: Float): Boolean {
+    /**
+     * Cambia el tamaño de la imagen o la forma seleccionada (wp:extent y a:ext), en puntos. Con
+     * [corner], una flotante queda con su esquina ahí: el lado contrario al que se arrastra no se mueve.
+     */
+    fun resizeImage(width: Float, height: Float, corner: Pair<Float, Float>? = null): Boolean {
         val img = selectedImage() ?: return false
         if (width < 1f || height < 1f) return false
         val d = drawingAt(img.paragraph, img.offset) ?: return false
         val s = selection
+        val page = if (frameOf(d)?.localName == "anchor") imageBox(img.paragraph, img.offset)?.page else null
         return edit(listOf(element(img.paragraph))) {
             setExtent(d, width, height)
             s
+        }.also { ok ->
+            if (ok && corner != null && page != null) placeAnchorAt(img.paragraph, img.offset, page, corner.first, corner.second)
         }
     }
 
@@ -5566,7 +5699,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (readOnly) return false
         if (crop.left < 0 || crop.top < 0 || crop.right < 0 || crop.bottom < 0 || crop.left + crop.right >= 0.99f || crop.top + crop.bottom >= 0.99f) return false
         val d = drawingAt(img.paragraph, img.offset) ?: return false
-        val blipFill = d.descendantsAndSelf().firstOrNull { it.localName == "blipFill" } ?: return false
+        val blipFill = d.descendantsAndSelf().firstOrNull { it.localName == "blipFill" && it.parent?.localName == "pic" } ?: return false
         val old = blipFill.childElements.firstOrNull { it.localName == "srcRect" }
         fun frac(n: String) = (attr(old, n)?.toFloatOrNull() ?: 0f) / 100000f
         val fullW = img.width / (1f - frac("l") - frac("r"))
@@ -5613,6 +5746,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun selectedImageBorder(): com.procesadortexto.shared.model.ImageBorder? {
         val img = selectedImage() ?: return null
         val d = drawingAt(img.paragraph, img.offset) ?: return null
+        selectedShape()?.let { sp ->
+            val line = com.procesadortexto.shared.model.DocxModelReader.shapeOf(document, sp).line ?: return null
+            val cmpd = sp.childElements.firstOrNull { it.localName == "spPr" }?.childElements?.firstOrNull { it.localName == "ln" }?.let { attr(it, "cmpd") }
+            return com.procesadortexto.shared.model.ImageBorder(line.width, line.color, line.dash, cmpd ?: "sng")
+        }
         val ln = picShapeProps(d)?.childElements?.firstOrNull { it.localName == "ln" } ?: return null
         if (ln.childElements.any { it.localName == "noFill" }) return null
         val rgb = ln.descendantsAndSelf().firstOrNull { it.localName == "srgbClr" }?.let { attr(it, "val")?.toLongOrNull(16) } ?: 0L
@@ -5624,6 +5762,52 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     private fun picShapeProps(d: XmlElement): XmlElement? =
         d.descendantsAndSelf().firstOrNull { it.localName == "spPr" && it.parent?.localName == "pic" }
 
+    /** Forma seleccionada (wps:wsp), si el dibujo es una sola forma y no un grupo ni una imagen (DOCX-013). */
+    private fun selectedShape(): XmlElement? {
+        val img = selectedImage() ?: return null
+        val all = drawingAt(img.paragraph, img.offset)?.descendantsAndSelf()?.filter { it.localName == "pic" || it.localName == "wsp" || it.localName == "wgp" }?.toList() ?: return null
+        return all.singleOrNull()?.takeIf { it.localName == "wsp" }
+    }
+
+    /** Lo seleccionado es un dibujo de Word con formas, no solo una imagen (DOCX-013). */
+    fun shapeSelected(): Boolean {
+        val img = selectedImage() ?: return false
+        return drawingAt(img.paragraph, img.offset)?.descendantsAndSelf()?.none { it.localName == "pic" } == true
+    }
+
+    /** Se puede poner contorno a lo seleccionado: una imagen o una forma suelta (un grupo, no). */
+    fun canOutlineSelected(): Boolean {
+        val img = selectedImage() ?: return false
+        return selectedShape() != null || drawingAt(img.paragraph, img.offset)?.let(::picShapeProps) != null
+    }
+
+    /** La forma seleccionada admite relleno: no es una línea. */
+    fun canFillShape(): Boolean = selectedShape()?.descendantsAndSelf()?.firstOrNull { it.localName == "prstGeom" }
+        .let { g -> selectedShape() != null && (g == null || attr(g, "prst").orEmpty().let { it != "line" && it != "lineInv" && "Connector" !in it || it == "flowChartConnector" }) }
+
+    /** Color de relleno de la forma seleccionada (ARGB), o null si no tiene. */
+    fun shapeFill(): Long? = selectedShape()?.let { com.procesadortexto.shared.model.DocxModelReader.shapeOf(document, it).fill }
+
+    /** "Relleno de forma" de Word (DOCX-013): a:solidFill con [hex] (RRGGBB), o a:noFill si es null. */
+    fun setShapeFill(hex: String?): Boolean {
+        if (readOnly || !canFillShape()) return false
+        val sp = selectedShape() ?: return false
+        val img = selectedImage() ?: return false
+        val spPr = sp.childElements.firstOrNull { it.localName == "spPr" } ?: return false
+        val s = selection
+        val a = prefixFor(A_NS, "a")
+        return edit(listOf(element(img.paragraph))) {
+            spPr.childElements.filter { it.localName in FILLS }.forEach { spPr.removeChild(it) }
+            val fill = if (hex == null) OoxmlEdit.element("$a:noFill") else OoxmlEdit.element("$a:solidFill").apply { addChild(OoxmlEdit.element("$a:srgbClr", "val" to hex.uppercase())) }
+            // Tras la geometría y antes del contorno (orden de CT_ShapeProperties).
+            val last = spPr.childElements.lastOrNull { it.localName == "xfrm" || it.localName == "custGeom" || it.localName == "prstGeom" }
+            spPr.addChild(fill, if (last == null) 0 else spPr.indexOf(last) + 1)
+            s
+        }
+    }
+
+    private val FILLS = setOf("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
+
     /**
      * Contorno de la imagen seleccionada (RF-027), como "Contorno de imagen" de Word: a:ln en
      * pic:spPr con su grosor (EMU), línea compuesta, color (a:solidFill) y trazo (a:prstDash).
@@ -5633,13 +5817,20 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val img = selectedImage() ?: return false
         if (readOnly) return false
         val d = drawingAt(img.paragraph, img.offset) ?: return false
-        val spPr = picShapeProps(d) ?: return false
+        val shape = selectedShape()
+        val spPr = picShapeProps(d) ?: shape?.childElements?.firstOrNull { it.localName == "spPr" } ?: return false
         if (border == selectedImageBorder()) return false
         val s = selection
-        val a = spPr.name.substringBefore(':', "a").let { if (it == "pic") prefixFor(A_NS, "a") else it }
+        val a = spPr.name.substringBefore(':', "a").let { if (it == "pic" || it == "wps") prefixFor(A_NS, "a") else it }
         fun e(n: String, vararg at: Pair<String, String>) = OoxmlEdit.element(n, *at)
         return edit(listOf(element(img.paragraph))) {
-            spPr.childElements.filter { it.localName == "ln" }.forEach { spPr.removeChild(it) }
+            val old = spPr.childElements.filter { it.localName == "ln" }
+            old.forEach { spPr.removeChild(it) }
+            // Una forma puede llevar el contorno de su estilo: "sin contorno" hay que decirlo (a:noFill).
+            if (border == null && shape != null) {
+                val last = spPr.childElements.lastOrNull { it.localName in FILLS || it.localName == "prstGeom" || it.localName == "custGeom" || it.localName == "xfrm" }
+                spPr.addChild(e("$a:ln").apply { addChild(e("$a:noFill")) }, if (last == null) 0 else spPr.indexOf(last) + 1)
+            }
             if (border != null) {
                 val ln = e("$a:ln", "w" to emu(border.width))
                 if (border.compound != "sng") ln.setAttribute("cmpd", border.compound)
@@ -5647,6 +5838,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                     addChild(e("$a:srgbClr", "val" to (border.color and 0xFFFFFFL).toString(16).uppercase().padStart(6, '0')))
                 })
                 if (border.dash != "solid") ln.addChild(e("$a:prstDash", "val" to border.dash))
+                // Las puntas de una flecha siguen como estaban.
+                old.firstOrNull()?.childElements?.filter { it.localName == "headEnd" || it.localName == "tailEnd" }?.forEach { ln.addChild(it.deepCopy()) }
                 // Tras la geometría y el relleno, antes de los efectos (orden de CT_ShapeProperties).
                 val before = setOf("xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
                 val last = spPr.childElements.lastOrNull { it.localName in before }

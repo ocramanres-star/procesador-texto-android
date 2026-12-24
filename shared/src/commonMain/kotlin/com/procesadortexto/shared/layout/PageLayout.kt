@@ -50,11 +50,28 @@ class StoryArea(
     val bottom: Float,
     val items: List<PageItem>,
 ) {
-    val drawItems: List<PageItem> by lazy { items.filter { it is TextItem || it is LineItem || it is RectItem || it is ImageItem || it is ShapeItem } }
+    val drawItems: List<PageItem> by lazy { items.filter { it is TextItem || it is LineItem || it is RectItem || it is ImageItem || it is ShapeItem || it is TurnedItem } }
     val lines: List<CaretLine> by lazy { items.filterIsInstance<CaretLine>() }
 }
 
 sealed interface PageItem
+
+/** Giro de [degrees] grados, en sentido horario, alrededor de ([cx], [cy]) (en puntos de la página). */
+class Turn(val cx: Float, val cy: Float, val degrees: Float) {
+    private val cos = kotlin.math.cos(degrees * kotlin.math.PI / 180).toFloat()
+    private val sin = kotlin.math.sin(degrees * kotlin.math.PI / 180).toFloat()
+
+    /** Dónde queda en la página el punto ([x], [y]) sin girar. */
+    fun apply(x: Float, y: Float): Pair<Float, Float> =
+        cx + (x - cx) * cos - (y - cy) * sin to cy + (x - cx) * sin + (y - cy) * cos
+
+    /** El punto sin girar que se ve en ([x], [y]). */
+    fun undo(x: Float, y: Float): Pair<Float, Float> =
+        cx + (x - cx) * cos + (y - cy) * sin to cy - (x - cx) * sin + (y - cy) * cos
+}
+
+/** Texto de una forma girada (DOCX-013): [item], colocado sin girar, se dibuja con [turn] en pantalla y en el PDF. */
+class TurnedItem(val item: PageItem, val turn: Turn) : PageItem
 
 /**
  * Hueco de una celda de tabla en la página (no se dibuja): para seleccionar la tabla, filas,
@@ -154,9 +171,14 @@ class ImageItem(
     val placeholder: Boolean = true,
     /** Lleva cuadros de texto: un clic sobre su texto pone el cursor en vez de seleccionar el dibujo. */
     val hasText: Boolean = false,
+    /** Giro de la forma alrededor de su centro (DOCX-013), en grados: su marco y sus tiradores giran con ella. */
+    val rotation: Float = 0f,
 ) : PageItem {
     /** Lo que se dibuja: la imagen en su sitio dentro del grupo, o la propia imagen. */
     val drawn: ImageItem get() = picture?.let { r -> ImageItem(r[0], r[1], r[2], r[3], data, description, paragraph, offset, crop, floating, anchorRef, border) } ?: this
+
+    /** Giro del marco, o null si no está girado. */
+    val turn: Turn? get() = if (rotation == 0f) null else Turn(x + width / 2, y + height / 2, rotation)
 
     /** Hay algo que dibujar de la propia imagen (bits o el marco gris). */
     val drawsPicture: Boolean get() = data != null || placeholder
@@ -184,7 +206,15 @@ class CaretLine(
      * de después se queda en esta línea, a la derecha del objeto (como Word, RF-019).
      */
     val endsWithObject: Boolean = false,
+    /** Línea del texto de una forma girada: sus medidas son sin girar y se ve con este giro (DOCX-013). */
+    val turn: Turn? = null,
 ) : PageItem {
+    /** La misma línea vista con el giro [t]. */
+    fun turned(t: Turn) = CaretLine(paragraph, start, end, lastOfParagraph, top, height, baseline, ascent, descent, offsets, xs, endsWithObject, t)
+
+    /** El punto ([x], [y]) de la página en las medidas de la línea (sin girar). */
+    fun local(x: Float, y: Float): Pair<Float, Float> = turn?.undo(x, y) ?: (x to y)
+
     /** La línea contiene la posición [offset]: [start, end), o también end si es la última del párrafo o acaba en un objeto. */
     fun contains(offset: Int): Boolean = offset >= start && (offset < end || ((lastOfParagraph || endsWithObject) && offset == end) || (start == end && offset == start))
 

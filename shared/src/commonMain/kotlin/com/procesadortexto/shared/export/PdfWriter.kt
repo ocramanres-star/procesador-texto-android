@@ -12,6 +12,7 @@ import com.procesadortexto.shared.layout.RectItem
 import com.procesadortexto.shared.layout.ShapeItem
 import com.procesadortexto.shared.model.PathCommand
 import com.procesadortexto.shared.layout.TextItem
+import com.procesadortexto.shared.layout.TurnedItem
 
 /** Imagen ya descodificada: píxeles ARGB fila a fila. */
 class RgbaImage(val width: Int, val height: Int, val argb: IntArray)
@@ -111,6 +112,16 @@ class PdfWriter(private val decodeImage: (ByteArray) -> RgbaImage?) {
             is LineItem -> line(item, h, out)
             is ImageItem -> if (item.drawsPicture) image(item.drawn, h, out)
             is ShapeItem -> shape(item, h, out)
+            is TurnedItem -> {
+                // Giro horario alrededor del centro; en el PDF la y crece hacia arriba.
+                val t = item.turn
+                val rad = t.degrees * kotlin.math.PI / 180
+                val c = kotlin.math.cos(rad).toFloat()
+                val s = kotlin.math.sin(rad).toFloat()
+                out.text("q 1 0 0 1 ${num(t.cx)} ${num(h - t.cy)} cm ${num(c)} ${num(-s)} ${num(s)} ${num(c)} 0 0 cm 1 0 0 1 ${num(-t.cx)} ${num(t.cy - h)} cm\n")
+                draw(item.item, h, out)
+                out.text("Q\n")
+            }
             else -> {}
         }
     }

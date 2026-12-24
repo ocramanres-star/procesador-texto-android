@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -74,6 +75,8 @@ import com.procesadortexto.shared.layout.PageLayout
 import com.procesadortexto.shared.layout.PageItem
 import com.procesadortexto.shared.layout.RectItem
 import com.procesadortexto.shared.layout.TextItem
+import com.procesadortexto.shared.layout.Turn
+import com.procesadortexto.shared.layout.TurnedItem
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import kotlin.math.roundToInt
 
@@ -157,7 +160,10 @@ class Overlay(
 class EquationCaret(val caret: ImageFrame?, val selection: List<ImageFrame>, val visible: Boolean)
 
 /** Rectángulo de una imagen en su página, en puntos. */
-data class ImageFrame(val page: Int, val x: Float, val y: Float, val width: Float, val height: Float)
+data class ImageFrame(val page: Int, val x: Float, val y: Float, val width: Float, val height: Float, val rotation: Float = 0f) {
+    /** Giro del marco (una forma girada, DOCX-013), o null. */
+    val turn: Turn? get() = if (rotation == 0f) null else Turn(x + width / 2, y + height / 2, rotation)
+}
 
 /**
  * Vista de diseño de página (RF-014): las páginas una debajo de otra, siempre en blanco
@@ -438,8 +444,8 @@ private fun PageCanvas(
 ) {
     val texts = remember(page, families) {
         val map = HashMap<TextItem, TextLayoutResult>()
-        for (item in page.drawItems) {
-            if (item !is TextItem) continue
+        for (drawn in page.drawItems) {
+            val item = (if (drawn is TurnedItem) drawn.item else drawn) as? TextItem ?: continue
             map[item] = measurer.measure(
                 text = item.text,
                 style = TextStyle(
@@ -460,7 +466,8 @@ private fun PageCanvas(
     val images = remember(page) {
         val map = HashMap<ImageItem, ImageBitmap?>()
         for (item in page.drawItems) {
-            if (item is ImageItem) map[item] = item.data?.let { DecodedImages.get(it) }
+            val image = if (item is TurnedItem) item.item else item
+            if (image is ImageItem) map[image] = image.data?.let { DecodedImages.get(it) }
         }
         map
     }
@@ -506,6 +513,7 @@ private fun PageCanvas(
                 is TextItem -> texts[item]?.let { drawTextItem(item, it, s) }
                 is ImageItem -> if (item.drawsPicture) drawImageItem(item.drawn, images[item], s)
                 is ShapeItem -> drawShapeItem(item, s)
+                is TurnedItem -> turned(item.turn, s) { draw(item.item) }
                 is CaretLine, is CellBox, is EquationBox -> {}
             }
         }
@@ -578,6 +586,11 @@ private val FIND_COLOR = Color(0x66FFE600)
 private val SPELLING_COLOR = Color(0xFFE81123)
 private val GRAMMAR_COLOR = Color(0xFF2B579A)
 
+/** Dibuja [block] con el giro [turn] (texto de una forma girada, DOCX-013); sin giro, tal cual. */
+private inline fun DrawScope.turned(turn: Turn?, s: Float, block: DrawScope.() -> Unit) {
+    if (turn == null) block() else rotate(turn.degrees, Offset(turn.cx * s, turn.cy * s)) { block() }
+}
+
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
 private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
     overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
@@ -600,11 +613,11 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
     }
     val map = overlay.caretMap ?: return
     for (h in overlay.highlights) {
-        for (r in map.selectionRects(page, h)) drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
+        for (r in map.selectionRects(page, h)) turned(CaretMap.turnOf(r, 4), s) { drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s)) }
     }
     // Subrayado del revisor, solo en pantalla (no se imprime ni se guarda, RF-034).
     for ((range, spelling) in overlay.proofMarks) {
-        for (u in map.underlines(page, range)) {
+        for (u in map.underlines(page, range)) turned(CaretMap.turnOf(u, 3), s) {
             val x1 = u[0] * s
             val x2 = u[1] * s
             val y = u[2] * s
@@ -640,7 +653,7 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
         }
     } else {
         for (r in map.selectionRects(page, sel)) {
-            drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s))
+            turned(CaretMap.turnOf(r, 4), s) { drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s)) }
         }
     }
     overlay.dropCaret?.let { pos ->
@@ -658,7 +671,7 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
             val placed = map.find(pos) ?: continue
             if (placed.page != page) continue
             val l = placed.line
-            drawSelectionHandle(l.xOf(pos.offset) * s, (l.baseline + l.descent) * s, start = k == 0)
+            turned(l.turn, s) { drawSelectionHandle(l.xOf(pos.offset) * s, (l.baseline + l.descent) * s, start = k == 0) }
         }
     }
     if (overlay.caretOn && sel.isCollapsed) {
@@ -668,7 +681,7 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
         val x = l.xOf(sel.focus.offset) * s
         val top = (l.baseline - l.ascent) * s
         val bottom = (l.baseline + l.descent) * s
-        drawLine(Color.Black, Offset(x, top), Offset(x, bottom), maxOf(1.5f, 0.75f * s))
+        turned(l.turn, s) { drawLine(Color.Black, Offset(x, top), Offset(x, bottom), maxOf(1.5f, 0.75f * s)) }
     }
 }
 
@@ -698,12 +711,16 @@ private val IMAGE_FRAME_COLOR = Color(0xFF2B579A)
 /** Imagen seleccionada (RF-027): marco y ocho tiradores, como en Word; al arrastrar, el tamaño nuevo. */
 private fun DrawScope.drawImageFrame(f: ImageFrame, s: Float, preview: ImageFrame?) {
     val stroke = maxOf(1f, 0.6f * s)
-    if (preview != null) {
+    if (preview != null) turned(preview.turn, s) {
         drawRect(
             IMAGE_FRAME_COLOR, Offset(preview.x * s, preview.y * s), Size(preview.width * s, preview.height * s),
             style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f * s, 2f * s))),
         )
     }
+    turned(f.turn, s) { drawFrameHandles(f, s, stroke) }
+}
+
+private fun DrawScope.drawFrameHandles(f: ImageFrame, s: Float, stroke: Float) {
     drawRect(IMAGE_FRAME_COLOR, Offset(f.x * s, f.y * s), Size(f.width * s, f.height * s), style = Stroke(stroke))
     val r = 3.5f * s.coerceAtMost(2.5f).coerceAtLeast(1.2f)
     for (hx in -1..1) for (hy in -1..1) {

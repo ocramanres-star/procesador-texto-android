@@ -550,6 +550,14 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             val e = x.child("ext") ?: return null
             return floatArrayOf((num(off, "x") ?: 0f) * xf.sx + xf.tx, (num(off, "y") ?: 0f) * xf.sy + xf.ty, (num(e, "cx") ?: 0f) * xf.sx, (num(e, "cy") ?: 0f) * xf.sy)
         }
+        /** Como en Word, el texto gira con su forma (y del revés si está volteada en vertical), salvo con upright. */
+        fun textRotation(sp: XmlElement, body: XmlElement?): Float {
+            if (body?.attr("upright").let { it == "1" || it == "true" }) return 0f
+            val xfrm = sp.child("spPr")?.child("xfrm")
+            val flipped = xfrm?.attr("flipV").let { it == "1" || it == "true" }
+            val turn = ((num(xfrm, "rot") ?: 0f) + (num(body, "rot") ?: 0f)) / 60000f + if (flipped) 180f else 0f
+            return ((turn % 360f) + 360f) % 360f
+        }
         fun textBox(sp: XmlElement, r: FloatArray) {
             if (!withText) return
             val content = sp.child("txbx")?.child("txbxContent") ?: return
@@ -570,6 +578,7 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
             boxes += FloatTextBox(
                 r[0], r[1], r[2], r[3], floatArrayOf(inset("lIns", 7.2f), inset("tIns", 3.6f), inset("rIns", 7.2f), inset("bIns", 3.6f)), paras,
                 verticalAnchor = body?.attr("anchor") ?: "t",
+                rotation = textRotation(sp, body),
             )
         }
         fun shape(sp: XmlElement, r: FloatArray) {
@@ -855,6 +864,9 @@ class DocxModelReader private constructor(private val doc: DocxDocument) {
         const val PAGE_FIELD_TEXT = "#"
 
         /** Lee el contenido de un documento para dibujarlo. */
+        /** Relleno y contorno con los que se ve la forma [sp] (wps:wsp), con el tema y su estilo ya resueltos. */
+        fun shapeOf(doc: DocxDocument, sp: XmlElement): ShapeGeom = DocxModelReader(doc).shapeReader.shape(sp, floatArrayOf(0f, 0f, 1f, 1f))
+
         fun read(doc: DocxDocument): DocumentModel = DocxModelReader(doc).read()
 
         /** Consultas de estilos para el editor (RF-005, RF-007). */
