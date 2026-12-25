@@ -1,6 +1,6 @@
 # Especificación de requisitos: PiWord, procesador de texto Android compatible con Word
 
-Versión 0.52 · 2026-12-24 · Ocram
+Versión 0.53 · 2026-12-25 · Ocram
 
 > Copia exportada del documento vivo de requisitos. Si hay diferencias, manda el documento vivo; cualquier cambio de requisitos se hace allí y se vuelve a exportar aquí.
 
@@ -20,7 +20,7 @@ Estado actual (versión 0.22): todos los requisitos vigentes están **Confirmado
 
 PiWord es una app de Android para crear, abrir, editar y guardar documentos de Word (.docx) sin perder nada del contenido ni del formato del archivo original.
 
-**Nombre e icono:** la app se llama PiWord y su icono es una hoja con una π y una tablet con una W sobre fondo morado (#7C3AED).
+**Nombre e icono:** la app se llama PiWord y su icono es una hoja blanca con la esquina doblada y una π azul sobre fondo azul (#185ABD), a juego con el de PiExplorer.
 
 **Objetivo principal:** que un documento abierto y guardado en la app se vea y se comporte igual al volver a abrirlo en Microsoft Word.
 
@@ -381,6 +381,7 @@ Todas las decisiones técnicas están cerradas.
 
 | Fecha | Versión | Cambio |
 | --- | --- | --- |
+| 2026-12-25 | 0.53 | Icono nuevo (Ocram): hoja blanca con una π sobre fondo azul, a juego con PiExplorer |
 | 2026-12-24 | 0.52 | Tras la 0.39.0 (Ocram): RF-059 la barra superior y la de herramientas se ajustan por separado, y número fijo de filas o de columnas con las herramientas repartidas por igual; RF-061 pestañas con solo iconos, sitio del texto respecto al icono y nombres de los grupos con fuente y tamaño propios |
 | 2026-12-24 | 0.51 | Peticiones de Ocram tras la 0.38.0: RF-061 personalizar la cinta desde el clic derecho y desde Opciones > Cinta; RF-059 pestaña Barras de Opciones, con la posición de cada barra y el máximo de filas de la cinta o de herramientas por línea; RF-063 las barras ocultas salen por su lado y Opciones está en el menú ☰ |
 | 2026-12-23 | 0.50 | Tras la 0.37.0 (Ocram): RF-061 con icono y texto, el texto debajo del icono; RF-044 cada vista de la vista doble con sus propias pestañas, que pasan de una a otra; RF-051 pasar un documento a otra ventana ya abierta |

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Generado por herramientas/generar_icono_app.py: no lo edites a mano. -->
 <resources>
-    <color name="ic_launcher_background">#7C3AED</color>
+    <color name="ic_launcher_background">#185ABD</color>
 </resources>
