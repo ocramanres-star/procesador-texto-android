@@ -11,10 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryScrollableTabRow
@@ -24,6 +21,8 @@ import androidx.compose.ui.semantics.semantics
 import com.procesadortexto.shared.config.BarSide
 import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.TextSide
+import com.procesadortexto.shared.config.Themes
+import com.procesadortexto.shared.config.ThemesConfig
 import com.procesadortexto.shared.config.UiConfig
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +45,7 @@ val UI_FONTS = listOf("Sistema", "Carlito", "Caladea", "Liberation Sans", "Liber
 
 /** Pestañas del cuadro Opciones. */
 enum class OptionsTab(val label: String) {
-    APPEARANCE("Apariencia"), TOP("Barra superior"), TOOLS("Herramientas"), OTHER_BARS("Otras barras"), RIBBON("Cinta"), USE("Uso"), PROOFING("Revisión"), NOTICES("Avisos"), FILES("Archivos")
+    APPEARANCE("Apariencia"), THEMES("Temas"), TOP("Barra superior"), TOOLS("Herramientas"), OTHER_BARS("Otras barras"), RIBBON("Cinta"), USE("Uso"), PROOFING("Revisión"), NOTICES("Avisos"), FILES("Archivos")
 }
 
 /**
@@ -77,6 +76,14 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         },
         onDismiss = { confirmClearHistory = false },
     )
+    // Los temas (RF-064) se prueban al momento, como lo demás, y se escriben al aceptar.
+    val savedThemes = remember { state.config.themes }
+    var themes by remember { mutableStateOf(savedThemes) }
+    var editedTheme by remember { mutableStateOf<String?>(null) }
+    fun previewThemes(new: ThemesConfig) {
+        themes = new
+        state.previewThemes(new)
+    }
     fun preview(new: UiConfig) {
         ui = new
         state.previewUi(new)
@@ -88,22 +95,26 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     }
     if (confirmRestore) ConfirmDialog(
         title = "Restaurar valores predeterminados",
-        message = "Todas las opciones volverán a sus valores de fábrica, menos las herramientas de la cinta, que se restauran en la pestaña Cinta. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
+        message = "Todas las opciones volverán a sus valores de fábrica, menos las herramientas de la cinta, que se restauran en la pestaña Cinta, y los temas propios, que se conservan. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
         confirmLabel = "Restaurar",
         onConfirm = {
             confirmRestore = false
             preview(ui.withDefaultOptions())
             chooseLayout(DEFAULT_LAYOUT)
+            previewThemes(themes.copy(light = Themes.DEFAULT, dark = Themes.DEFAULT))
         },
         onDismiss = { confirmRestore = false },
     )
     val accept = {
         state.previewUi(null)
+        state.previewThemes(null)
         if (ui != saved) state.saveUi(ui)
+        if (themes != savedThemes) state.saveThemes(themes)
         onClose()
     }
     val cancel = {
         state.previewUi(null)
+        state.previewThemes(null)
         if (state.config.keyboard.active != savedLayout) state.setKeyboardLayout(savedLayout)
         state.editRibbon { r -> if (RibbonEdit.sameButtons(r, savedRibbon)) r else savedRibbon }
         onClose()
@@ -130,10 +141,10 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
             OptionsTab.APPEARANCE -> {
                 OptionGroup("General", first = true) {
                     FontMenu("Fuente de la interfaz", ui.font) { preview(ui.copy(font = it)) }
-                    OptionCheck("Modo oscuro (el documento se sigue viendo en blanco)", ui.dark) { preview(ui.copy(dark = it)) }
                     OptionCheck("Pantalla completa: oculta las barras del sistema (salen al deslizar desde el borde)", ui.fullScreen) { preview(ui.copy(fullScreen = it)) }
                 }
             }
+            OptionsTab.THEMES -> ThemeOptions(state, ui, themes, editedTheme, { editedTheme = it }, ::preview, ::previewThemes)
             OptionsTab.TOP -> TopBarOptions(ui, ::preview)
             OptionsTab.TOOLS -> ToolBarOptions(ui, ::preview)
             OptionsTab.OTHER_BARS -> OtherBarOptions(ui, ::preview)
@@ -276,7 +287,7 @@ private fun SizeSlider(label: String, value: Float, range: ClosedFloatingPointRa
 
 /** Una opción entre varias, con sus nombres en una línea que se desliza si no cabe. */
 @Composable
-private fun <T> ChipRow(label: String, options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Unit) {
+internal fun <T> ChipRow(label: String, options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Unit) {
     Text(label)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for ((value, name) in options) FilterChip(
@@ -308,7 +319,7 @@ private fun BarSideRow(label: String, side: BarSide, onChoose: (BarSide) -> Unit
 
 /** Grupo de opciones con su título, separado del anterior por una línea (Ocram, 2026-12-23). */
 @Composable
-private fun OptionGroup(title: String, first: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+internal fun OptionGroup(title: String, first: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     if (!first) HorizontalDivider(Modifier.padding(vertical = 6.dp))
     Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
@@ -333,15 +344,15 @@ private fun OptionSlider(label: String, value: Float, range: ClosedFloatingPoint
 
 /** Una fuente en un desplegable; cada nombre se ve con su propia letra. [withDefault]: vacía es la de la interfaz. */
 @Composable
-private fun FontMenu(label: String, font: String, withDefault: Boolean = false, onChoose: (String) -> Unit) {
+internal fun FontMenu(label: String, font: String, withDefault: Boolean = false, defaultLabel: String = "La de la interfaz", onChoose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, Modifier.weight(1f, fill = false))
         Box {
-            OutlinedButton(onClick = { open = true }) { Text("${font.ifEmpty { "La de la interfaz" }}  ▾", maxLines = 1, softWrap = false) }
+            OutlinedButton(onClick = { open = true }) { Text("${font.ifEmpty { defaultLabel }}  ▾", maxLines = 1, softWrap = false) }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for (f in if (withDefault) listOf("") + UI_FONTS else UI_FONTS) DropdownMenuItem(
-                    text = { Text(f.ifEmpty { "La de la interfaz" }, fontFamily = if (f.isEmpty()) null else com.procesadortexto.shared.rememberUiFont(f), maxLines = 1, softWrap = false) },
+                    text = { Text(f.ifEmpty { defaultLabel }, fontFamily = if (f.isEmpty()) null else com.procesadortexto.shared.rememberUiFont(f), maxLines = 1, softWrap = false) },
                     leadingIcon = { Text(if (f == font) "✓" else "") },
                     onClick = { open = false; onChoose(f) },
                 )

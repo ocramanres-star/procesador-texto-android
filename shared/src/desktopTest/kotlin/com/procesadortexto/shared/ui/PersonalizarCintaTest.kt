@@ -81,7 +81,7 @@ class PersonalizarCintaTest {
         // Siempre se puede llegar a Opciones por el menú ☰.
         onNodeWithContentDescription("Menú").performClick()
         onNodeWithText("Opciones…").performClick()
-        onNodeWithText("Cinta").performClick()
+        onNodeWithText("Cinta").performScrollTo().performClick()
         waitForIdle()
         onNodeWithText("Pestaña nueva").performClick()
         waitForIdle()

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,8 +49,8 @@ fun ProofLanguageDialog(state: AppState) {
                 Text(
                     (if (code == current) "✓ " else "    ") + ProofLanguages.name(code),
                     modifier = Modifier.fillMaxWidth()
-                        .background(if (code == current) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                         .clickable { state.setProofLanguage(code) }
+                        .background(if (code == current) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }
@@ -87,7 +86,7 @@ fun PersonalDictionaryDialog(state: AppState) {
             TextButton(enabled = word.isNotBlank(), onClick = add) { Text("Agregar") }
         }
         Column(Modifier.fillMaxWidth().heightIn(max = growingHeight(320)).verticalScroll(rememberScrollState()).border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            if (words.isEmpty()) Text("Todavía no hay palabras. Se añaden con «Agregar al diccionario» en el clic derecho.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.outline)
+            if (words.isEmpty()) Text("Todavía no hay palabras. Se añaden con «Agregar al diccionario» en el clic derecho.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             for (w in words) {
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(w, Modifier.weight(1f))

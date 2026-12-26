@@ -91,6 +91,11 @@ object InstanceRegistry {
         for (i in instances.toList()) if (i.state !== from) i.state.uiPreview = ui
     }
 
+    /** Vista previa de los temas (RF-064) en todas las ventanas. */
+    fun previewThemes(from: AppState, themes: com.procesadortexto.shared.config.ThemesConfig?) {
+        for (i in instances.toList()) if (i.state !== from) i.state.themesPreview = themes
+    }
+
     /** Otra carpeta de configuración: la usan todas las ventanas. */
     fun storageChanged(from: AppState, storage: ConfigStorage) {
         for (i in instances.toList()) if (i.state !== from) i.state.adoptStorage(storage)

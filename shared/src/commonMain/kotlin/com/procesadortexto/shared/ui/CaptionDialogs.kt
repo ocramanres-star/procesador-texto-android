@@ -10,12 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -90,7 +87,7 @@ fun CaptionDialog(state: AppState) {
         // Cómo quedará, con el espacio entre el rótulo y el texto (Ocram, 2026-12-18).
         if (extra.isNotEmpty()) Text(
             "Vista previa: $label $number" + DocxEditor.captionTail(extra),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pick("Rótulo", labels, label) { label = it }
@@ -115,7 +112,7 @@ fun CaptionDialog(state: AppState) {
             if (renaming) Text(
                 if (merging) "Ya existe \"${labelName.trim()}\": los títulos de \"$label\" se unirán a los suyos y se volverán a numerar."
                 else "Cambia el rótulo en todos los títulos y referencias del documento.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Text("Posición", style = MaterialTheme.typography.labelMedium)
@@ -178,14 +175,14 @@ fun CrossReferenceDialog(state: AppState, replacing: DocxEditor.RefEntry? = null
         Text(if (kind == DocxEditor.HEADING_KIND) "¿Para qué título?" else "¿Para qué título de $kind?", style = MaterialTheme.typography.labelMedium)
         Box(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.fillMaxWidth()) {
-                if (targets.isEmpty()) Text("No hay ninguno en el documento.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.outline)
+                if (targets.isEmpty()) Text("No hay ninguno en el documento.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for ((k, t) in targets.withIndex()) {
                     Text(
                         t.text,
                         maxLines = 1,
                         modifier = Modifier.fillMaxWidth()
-                            .background(if (k == selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                             .clickable { selected = k }
+                            .background(if (k == selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
@@ -235,11 +232,11 @@ fun CaptionEditDialog(state: AppState, c: DocxEditor.CaptionEntry) {
         }
         Text(
             "El estilo y la alineación se aplican a todos los títulos de \"$label\".",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             "Las referencias cruzadas a este título se actualizan al aceptar.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -254,7 +251,7 @@ private fun ManagerRow(text: String, detail: String?, selected: Boolean, warn: B
             .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
         Text(text, maxLines = 1, color = if (warn) MaterialTheme.colorScheme.error else Color.Unspecified)
-        detail?.let { Text(it, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline) }
+        detail?.let { Text(it, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -290,7 +287,7 @@ fun CaptionManagerDialog(state: AppState) {
         )
         Box(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.fillMaxWidth()) {
-                if (shown.isEmpty()) Text(if (all.isEmpty()) "No hay títulos en el documento." else "Ninguno coincide.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.outline)
+                if (shown.isEmpty()) Text(if (all.isEmpty()) "No hay títulos en el documento." else "Ninguno coincide.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for (c in shown) ManagerRow(
                     c.display, "Párrafo ${c.paragraph + 1}", c.index == selected, c.empty,
                     onClick = { selected = c.index }, onDouble = { state.goToField(c.paragraph, c.start) },
@@ -304,7 +301,7 @@ fun CaptionManagerDialog(state: AppState) {
         )
         Text(
             "Para crear un rótulo o cambiarle el nombre en todos los títulos, usa Insertar título.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -344,7 +341,7 @@ fun CrossRefManagerDialog(state: AppState) {
         )
         Box(Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.fillMaxWidth()) {
-                if (shown.isEmpty()) Text(if (all.isEmpty()) "No hay referencias cruzadas en el documento." else "Ninguna coincide.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.outline)
+                if (shown.isEmpty()) Text(if (all.isEmpty()) "No hay referencias cruzadas en el documento." else "Ninguna coincide.", Modifier.padding(10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for (r in shown) ManagerRow(
                     "\u201C${r.shown.ifBlank { "(vacía)" }}\u201D → " + (r.targetText ?: "destino perdido"),
                     "Párrafo ${r.paragraph + 1} · ${kindName[r.content]}",

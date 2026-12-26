@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipBox
@@ -74,7 +72,7 @@ fun IconPickerDialog(state: AppState, command: String) {
             for (id in CommandIcons.gallery) {
                 TooltipBox(
                     positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                    tooltip = { PlainTooltip { Text(CommandIcons.label(id)) } },
+                    tooltip = { HintBubble { Text(CommandIcons.label(id)) } },
                     state = rememberTooltipState(),
                 ) {
                     Box(

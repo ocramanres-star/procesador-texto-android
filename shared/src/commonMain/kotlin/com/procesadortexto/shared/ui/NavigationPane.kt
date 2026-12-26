@@ -1,5 +1,7 @@
 package com.procesadortexto.shared.ui
 
+import com.procesadortexto.shared.config.PartColor
+import com.procesadortexto.shared.config.ThemePart
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -36,7 +38,7 @@ fun NavigationPane(state: AppState, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Column(modifier.width(NAVIGATION_PANE_DP.dp).fillMaxHeight().background(colors.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Navegación", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+            Text("Navegación", Modifier.weight(1f), style = partTextStyle(ThemePart.PANEL_TITLES, MaterialTheme.typography.titleSmall), color = LocalAppTheme.current.of(ThemePart.PANEL_TITLES, PartColor.TEXT), maxLines = 1, softWrap = false)
             TextButton(onClick = { state.run("panelNavegacion") }) { Text("✕") }
         }
         Text("Títulos", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelMedium, color = colors.primary)
@@ -52,8 +54,8 @@ fun NavigationPane(state: AppState, modifier: Modifier = Modifier) {
                     val selected = h == current
                     Box(
                         Modifier.fillMaxWidth()
-                            .background(if (selected) colors.secondaryContainer else colors.surfaceContainerLow)
                             .clickable { state.goToHeading(h) }
+                            .background(if (selected) colors.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                             .padding(start = (8 + 14 * (h.level - 1).coerceAtMost(6)).dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
                     ) {
                         Text(

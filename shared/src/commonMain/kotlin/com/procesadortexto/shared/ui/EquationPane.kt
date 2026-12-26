@@ -1,5 +1,7 @@
 package com.procesadortexto.shared.ui
 
+import com.procesadortexto.shared.config.PartColor
+import com.procesadortexto.shared.config.ThemePart
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipBox
@@ -54,7 +55,7 @@ fun EquationPane(state: AppState, modifier: Modifier = Modifier) {
     val mathFont = families[BundledFonts.MATH_KEY]
     Column(modifier.width(EQUATION_PANE_DP.dp).fillMaxHeight().background(colors.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Ecuaciones", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false)
+            Text("Ecuaciones", Modifier.weight(1f), style = partTextStyle(ThemePart.PANEL_TITLES, MaterialTheme.typography.titleSmall), color = LocalAppTheme.current.of(ThemePart.PANEL_TITLES, PartColor.TEXT), maxLines = 1, softWrap = false)
             TextButton(onClick = { state.run("panelSimbolos") }) { Text("✕") }
         }
         val scroll = rememberScrollState()
@@ -76,7 +77,7 @@ private fun SymbolButton(symbol: EquationSymbol, font: FontFamily?, onClick: () 
     val tip = symbol.name + if (symbol.shortcut.isNotEmpty()) "   ${symbol.shortcut}" else ""
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(tip) } },
+        tooltip = { HintBubble { Text(tip) } },
         state = rememberTooltipState(),
     ) {
         Box(

@@ -1,5 +1,8 @@
 package com.procesadortexto.shared.ui
 
+import androidx.compose.ui.semantics.selected
+import com.procesadortexto.shared.config.PartColor
+import com.procesadortexto.shared.config.ThemePart
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.foundation.combinedClickable
@@ -31,11 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
@@ -113,13 +113,23 @@ fun Ribbon(
     fun barFont(name: String) = if (name.isBlank()) font else com.procesadortexto.shared.rememberUiFont(name)
 
     fun height(size: Float) = if (ui.touchMode) maxOf(size, 48f) else size
-    val textStyle = TextStyle(fontFamily = barFont(ui.topFont), fontSize = ui.topTextSize.sp)
+    val theme = LocalAppTheme.current
+    val topPlain = TextStyle(fontFamily = barFont(ui.topFont), fontSize = ui.topTextSize.sp)
+    val textStyle = partTextStyle(ThemePart.TOP_BAR, topPlain)
+    val activeStyle = partTextStyle(ThemePart.ACTIVE_TAB, topPlain)
     val topHeight = height(ui.topButtonSize)
-    val quickLook = ButtonLook(ui.quickMode, ui.topTextSide, ui.topIconSize, topHeight, textStyle)
-    val tabLook = ButtonLook(ui.tabMode, ui.topTextSide, ui.topIconSize, topHeight, textStyle)
-    val toolLook = ButtonLook(ui.buttonMode, ui.textSide, ui.iconSize, height(ui.buttonSize), TextStyle(fontFamily = barFont(ui.toolFont), fontSize = ui.textSize.sp))
-    val groupStyle = TextStyle(fontFamily = barFont(ui.groupFont), fontSize = ui.groupNameSize.sp)
-    val colors = MaterialTheme.colorScheme
+    val quickLook = ButtonLook(ui.quickMode, ui.topTextSide, ui.topIconSize, topHeight, textStyle, topPlain, theme.of(ThemePart.TOP_BAR, PartColor.TEXT), theme.of(ThemePart.TOP_BAR, PartColor.ICON), theme.of(ThemePart.TOP_BAR, PartColor.SELECTION))
+    val tabLook = ButtonLook(ui.tabMode, ui.topTextSide, ui.topIconSize, topHeight, textStyle, topPlain, theme.of(ThemePart.TOP_BAR, PartColor.TEXT), theme.of(ThemePart.TOP_BAR, PartColor.ICON), theme.of(ThemePart.TOP_BAR, PartColor.SELECTION))
+    val toolPlain = TextStyle(fontFamily = barFont(ui.toolFont), fontSize = ui.textSize.sp)
+    val toolLook = ButtonLook(
+        ui.buttonMode, ui.textSide, ui.iconSize, height(ui.buttonSize), partTextStyle(ThemePart.TOOLS, toolPlain), toolPlain,
+        theme.of(ThemePart.TOOLS, PartColor.TEXT), theme.of(ThemePart.TOOLS, PartColor.ICON), theme.of(ThemePart.TOOLS, PartColor.SELECTION),
+    )
+    val groupStyle = partTextStyle(ThemePart.GROUP_NAMES, TextStyle(fontFamily = barFont(ui.groupFont), fontSize = ui.groupNameSize.sp))
+    val topBack = theme.of(ThemePart.TOP_BAR, PartColor.BACKGROUND)
+    val toolBack = theme.of(ThemePart.TOOLS, PartColor.BACKGROUND)
+    val activeBack = theme.of(ThemePart.ACTIVE_TAB, PartColor.BACKGROUND)
+    val activeColor = theme.of(ThemePart.ACTIVE_TAB, PartColor.TEXT)
     @Composable
     fun quickButtons() {
         ribbon.quickAccess.forEachIndexed { i, id ->
@@ -130,7 +140,7 @@ fun Ribbon(
     @Composable
     fun tabNames() {
         tabs.forEachIndexed { i, tab ->
-            TabButton(tab.name, i == selected, tabLook, ribbon.icons, iconFiles, customizer, vertical, ui.touchMode) {
+            TabButton(tab.name, i == selected, if (i == selected) activeStyle else textStyle, if (i == selected) activeColor else tabLook.text, if (i == selected) activeBack else Color.Transparent, tabLook, ribbon.icons, iconFiles, customizer, vertical, ui.touchMode) {
                 selectedTab.value = tab.name
                 onTab()
             }
@@ -138,12 +148,12 @@ fun Ribbon(
         // Dentro de una ecuación (RF-021): junto a la última pestaña, abrir o cerrar los símbolos de ecuación.
         if ("ecuacion" in contexts && handlers["panelSimbolos"] != null) {
             val on = version.let { handlers["panelSimbolos"]?.checked?.invoke() == true }
-            val tint = if (on) colors.primary else colors.onSurfaceVariant
+            val tint = if (on) activeColor else tabLook.text
             Row(
                 Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .clickable { onCommand("panelSimbolos") }
-                    .background(if (on) colors.surface else colors.surfaceVariant)
+                    .background(if (on) activeBack else Color.Transparent)
                     .padding(horizontal = 10.dp, vertical = if (ui.tabMode == "iconoTexto") 2.dp else if (ui.touchMode) 12.dp else 6.dp)
                     .semantics { contentDescription = if (on) "Cerrar los símbolos de ecuación" else "Abrir los símbolos de ecuación" },
                 verticalAlignment = Alignment.CenterVertically,
@@ -152,7 +162,7 @@ fun Ribbon(
                     ui.topTextSide,
                     if (ui.tabMode == "texto") null else ({ FlatIcon("panelSimbolos", ui.topIconSize.dp, color = tint) }),
                     if (ui.tabMode == "icono") null else ({
-                        Text("Símbolos", style = textStyle.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Normal), color = tint, maxLines = 1, softWrap = false)
+                        Text("Símbolos", style = if (on) activeStyle else textStyle, color = tint, maxLines = 1, softWrap = false)
                     }),
                 )
             }
@@ -162,8 +172,8 @@ fun Ribbon(
     @Composable
     fun documentName(modifier: Modifier) = Text(
         title,
-        style = textStyle,
-        color = colors.onSurfaceVariant.copy(alpha = 0.72f),
+        style = partTextStyle(ThemePart.DOCUMENT_NAME, topPlain),
+        color = theme.of(ThemePart.DOCUMENT_NAME, PartColor.TEXT),
         maxLines = if (vertical) 3 else 1,
         softWrap = vertical,
         overflow = TextOverflow.Ellipsis,
@@ -176,7 +186,7 @@ fun Ribbon(
         if (handlers["pantallaCompleta"] != null) FullScreenButton(
             on = version.let { handlers["pantallaCompleta"]?.checked?.invoke() == true },
             size = if (ui.touchMode) 40.dp else 28.dp,
-            color = colors.onSurfaceVariant,
+            color = quickLook.icon,
         ) { onCommand("pantallaCompleta") }
     }
 
@@ -209,7 +219,7 @@ fun Ribbon(
     fun groupName(name: String) = Text(
         name,
         style = groupStyle,
-        color = colors.onSurfaceVariant,
+        color = theme.of(ThemePart.GROUP_NAMES, PartColor.TEXT),
         maxLines = 1,
         softWrap = false,
         overflow = TextOverflow.Ellipsis,
@@ -231,8 +241,8 @@ fun Ribbon(
         val narrow = ui.tabMode == "icono" && ui.quickMode == "icono"
         val beside = if (tabLook.besideText || quickLook.besideText) ui.topIconSize + 6f else 0f
         val topWidth = if (narrow) topHeight + 16f else ui.topTextSize * 8.5f + beside
-        Row(modifier.fillMaxHeight().background(colors.surfaceVariant)) {
-            if (showTop) Column(Modifier.fillMaxHeight().width(topWidth.dp).padding(vertical = 4.dp)) {
+        Row(modifier.fillMaxHeight()) {
+            if (showTop) Themed(ThemePart.TOP_BAR) { Column(Modifier.background(topBack).fillMaxHeight().width(topWidth.dp).padding(vertical = 4.dp)) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { quickButtons() }
                 BarLine()
                 Column(Modifier.weight(1f).fillMaxWidth().mouseScroll(vertical = true)) { tabNames() }
@@ -240,9 +250,9 @@ fun Ribbon(
                 BarLine()
                 if (!narrow) documentName(Modifier.fillMaxWidth().padding(horizontal = 8.dp))
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp)) { fullScreen() }
-            }
-            if (showTools) Column(
-                Modifier.fillMaxHeight().widthIn(max = 280.dp).background(colors.surface).mouseScroll(vertical = true).padding(horizontal = 2.dp, vertical = 4.dp)
+            } }
+            if (showTools) Themed(ThemePart.TOOLS) { Column(
+                Modifier.fillMaxHeight().widthIn(max = 280.dp).background(toolBack).mouseScroll(vertical = true).padding(horizontal = 2.dp, vertical = 4.dp)
                     .widthIn(min = thickness.dp).width(IntrinsicSize.Max),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -251,15 +261,15 @@ fun Ribbon(
                     groupButtons(tabIndex, gi, group.commands, Modifier.fillMaxWidth())
                     if (ui.groupNames) groupName(group.name)
                 }
-            }
+            } }
         }
         return
     }
     // La barra de arriba (barra rápida, pestañas y nombre) y la cinta de herramientas se deslizan
     // cada una por su cuenta, y solo si no caben en la ventana; el botón de pantalla completa se
     // queda fijo a la derecha (Ocram, 2026-12-15).
-    Column(modifier.fillMaxWidth().background(colors.surfaceVariant)) {
-        if (showTop) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Column(modifier.fillMaxWidth()) {
+        if (showTop) Themed(ThemePart.TOP_BAR) { Row(Modifier.fillMaxWidth().background(topBack), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
                 val full = maxWidth
                 Row(
@@ -280,20 +290,20 @@ fun Ribbon(
                 }
             }
             fullScreen()
-        }
+        } }
         // Grupos de la pestaña elegida.
-        if (showTools) Row(
-            Modifier.fillMaxWidth().background(colors.surface).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp).heightIn(min = thickness.dp).height(IntrinsicSize.Max),
+        if (showTools) Themed(ThemePart.TOOLS) { Row(
+            Modifier.fillMaxWidth().background(toolBack).mouseScroll().padding(horizontal = 4.dp, vertical = 2.dp).heightIn(min = thickness.dp).height(IntrinsicSize.Max),
             verticalAlignment = Alignment.Top,
         ) {
             groups.forEachIndexed { k, (gi, group) ->
-                if (k > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).fillMaxHeight().background(colors.outlineVariant))
+                if (k > 0) Box(Modifier.padding(horizontal = 4.dp).width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
                 Column(Modifier.fillMaxHeight().width(IntrinsicSize.Max), horizontalAlignment = Alignment.CenterHorizontally) {
                     groupButtons(tabIndex, gi, group.commands, Modifier.weight(1f).fillMaxWidth())
                     if (ui.groupNames) groupName(group.name)
                 }
             }
-        }
+        } }
     }
 }
 
@@ -420,7 +430,7 @@ private fun RibbonButton(
     val showLabel = look.mode != "icono" || source == IconSource.None
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(tooltip) } },
+        tooltip = { HintBubble { Text(tooltip) } },
         state = rememberTooltipState(),
     ) {
         Box {
@@ -431,7 +441,6 @@ private fun RibbonButton(
                     .heightIn(min = look.height.dp)
                     .widthIn(min = look.height.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (checked || menuOpen) colors.secondaryContainer else colors.surface.copy(alpha = 0f))
                     .then(
                         if (customizer == null) Modifier.clickable(enabled = enabled) { if (menu != null) menuOpen = true else onCommand(id) }
                         else Modifier
@@ -453,16 +462,18 @@ private fun RibbonButton(
                                 onClick = { if (enabled) { if (menu != null) menuOpen = true else onCommand(id) } },
                             ),
                     )
+                    // Encima del color "Al pasar por encima": una herramienta activada lo sigue pareciendo con el ratón encima.
+                    .background(if (checked || menuOpen) look.selection else Color.Transparent)
                     .alpha(if (!available || !enabled) 0.38f else 1f)
                     .padding(horizontal = if (compact || (glyph != null && dynamicText == null)) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val icon: @Composable () -> Unit = {
-                    CommandIconView(id, source, iconFiles, look.iconSize.dp, textStyle.copy(fontSize = look.iconSize.sp), colors.onSurface) { cmd ->
+                    CommandIconView(id, source, iconFiles, look.iconSize.dp, textStyle.copy(fontSize = look.iconSize.sp), look.icon) { cmd ->
                         Text(
                             CommandCatalog.info(cmd)?.glyph ?: "",
                             style = glyphStyle(cmd, textStyle.copy(fontSize = look.iconSize.sp)),
-                            color = colors.onSurface,
+                            color = look.icon,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -473,7 +484,7 @@ private fun RibbonButton(
                     Text(
                         dynamicText ?: label,
                         style = textStyle,
-                        color = colors.onSurface,
+                        color = look.text,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -486,26 +497,28 @@ private fun RibbonButton(
                     showIcon && showLabel -> IconAndText(look.side, icon, {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             name()
-                            if (menu != null) MenuArrow(colors.onSurface)
+                            if (menu != null) MenuArrow(look.text)
                         }
                     }, Modifier.padding(vertical = 2.dp))
                     else -> {
                         if (showIcon) icon() else name()
-                        if (menu != null) MenuArrow(colors.onSurface)
+                        if (menu != null) MenuArrow(look.text)
                     }
                 }
             }
             if (menuOpen || customizeOpen) KeepBarsOpen()
-            if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, place, vertical, textStyle) { customizeOpen = false }
+            if (customizer != null && customizeOpen) ButtonMenu(id, label, shortcut, customizer, place, vertical, look.plain) { customizeOpen = false }
             if (menu != null) {
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    val menuStyle = partTextStyle(ThemePart.MENUS, look.plain)
+                    val menuColors = MaterialTheme.colorScheme
                     for (option in menu()) {
                         if (option.separatorBefore) HorizontalDivider()
                         DropdownMenuItem(
                             text = {
                                 Text(
                                     option.label,
-                                    style = textStyle.copy(fontWeight = if (option.checked) FontWeight.Bold else FontWeight.Normal),
+                                    style = if (option.checked) menuStyle.copy(fontWeight = FontWeight.Bold) else menuStyle,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -513,9 +526,9 @@ private fun RibbonButton(
                             leadingIcon = option.swatch?.let { argb ->
                                 {
                                     Box(
-                                        Modifier.size((textStyle.fontSize.value * 1.2f).dp)
+                                        Modifier.size((menuStyle.fontSize.value * 1.2f).dp)
                                             .background(Color(argb))
-                                            .border(1.dp, colors.outline),
+                                            .border(1.dp, menuColors.outline),
                                     )
                                 }
                             },
@@ -523,18 +536,18 @@ private fun RibbonButton(
                                 option.remove != null -> ({
                                     TooltipBox(
                                         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                                        tooltip = { PlainTooltip { Text("Quitar de la lista") } },
+                                        tooltip = { HintBubble { Text("Quitar de la lista") } },
                                         state = rememberTooltipState(),
                                     ) {
                                         Text(
                                             "✕",
-                                            style = textStyle,
-                                            color = colors.onSurfaceVariant,
+                                            style = menuStyle,
+                                            color = menuColors.onSurfaceVariant,
                                             modifier = Modifier.clickable { option.remove.invoke() }.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
                                 })
-                                option.checked -> ({ Text("✓", style = textStyle) })
+                                option.checked -> ({ Text("✓", style = menuStyle) })
                                 else -> null
                             },
                             onClick = {
@@ -551,7 +564,12 @@ private fun RibbonButton(
 }
 
 /** Cómo se ven los botones de una barra (RF-061): qué muestran, dónde va el texto y sus tamaños. */
-internal class ButtonLook(val mode: String, val side: TextSide, val iconSize: Float, val height: Float, val textStyle: TextStyle) {
+internal class ButtonLook(
+    val mode: String, val side: TextSide, val iconSize: Float, val height: Float, val textStyle: TextStyle,
+    /** Tamaño y fuente de Opciones sin los efectos del tema: para los menús, que tienen los suyos. */
+    val plain: TextStyle,
+    val text: Color, val icon: Color, val selection: Color,
+) {
     /** El texto va al lado del icono, no debajo. */
     val besideText: Boolean get() = mode == "iconoTexto" && side != TextSide.BELOW
 }
@@ -576,11 +594,10 @@ internal fun IconAndText(side: TextSide, icon: (@Composable () -> Unit)?, text: 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TabButton(
-    name: String, active: Boolean, look: ButtonLook, icons: Map<String, String>, iconFiles: Map<String, ByteArray>, customizer: ButtonCustomizer?,
+    name: String, active: Boolean, style: TextStyle, color: Color, back: Color, look: ButtonLook, icons: Map<String, String>, iconFiles: Map<String, ByteArray>, customizer: ButtonCustomizer?,
     vertical: Boolean, touch: Boolean, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val color = if (active) colors.primary else colors.onSurfaceVariant
     val key = RibbonConfig.tabIconKey(name)
     val source = CommandIcons.resolve(key, icons, iconFiles.keys)
     val showIcon = look.mode != "texto" && source != IconSource.None
@@ -589,7 +606,7 @@ private fun TabButton(
     val label: @Composable () -> Unit = {
         Text(
             name,
-            style = look.textStyle.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.Normal),
+            style = style,
             color = color,
             maxLines = if (vertical) 3 else 1,
             softWrap = vertical,
@@ -598,7 +615,7 @@ private fun TabButton(
     }
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { if (!showName) PlainTooltip { Text(name) } },
+        tooltip = { if (!showName) HintBubble { Text(name) } },
         state = rememberTooltipState(),
     ) {
         Box(
@@ -619,7 +636,8 @@ private fun TabButton(
                     }
                 }
                 .combinedClickable(onLongClick = { menu = true }, onClick = onClick)
-                .background(if (active) colors.surface else colors.surfaceVariant)
+                .semantics { selected = active }
+                .background(back)
                 .padding(horizontal = 10.dp, vertical = if (showIcon && showName) 2.dp else if (touch) 12.dp else 6.dp),
             contentAlignment = if (vertical && showName && !(showIcon && look.side == TextSide.BELOW)) Alignment.CenterStart else Alignment.Center,
         ) {
@@ -629,13 +647,14 @@ private fun TabButton(
             if (menu && customizer != null) {
                 KeepBarsOpen()
                 DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
+                    val menuStyle = partTextStyle(ThemePart.MENUS, look.plain)
                     @Composable
                     fun item(text: String, enabled: Boolean = true, action: () -> Unit) = DropdownMenuItem(
-                        text = { Text(text, style = look.textStyle, maxLines = 1, softWrap = false) },
+                        text = { Text(text, style = menuStyle, maxLines = 1, softWrap = false) },
                         enabled = enabled,
                         onClick = { menu = false; action() },
                     )
-                    Text("Pestaña $name", style = look.textStyle.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    Text("Pestaña $name", style = menuStyle.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     HorizontalDivider()
                     item("Cambiar icono…") { customizer.customize(key, ButtonAction.CHANGE_ICON) }
                     item("Restaurar icono", customizer.iconIsCustom(key)) { customizer.customize(key, ButtonAction.RESTORE_ICON) }
@@ -679,8 +698,9 @@ enum class ButtonAction { CHANGE_ICON, RESTORE_ICON, CHANGE_SHORTCUT, REMOVE_SHO
 
 /** Menú de clic derecho o pulsación larga de una herramienta: su sitio en la cinta, su icono y su atajo (RF-061). */
 @Composable
-private fun ButtonMenu(id: String, label: String, shortcut: String?, c: ButtonCustomizer, place: ButtonPlace, vertical: Boolean, textStyle: TextStyle, onClose: () -> Unit) {
+private fun ButtonMenu(id: String, label: String, shortcut: String?, c: ButtonCustomizer, place: ButtonPlace, vertical: Boolean, plain: TextStyle, onClose: () -> Unit) {
     DropdownMenu(expanded = true, onDismissRequest = onClose) {
+        val textStyle = partTextStyle(ThemePart.MENUS, plain)
         Text(label, style = textStyle.copy(fontWeight = FontWeight.Bold), modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
         HorizontalDivider()
         @Composable

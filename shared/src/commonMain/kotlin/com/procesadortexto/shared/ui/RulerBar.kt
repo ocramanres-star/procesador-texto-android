@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -78,7 +79,7 @@ internal fun snapRuler(x: Float): Float = (x / SNAP).roundToInt() * SNAP
  * desplazamiento horizontal de las páginas.
  */
 @Composable
-fun RulerBar(state: AppState, hScroll: ScrollState, viewportWidthDp: Float, dark: Boolean) {
+fun RulerBar(state: AppState, hScroll: ScrollState, viewportWidthDp: Float) {
     val e = state.editor ?: return
     @Suppress("UNUSED_VARIABLE") val v = state.version
     val map = state.caretMap
@@ -111,8 +112,9 @@ fun RulerBar(state: AppState, hScroll: ScrollState, viewportWidthDp: Float, dark
     val scale = rememberUpdatedState(zoom * PT_TO_DP)
     val pageLeftState = rememberUpdatedState((contentWidth - page.width * zoom * PT_TO_DP) / 2f)
     val readOnly = e.readOnly
+    val desk = LocalAppTheme.current.of(com.procesadortexto.shared.config.ThemePart.RULER, com.procesadortexto.shared.config.PartColor.BACKGROUND)
     Canvas(
-        Modifier.fillMaxWidth().height(RULER_HEIGHT_DP.dp).background(if (dark) Color(0xFF2B2B2B) else Color(0xFFE6E6E6))
+        Modifier.fillMaxWidth().height(RULER_HEIGHT_DP.dp).clipToBounds().background(desk)
             .pointerHoverIcon(PointerIcon.Default)
             .pointerInput(readOnly) {
                 if (readOnly) return@pointerInput

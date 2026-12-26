@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,6 +47,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.procesadortexto.shared.config.BarSide
+import com.procesadortexto.shared.config.PartColor
+import com.procesadortexto.shared.config.ThemeColor
+import com.procesadortexto.shared.config.ThemePart
 import kotlin.math.roundToInt
 
 /** Pestaña que se está arrastrando fuera de la barra (RF-051): su nombre y dónde va, en la ventana. */
@@ -85,13 +86,19 @@ private val PULL_OUT = 32.dp
 @Composable
 internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
     if (side == null && (state.docs.size < 2 || state.split != null)) return
+    Themed(ThemePart.DOCUMENT_TABS) { ThemedDocumentTabs(state, drag, side) }
+}
+
+@Composable
+private fun ThemedDocumentTabs(state: AppState, drag: TabDrag, side: Int?) {
+    val theme = LocalAppTheme.current
     val activeView = side != null && state.doc?.side == side
     @Suppress("UNUSED_VARIABLE") val v = state.version
     var bar by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val vertical = state.ui.documentTabsSide.vertical
     TabStrip(
         vertical,
-        (if (vertical) Modifier.fillMaxHeight().width(TAB_COLUMN) else Modifier.fillMaxWidth()).background(if (activeView) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+        (if (vertical) Modifier.fillMaxHeight().width(TAB_COLUMN) else Modifier.fillMaxWidth()).background(if (activeView) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
             .onGloballyPositioned { bar = it },
     ) {
         for (d in if (side == null) state.docs.toList() else state.tabsOf(side)) key(d.id) {
@@ -106,7 +113,7 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
                 Row(
                     Modifier
                         .onGloballyPositioned { here = it }
-                        .background(if (shown) MaterialTheme.colorScheme.surface else Color.Transparent)
+                        .background(if (shown) theme.of(ThemePart.ACTIVE_DOCUMENT, PartColor.BACKGROUND) else Color.Transparent)
                         .pointerInput(d) {
                             tabGestures(
                                 onMenu = { menu = true },
@@ -148,8 +155,8 @@ internal fun DocumentTabs(state: AppState, drag: TabDrag, side: Int? = null) {
                 ) {
                     Text(
                         name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = if (active) partTextStyle(ThemePart.ACTIVE_DOCUMENT, MaterialTheme.typography.bodyMedium) else MaterialTheme.typography.bodyMedium,
+                        color = if (active) theme.of(ThemePart.ACTIVE_DOCUMENT, PartColor.TEXT) else MaterialTheme.colorScheme.onSurface,
                         maxLines = if (vertical) 2 else 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = if (vertical) Modifier.weight(1f) else Modifier,
@@ -263,7 +270,7 @@ internal fun DraggedTab(drag: TabDrag) {
                 }
             },
             shape = RoundedCornerShape(6.dp),
-            color = if (drag.target != TabTarget.NONE) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            color = if (drag.target != TabTarget.NONE) LocalAppTheme.current.of(ThemeColor.DROP) else MaterialTheme.colorScheme.surfaceVariant,
             shadowElevation = 6.dp,
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -347,7 +354,6 @@ private fun OtherDocument(state: AppState, d: OpenDocument, modifier: Modifier) 
         modifier = modifier,
         onPointer = { state.pointerOnOther(d, it) },
         pinchZoom = state.ui.touchMode,
-        dark = state.ui.dark,
         hScroll = d.horizontalScroll,
         verticalScrollbar = state.ui.verticalScrollbar,
         horizontalScrollbar = state.ui.horizontalScrollbar,

@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -315,7 +314,7 @@ internal fun RibbonOptions(state: AppState) {
             Surface(
                 Modifier.offset { IntOffset((drag.at.x - p.x).roundToInt() + 12.dp.roundToPx(), (drag.at.y - p.y).roundToInt() + 8.dp.roundToPx()) },
                 shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = LocalAppTheme.current.of(com.procesadortexto.shared.config.ThemeColor.DROP),
                 shadowElevation = 6.dp,
             ) {
                 Text((if (drag.removing) "Quitar: " else "") + loadName(current, load), Modifier.padding(horizontal = 10.dp, vertical = 4.dp), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
@@ -498,8 +497,8 @@ private fun Line(
     bold: Boolean = false, color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit,
 ) {
     Row(
-        modifier.fillMaxWidth().background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(onClick = onClick).padding(start = start, end = 6.dp).height(if (state.ui.touchMode) 40.dp else 30.dp),
+        modifier.fillMaxWidth().clickable(onClick = onClick)
+            .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent).padding(start = start, end = 6.dp).height(if (state.ui.touchMode) 40.dp else 30.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (command != null) Box(Modifier.width(28.dp)) { MenuIcon(state, command, 20.dp) }
@@ -509,7 +508,7 @@ private fun Line(
 
 /** Pide un nombre; Intro lo acepta. */
 @Composable
-private fun NameDialog(title: String, name: String, onDismiss: () -> Unit, onAccept: (String) -> Unit) {
+internal fun NameDialog(title: String, name: String, onDismiss: () -> Unit, onAccept: (String) -> Unit) {
     var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(name, androidx.compose.ui.text.TextRange(0, name.length))) }
     val focus = remember { FocusRequester() }
     val accept = { if (text.text.isBlank()) onDismiss() else onAccept(text.text) }

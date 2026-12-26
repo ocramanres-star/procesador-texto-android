@@ -49,6 +49,9 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.positionChanged
+import com.procesadortexto.shared.config.PartColor
+import com.procesadortexto.shared.config.Theme
+import com.procesadortexto.shared.config.ThemePart
 import com.procesadortexto.shared.editing.CaretMap
 import com.procesadortexto.shared.editing.FormattingMark
 import com.procesadortexto.shared.editing.Selection
@@ -93,8 +96,6 @@ const val MIN_ZOOM = 0.1f
 const val MAX_ZOOM = 5f
 
 /** Color de fondo alrededor de las páginas, como en Word. */
-private val DESK_COLOR = Color(0xFFE6E6E6)
-private val DESK_COLOR_DARK = Color(0xFF3A3A3A)
 
 /** Evento de ratón o dedo sobre una página, en puntos desde su esquina superior izquierda. */
 class PagePointer(
@@ -185,7 +186,6 @@ fun DocumentView(
     capturesTouch: (PagePointer) -> Boolean = { false },
     /** Zoom con pellizco de dos dedos (modo táctil, RF-052). */
     pinchZoom: Boolean = false,
-    dark: Boolean = false,
     /** Desplazamiento horizontal de las páginas (la regla, RF-054, lo sigue). */
     hScroll: ScrollState = rememberScrollState(),
     /** Barras de desplazamiento (Opciones > Apariencia). */
@@ -226,7 +226,7 @@ fun DocumentView(
     val pinchEnabled = rememberUpdatedState(pinchZoom)
     BoxWithConstraints(
         modifier = modifier
-            .background(if (dark) DESK_COLOR_DARK else DESK_COLOR)
+            .background(LocalAppTheme.current.of(ThemePart.DESK, PartColor.BACKGROUND))
             // Ctrl + rueda del ratón: zoom, como en Word (RF-036).
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -504,6 +504,8 @@ private fun PageCanvas(
             )
         }
     }
+    val theme = LocalAppTheme.current
+    val markColors = remember(theme) { MarkColors(theme) }
     Canvas(Modifier.size(w.dp, h.dp).shadow(2.dp).background(Color.White).then(pointerModifier)) {
         val s = size.width / page.width // píxeles por punto
         fun draw(item: PageItem) {
@@ -544,7 +546,7 @@ private fun PageCanvas(
             }
         }
         for ((mark, layout) in marks) drawMark(mark, layout, s)
-        drawOverlay(overlay, index, page, s)
+        drawOverlay(overlay, index, page, s, markColors)
     }
 }
 
@@ -581,10 +583,13 @@ private fun DrawScope.drawMark(mark: FormattingMark, layout: TextLayoutResult, s
     }
 }
 
-private val SELECTION_COLOR = Color(0x553399FF)
-private val FIND_COLOR = Color(0x66FFE600)
-private val SPELLING_COLOR = Color(0xFFE81123)
-private val GRAMMAR_COLOR = Color(0xFF2B579A)
+/** Colores de lo que se marca sobre la página, solo en pantalla (RF-064). */
+private class MarkColors(theme: Theme) {
+    val selection = theme.of(ThemePart.TEXT_SELECTION, PartColor.BACKGROUND).copy(alpha = 1 / 3f)
+    val found = theme.of(ThemePart.FOUND, PartColor.BACKGROUND).copy(alpha = 0.4f)
+    val spelling = theme.of(ThemePart.SPELLING, PartColor.BACKGROUND)
+    val grammar = theme.of(ThemePart.GRAMMAR, PartColor.BACKGROUND)
+}
 
 /** Dibuja [block] con el giro [turn] (texto de una forma girada, DOCX-013); sin giro, tal cual. */
 private inline fun DrawScope.turned(turn: Turn?, s: Float, block: DrawScope.() -> Unit) {
@@ -592,7 +597,7 @@ private inline fun DrawScope.turned(turn: Turn?, s: Float, block: DrawScope.() -
 }
 
 /** Selección (como en Word, un sombreado sobre el texto) y cursor parpadeante. */
-private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float) {
+private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayout, s: Float, marks: MarkColors) {
     overlay.tableHandle?.let { key -> drawTableHandle(layout, key, s) }
     overlay.equationFrame?.takeIf { it.page == page }?.let { f ->
         val pad = 2f
@@ -600,7 +605,7 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
         drawRect(Color(0xFF8A9BB5), Offset((f.x - pad) * s, (f.y - pad) * s), Size((f.width + 2 * pad) * s, (f.height + 2 * pad) * s), style = Stroke(maxOf(1f, 0.6f * s)))
     }
     overlay.equationCaret?.let { ec ->
-        for (r in ec.selection) if (r.page == page) drawRect(SELECTION_COLOR, Offset(r.x * s, r.y * s), Size(r.width * s, r.height * s))
+        for (r in ec.selection) if (r.page == page) drawRect(marks.selection, Offset(r.x * s, r.y * s), Size(r.width * s, r.height * s))
         val c = ec.caret
         if (ec.visible && c != null && c.page == page) {
             drawLine(Color.Black, Offset(c.x * s, c.y * s), Offset(c.x * s, (c.y + c.height) * s), maxOf(1.5f, 0.8f * s))
@@ -613,7 +618,7 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
     }
     val map = overlay.caretMap ?: return
     for (h in overlay.highlights) {
-        for (r in map.selectionRects(page, h)) turned(CaretMap.turnOf(r, 4), s) { drawRect(FIND_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s)) }
+        for (r in map.selectionRects(page, h)) turned(CaretMap.turnOf(r, 4), s) { drawRect(marks.found, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s)) }
     }
     // Subrayado del revisor, solo en pantalla (no se imprime ni se guarda, RF-034).
     for ((range, spelling) in overlay.proofMarks) {
@@ -636,11 +641,11 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
                     up = !up
                     x = nx
                 }
-                drawPath(path, SPELLING_COLOR, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
+                drawPath(path, marks.spelling, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
             } else {
                 // Doble línea azul.
-                drawLine(GRAMMAR_COLOR, Offset(x1, y - w), Offset(x2, y - w), w)
-                drawLine(GRAMMAR_COLOR, Offset(x1, y + w), Offset(x2, y + w), w)
+                drawLine(marks.grammar, Offset(x1, y - w), Offset(x2, y - w), w)
+                drawLine(marks.grammar, Offset(x1, y + w), Offset(x2, y + w), w)
             }
         }
     }
@@ -649,11 +654,11 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
     if (cells != null) {
         // Selección de celdas: cada celda entera, como en Word.
         for (b in layout.items) {
-            if (b is CellBox && b.firstParagraph in cells) drawRect(SELECTION_COLOR, Offset(b.x * s, b.y * s), Size(b.width * s, b.height * s))
+            if (b is CellBox && b.firstParagraph in cells) drawRect(marks.selection, Offset(b.x * s, b.y * s), Size(b.width * s, b.height * s))
         }
     } else {
         for (r in map.selectionRects(page, sel)) {
-            turned(CaretMap.turnOf(r, 4), s) { drawRect(SELECTION_COLOR, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s)) }
+            turned(CaretMap.turnOf(r, 4), s) { drawRect(marks.selection, Offset(r[0] * s, r[1] * s), Size(r[2] * s, r[3] * s)) }
         }
     }
     overlay.dropCaret?.let { pos ->

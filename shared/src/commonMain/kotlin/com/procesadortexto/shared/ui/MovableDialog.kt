@@ -1,5 +1,6 @@
 package com.procesadortexto.shared.ui
 
+import com.procesadortexto.shared.config.ThemePart
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -113,6 +114,9 @@ class PanelHost {
  * tiene su tamaño de siempre: las listas de alto fijo crecen lo mismo ([growingHeight]).
  */
 val LocalDialogGrowth = androidx.compose.runtime.compositionLocalOf<androidx.compose.ui.unit.Dp?> { null }
+
+/** Desplazamiento del cuadro que contiene esto, para volver arriba al cambiar de página dentro de él. */
+internal val LocalDialogScroll = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.foundation.ScrollState?> { null }
 
 /** Alto de una lista dentro de un cuadro: [base], más lo que el usuario haya agrandado el cuadro. */
 @Composable
@@ -246,7 +250,7 @@ private fun DialogPanel(
     pin: (@Composable () -> Unit)?,
     buttons: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
-) {
+) = Themed(ThemePart.DIALOGS) {
     var offset by offsetState
     val density = androidx.compose.ui.platform.LocalDensity.current
     val chosen = panelSize.chosen
@@ -280,9 +284,9 @@ private fun DialogPanel(
     ) {
         Column {
             // Barra de título: se arrastra para mover el cuadro.
-            Row(
+            Themed(ThemePart.DIALOG_TITLES) { Row(
                 Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .background(MaterialTheme.colorScheme.surface)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .pointerInput(Unit) {
                         detectDragGestures { change, drag ->
@@ -295,9 +299,9 @@ private fun DialogPanel(
             ) {
                 Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 pin?.invoke()
-            }
+            } }
             val scroll = rememberScrollState()
-            androidx.compose.runtime.CompositionLocalProvider(LocalDialogGrowth provides growth) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalDialogGrowth provides growth, LocalDialogScroll provides scroll) {
                 Column(
                     // Lo que se encoge en una pantalla baja es esto: el título y los botones se ven siempre.
                     (if (chosen == null) Modifier.weight(1f, fill = false).heightIn(max = 460.dp) else Modifier.weight(1f).fillMaxWidth())
@@ -311,7 +315,7 @@ private fun DialogPanel(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.End,
                 itemVerticalAlignment = Alignment.CenterVertically,
-            ) { buttons() }
+            ) { val row = this; Themed(ThemePart.DIALOG_BUTTONS) { row.buttons() } }
         }
     }
     val min = with(density) { androidx.compose.ui.geometry.Size(280.dp.toPx(), 180.dp.toPx()) }

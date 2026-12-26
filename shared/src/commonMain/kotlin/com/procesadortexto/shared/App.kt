@@ -35,8 +35,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.procesadortexto.shared.ui.DropdownMenu
+import com.procesadortexto.shared.ui.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -45,10 +45,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.PlainTooltip
+import com.procesadortexto.shared.ui.HintBubble
+import com.procesadortexto.shared.ui.AppTheme
+import com.procesadortexto.shared.ui.Themed
+import com.procesadortexto.shared.ui.of
+import com.procesadortexto.shared.config.PartColor
+import com.procesadortexto.shared.config.ThemePart
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -124,7 +127,7 @@ import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.AlertDialog
+import com.procesadortexto.shared.ui.AlertDialog
 import com.procesadortexto.shared.ui.VersionHistoryDialog
 import com.procesadortexto.shared.ui.VersionPreviewDialog
 
@@ -194,18 +197,23 @@ fun App(
 
     val ui = state.ui
     val uiFont = rememberUiFont(ui.font)
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    androidx.compose.runtime.SideEffect { state.systemDark = systemDark }
     if (editConfigFile != null) {
-        MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
+        AppTheme(state.theme, ui.font) {
             com.procesadortexto.shared.ui.ConfigFileEditor(state, editConfigFile, closeWindow)
         }
         return
     }
     val tabDrag = remember { com.procesadortexto.shared.ui.TabDrag() }
     val panelHost = remember { com.procesadortexto.shared.ui.PanelHost() }
-    MaterialTheme(colorScheme = if (ui.dark) darkColorScheme() else lightColorScheme()) {
+    AppTheme(state.theme, ui.font) {
         androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalPanelHost provides panelHost) {
         Surface(
             modifier = Modifier.fillMaxSize().onKeyEvent { state.onShortcut(it) },
+            // Lo que se ve detrás de las barras del sistema.
+            color = state.theme.of(ThemePart.TOP_BAR, PartColor.BACKGROUND),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             // RF-060: nada queda bajo la barra de estado ni la de navegación (salvo en pantalla completa,
             // donde las barras están ocultas y aparecen por encima al deslizar desde el borde).
@@ -255,8 +263,10 @@ fun App(
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalDensity provides androidx.compose.ui.unit.Density(baseDensity.density * ui.statusScale / 100f, baseDensity.fontScale),
                 ) {
-                    androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = ui.statusTextSize.sp, fontFamily = uiFont)) {
-                        if (vertical) VerticalStatusBar(state) else StatusBar(state)
+                    Themed(ThemePart.STATUS_BAR) {
+                        androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(fontSize = ui.statusTextSize.sp)) {
+                            if (vertical) VerticalStatusBar(state) else StatusBar(state)
+                        }
                     }
                 }
             }
@@ -314,15 +324,15 @@ fun App(
             ) {
                 val tabs = !state.viewing || shown.top
                 barsAt(BarSide.TOP, all = false, tabs = false)
-                if (state.findOpen) FindBar(state)
+                if (state.findOpen) Themed(ThemePart.FIND_BAR) { FindBar(state) }
                 if (tabs && ui.documentTabsSide == BarSide.TOP) com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag)
-                Banners(state)
+                Themed(ThemePart.NOTICES) { Column(Modifier.background(MaterialTheme.colorScheme.surface)) { Banners(state) } }
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     barsAt(BarSide.LEFT, all = false, tabs = tabs)
-                    if (ui.navigationPane && state.doc != null) NavigationPane(state)
+                    if (ui.navigationPane && state.doc != null) Themed(ThemePart.PANELS) { NavigationPane(state) }
                     if (state.viewing) com.procesadortexto.shared.ui.ReadingView(state, Modifier.weight(1f).fillMaxHeight())
                     else com.procesadortexto.shared.ui.DocumentPanes(state, tabDrag, Modifier.weight(1f).fillMaxHeight()) { DocumentArea(state, it) }
-                    if (ui.equationPane && state.doc != null && !state.viewing) EquationPane(state)
+                    if (ui.equationPane && state.doc != null && !state.viewing) Themed(ThemePart.PANELS) { EquationPane(state) }
                     barsAt(BarSide.RIGHT, all = false, tabs = tabs)
                 }
                 barsAt(BarSide.BOTTOM, all = false, tabs = tabs)
@@ -526,7 +536,7 @@ private fun Banners(state: AppState) {
                     }
                 } else if (link != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                        Text(it, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             link.first,
                             color = MaterialTheme.colorScheme.primary,
@@ -543,7 +553,7 @@ private fun Banners(state: AppState) {
                 } else androidx.compose.foundation.text.selection.SelectionContainer {
                     Text(
                         it,
-                        color = if (state.messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        color = if (state.messageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -579,13 +589,13 @@ private fun Banners(state: AppState) {
 }
 
 @Composable
-private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: () -> Unit, onClose: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Color(0xFFFFF8E1)).padding(horizontal = 12.dp)) {
+private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: () -> Unit, onClose: () -> Unit) = Themed(ThemePart.WARNINGS) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 summary,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF5D4037),
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -594,7 +604,7 @@ private fun Fold(summary: String, lines: List<String>, open: Boolean, onToggle: 
             TextButton(onClick = onToggle) { Text(if (open) "Ocultar" else "Ver", maxLines = 1, softWrap = false) }
             TextButton(onClick = onClose) { Text("✕", maxLines = 1) }
         }
-        if (open) for (l in lines) Text("• $l", style = MaterialTheme.typography.bodySmall, color = Color(0xFF5D4037))
+        if (open) for (l in lines) Text("• $l", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -652,8 +662,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
             }
         }
         val doc = state.doc
-        if (doc == null) {
-            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        if (doc == null) Themed(ThemePart.HOME) {
+            Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     if (state.busy) "Abriendo…" else "Crea un documento nuevo o abre un .docx para verlo y editarlo como en Word.",
                     style = MaterialTheme.typography.bodyLarge,
@@ -683,6 +693,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                                     Text(
                                         listOf(r.place, com.procesadortexto.shared.formatDateTime(r.time)).filter { it.isNotEmpty() }.joinToString("  ·  "),
                                         style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 // La x quita este documento de la lista, sin preguntar.
@@ -709,7 +720,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
             }
             val rulerShift = if (state.ui.ruler) RULER_HEIGHT_DP else 0f
             Column(Modifier.fillMaxSize()) {
-            if (state.ui.ruler) RulerBar(state, hScroll, state.viewportWidth, state.ui.dark)
+            if (state.ui.ruler) RulerBar(state, hScroll, state.viewportWidth)
             DocumentView(
                 pages = e.pages,
                 zoom = state.zoom,
@@ -776,7 +787,6 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 },
                 capturesTouch = state::capturesTouch,
                 pinchZoom = state.ui.touchMode,
-                dark = state.ui.dark,
                 hScroll = hScroll,
                 verticalScrollbar = state.ui.verticalScrollbar,
                 horizontalScrollbar = state.ui.horizontalScrollbar,
@@ -905,7 +915,7 @@ private fun StatusBar(state: AppState) {
     val fs = state.ui.statusTextSize.sp
     // La barra de abajo se desliza entera, y solo si no cabe en la ventana (Ocram, 2026-12-15).
     // El botón ☰ se queda fijo a la izquierda, tras una línea (RF-063).
-    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
     com.procesadortexto.shared.ui.MenuButton(state)
     com.procesadortexto.shared.ui.BarDivider(24.dp)
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
@@ -978,7 +988,7 @@ private fun VerticalStatusBar(state: AppState) {
     val fs = state.ui.statusTextSize.sp
     val center = androidx.compose.ui.text.style.TextAlign.Center
     Column(
-        Modifier.fillMaxHeight().width((state.ui.statusTextSize * 7f).dp).background(MaterialTheme.colorScheme.surfaceVariant),
+        Modifier.fillMaxHeight().width((state.ui.statusTextSize * 7f).dp).background(MaterialTheme.colorScheme.surface),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         com.procesadortexto.shared.ui.MenuButton(state)
@@ -1078,7 +1088,7 @@ private const val AUTOSAVE_MS = 30_000L
 private fun HintBox(text: String, content: @Composable () -> Unit) {
     androidx.compose.material3.TooltipBox(
         positionProvider = androidx.compose.material3.TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(text) } },
+        tooltip = { HintBubble { Text(text) } },
         state = androidx.compose.material3.rememberTooltipState(),
     ) { content() }
 }

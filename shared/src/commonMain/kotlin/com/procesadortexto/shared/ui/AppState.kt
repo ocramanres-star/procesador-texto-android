@@ -39,6 +39,8 @@ import com.procesadortexto.shared.config.Json
 import com.procesadortexto.shared.config.KeyChord
 import com.procesadortexto.shared.config.JsonText
 import com.procesadortexto.shared.config.ShortcutConfig
+import com.procesadortexto.shared.config.Theme
+import com.procesadortexto.shared.config.ThemesConfig
 import com.procesadortexto.shared.config.UiConfig
 import com.procesadortexto.shared.docx.BlankDocument
 import com.procesadortexto.shared.docx.DocxDocument
@@ -130,6 +132,17 @@ class AppState(
 
     /** Opciones que se están probando en el cuadro Opciones (se ven al momento; Cancelar las quita). */
     var uiPreview by mutableStateOf<UiConfig?>(null)
+
+    /** Si el sistema está en modo oscuro: lo dice la ventana al dibujarse. */
+    var systemDark by mutableStateOf(false)
+
+    /** Modo oscuro de la interfaz (RF-045), elegido o el del sistema. */
+    val dark: Boolean get() = if (ui.followSystem) systemDark else ui.dark
+
+    /** Temas (RF-064): los de temas.json o los que se están probando en Opciones. */
+    val themes: ThemesConfig get() = themesPreview ?: config.themes
+    var themesPreview by mutableStateOf<ThemesConfig?>(null)
+    val theme: Theme get() = themes.active(dark)
 
     /** Aumenta con cada aviso, para que el tiempo de un aviso repetido vuelva a empezar. */
     var messageId by mutableStateOf(0)
@@ -737,6 +750,22 @@ class AppState(
     fun previewUi(new: UiConfig?) {
         uiPreview = new
         InstanceRegistry.preview(this, new)
+    }
+
+    /** Vista previa de los temas en todas las ventanas (RF-064); null vuelve a los guardados. */
+    fun previewThemes(new: ThemesConfig?) {
+        themesPreview = new
+        InstanceRegistry.previewThemes(this, new)
+    }
+
+    /** Escribe temas.json (RF-064) y lo aplica en todas las ventanas. */
+    fun saveThemes(new: ThemesConfig) {
+        // Un archivo con un error al escribirlo a mano no se ha podido leer: guardarlo borraría los temas que tiene.
+        val broken = runCatching { storage.read(AppConfig.TEMAS)?.let { ThemesConfig.parse(Json.parse(it)) } }.exceptionOrNull()
+        if (broken != null) return show("No se han guardado los temas: temas.json tiene un error (${broken.message}). Corrígelo en Archivos de configuración.", true)
+        runCatching { storage.write(AppConfig.TEMAS, new.toJson()) }.onFailure { show("No se ha podido guardar temas.json: ${it.message}", true) }
+        loadConfig()
+        InstanceRegistry.configChanged(this)
     }
 
     /** Otra ventana ha elegido otra carpeta de configuración (RF-051). */
@@ -3166,7 +3195,7 @@ class AppState(
         m["verBarraHerramientas"] = CommandHandler(checked = { shownBars.tools }) { setBars(shownBars.copy(tools = !shownBars.tools)) }
         m["verBarraInferior"] = CommandHandler(checked = { shownBars.bottom }) { setBars(shownBars.copy(bottom = !shownBars.bottom)) }
         m["modoVisualizacion"] = CommandHandler(enabled = hasDoc, checked = { viewing }) { toggleViewMode() }
-        m["modoOscuro"] = CommandHandler(checked = { ui.dark }) { saveUi(ui.copy(dark = !ui.dark)) }
+        m["modoOscuro"] = CommandHandler(checked = { dark }) { saveUi(ui.copy(dark = !dark, followSystem = false)) }
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
         // Regla (RF-054): mostrarla u ocultarla no cambia el documento.
         m["regla"] = CommandHandler(checked = { ui.ruler }) { saveUi(ui.copy(ruler = !ui.ruler)) }

@@ -62,6 +62,8 @@ class AppConfig(
     val iconFiles: Map<String, ByteArray> = emptyMap(),
     /** Palabras añadidas al diccionario (RF-034, diccionario.json). */
     val userWords: Set<String> = emptySet(),
+    /** temas.json (RF-064). */
+    val themes: ThemesConfig = ThemesConfig(),
 ) {
     companion object {
         const val ATAJOS = "atajos.json"
@@ -69,6 +71,7 @@ class AppConfig(
         const val INTERFAZ = "interfaz.json"
         const val TECLADO = "teclado.json"
         const val ESTILOS = "estilos.json"
+        const val TEMAS = "temas.json"
 
         /** Carpeta de los iconos propios (RF-061), dentro de la de configuración. */
         const val ICONOS = "iconos"
@@ -82,6 +85,7 @@ class AppConfig(
                 Triple(ATAJOS, "Atajos de teclado de cada comando", Defaults.ATAJOS),
                 Triple(CINTA, "Pestañas, grupos y botones de la cinta", Defaults.CINTA),
                 Triple(INTERFAZ, "Apariencia y opciones (lo mismo que Archivo > Opciones)", Defaults.INTERFAZ),
+                Triple(TEMAS, "Temas propios y el elegido para el modo claro y el oscuro", Defaults.TEMAS),
                 Triple(TECLADO, "Distribuciones del teclado físico", Defaults.TECLADO),
                 Triple(ESTILOS, "Estilos iniciales y niveles de las listas", Defaults.ESTILOS),
                 Triple(EquationSymbolsConfig.FILE, "Símbolos y estructuras de las ecuaciones", EquationSymbolsConfig.DEFAULT_JSON),
@@ -138,6 +142,8 @@ class AppConfig(
             val keyboard = file(TECLADO, Defaults.TECLADO, KeyboardConfig::parse)
             val styles = file(ESTILOS, Defaults.ESTILOS, StylesConfig::parse)
             val symbols = file(EquationSymbolsConfig.FILE, EquationSymbolsConfig.DEFAULT_JSON, EquationSymbolsConfig::parse)
+            val themes = file(TEMAS, Defaults.TEMAS, ThemesConfig::parse)
+            errors += themes.problems.map { "$TEMAS: $it" }
             // Referencias a comandos que no existen: avisar, sin impedir arrancar (RNF-012).
             for (id in shortcuts.bindings.keys) if (id !in knownCommands) errors += "$ATAJOS: el comando \"$id\" no existe."
             for (id in ribbon.allCommands()) if (id !in knownCommands) errors += "$CINTA: el comando \"$id\" no existe."
@@ -154,7 +160,7 @@ class AppConfig(
                     emptySet()
                 }
             } ?: emptySet()
-            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, symbols, errors, storage.location, iconFiles, userWords)
+            return AppConfig(shortcuts, ribbon, ui, keyboard, styles, symbols, errors, storage.location, iconFiles, userWords, themes)
         }
     }
 }

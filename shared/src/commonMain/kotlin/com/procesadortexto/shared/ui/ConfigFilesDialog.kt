@@ -31,7 +31,7 @@ fun ConfigFilesDialog(state: AppState) {
     val close = { state.configFilesDialog = false }
     if (confirmRestore) ConfirmDialog(
         title = "Restaurar valores por defecto",
-        message = "Se sobrescribirán los ${AppConfig.FILES.size} archivos de configuración con los valores de fábrica. Se perderán los cambios hechos a mano en ellos (atajos, cinta, estilos…).",
+        message = "Se sobrescribirán los ${AppConfig.FILES.size} archivos de configuración con los valores de fábrica. Se perderán los cambios hechos a mano en ellos (atajos, cinta, estilos, temas propios…).",
         confirmLabel = "Restaurar",
         onConfirm = { confirmRestore = false; state.restoreConfigDefaults() },
         onDismiss = { confirmRestore = false },
@@ -49,7 +49,7 @@ fun ConfigFilesDialog(state: AppState) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(name, style = MaterialTheme.typography.bodyMedium)
-                        Text(what, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                        Text(what, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     // Editar en una ventana nueva (RF-051).
                     TextButton(enabled = InstanceRegistry.openWindow != null, onClick = { state.editConfigFile(name) }) { Text("Abrir", maxLines = 1) }
@@ -59,7 +59,7 @@ fun ConfigFilesDialog(state: AppState) {
         Text(
             "Abrir edita el archivo en una ventana nueva; al guardarlo, todas las ventanas lo aplican. " +
                 "Si lo cambias con otra app, pulsa Recargar configuración.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
             TextButton(onClick = { state.reloadConfig() }) { Text("Recargar configuración", maxLines = 1) }

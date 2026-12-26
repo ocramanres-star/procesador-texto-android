@@ -16,12 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,13 +65,13 @@ fun StylesDialog(state: AppState) {
                     val on = e.id == current?.id
                     Row(
                         Modifier.fillMaxWidth()
-                            .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                             .clickable { selected = e.id }
+                            .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(e.name, Modifier.weight(1f), maxLines = 1)
-                        if (e.inUse) Text("en uso  ", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        if (e.inUse) Text("en uso  ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(if (e.character) "a" else "¶", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                 }

@@ -214,6 +214,20 @@ internal object Defaults {
 
     val INTERFAZ = UiConfig().toJson()
 
+    val TEMAS = """
+{
+  // Temas de la interfaz (RF-064). Lo más cómodo es cambiarlos en Archivo > Opciones > Temas.
+  // De serie, claros: PiWord, Arena, Menta, Lavanda, Rosa. Oscuros: PiWord, Negro, Grafito, Bosque, Vino.
+  // El modo (claro, oscuro o como el sistema) está en interfaz.json, en "tema".
+  "temaClaro": "PiWord",
+  "temaOscuro": "PiWord",
+  // Los propios. Ejemplo; lo que no se ponga queda como en "original":
+  // { "nombre": "Mi tema", "modo": "claro", "original": "Arena", "colores": { "destacado": "#8A4B08" },
+  //   "partes": { "menus": { "fondo": "#FFFFFF", "texto": "#1B1F24", "fuente": "Carlito", "negrita": true, "cursiva": false, "subrayado": false, "tachado": false } } }
+  "temas": []
+}
+""".trimStart()
+
     val TECLADO = """
 {
   // Distribuciones de teclado (RF-024, RF-025). Cada tecla, por su posición física:

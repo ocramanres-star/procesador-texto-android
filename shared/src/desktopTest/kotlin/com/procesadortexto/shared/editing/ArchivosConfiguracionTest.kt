@@ -20,7 +20,7 @@ class ArchivosConfiguracionTest {
         storage.files[AppConfig.CINTA] = "esto no es json"
         assertTrue(AppConfig.load(storage, CommandCatalog.ids).errors.isNotEmpty())
         assertEquals(emptyList(), AppConfig.restoreDefaults(storage))
-        assertEquals(6, AppConfig.FILES.size)
+        assertEquals(7, AppConfig.FILES.size)
         for ((name, _, text) in AppConfig.FILES) assertEquals(text, storage.files[name], name)
         assertEquals(emptyList(), AppConfig.load(storage, CommandCatalog.ids).errors)
     }

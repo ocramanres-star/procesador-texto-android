@@ -57,8 +57,8 @@ fun VersionHistoryDialog(state: AppState) {
                 val isSel = v == selected
                 Row(
                     Modifier.fillMaxWidth()
-                        .background(if (isSel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
                         .clickable { selected = v }
+                        .background(if (isSel) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -96,7 +96,6 @@ fun VersionPreviewDialog(state: AppState, version: SavedVersion, editor: DocxEdi
             onZoomChange = { zoom = it },
             listState = list,
             modifier = Modifier.fillMaxWidth().height(growingHeight(520)),
-            dark = state.ui.dark,
         )
     }
 }

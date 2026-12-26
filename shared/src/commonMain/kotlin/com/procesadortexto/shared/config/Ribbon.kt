@@ -213,6 +213,8 @@ data class UiConfig(
     /** Tamaño de los iconos (letras como N, K, S) de los botones. */
     val iconSize: Float = 16f,
     val dark: Boolean = false,
+    /** Claro u oscuro según esté el sistema (RF-064); entonces [dark] no cuenta. */
+    val followSystem: Boolean = false,
     /** Modo táctil (RF-048): botones más grandes y teclado en pantalla. */
     val touchMode: Boolean = false,
     /** Copias del historial que se conservan por documento (RF-032, Opciones > Archivos). */
@@ -284,7 +286,7 @@ data class UiConfig(
             "tamanoTexto" to textSize,
             "tamanoBoton" to buttonSize,
             "tamanoIcono" to iconSize,
-            "tema" to if (dark) "oscuro" else "claro",
+            "tema" to if (followSystem) "sistema" else if (dark) "oscuro" else "claro",
             "modoTactil" to touchMode,
             "copiasHistorial" to historyVersions,
             "regla" to ruler,
@@ -343,7 +345,7 @@ data class UiConfig(
     /** Las opciones del cuadro Opciones como al instalar; lo demás (regla, recientes…) se conserva. */
     fun withDefaultOptions(): UiConfig {
         val d = UiConfig()
-        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
+        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, followSystem = d.followSystem, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
             historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
             verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode,
             textSide = d.textSide, toolFont = d.toolFont, groupNames = d.groupNames, groupNameSize = d.groupNameSize, groupFont = d.groupFont,
@@ -392,13 +394,14 @@ data class UiConfig(
             val iconSize = num("tamanoIcono", d.iconSize, 8f..48f)
             val buttonMode = mode("modoBotones", d.buttonMode)
             val tema = (o["tema"] ?: "claro").asText("\"tema\"")
-            if (tema != "claro" && tema != "oscuro") throw ConfigException("\"tema\" debe ser \"claro\" u \"oscuro\"")
+            if (tema !in listOf("claro", "oscuro", "sistema")) throw ConfigException("\"tema\" debe ser \"claro\", \"oscuro\" o \"sistema\"")
             return UiConfig(
                 font = (o["fuente"] ?: d.font).asText("\"fuente\""),
                 textSize = textSize,
                 buttonSize = buttonSize,
                 iconSize = iconSize,
                 dark = tema == "oscuro",
+                followSystem = tema == "sistema",
                 touchMode = (o["modoTactil"] ?: false) as? Boolean ?: throw ConfigException("\"modoTactil\" debe ser true o false"),
                 // "versionesHistorial" (antes, 50 por omisión) ya no se lee: ahora son 10 (Ocram, 2026-12-10).
                 historyVersions = num("copiasHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
