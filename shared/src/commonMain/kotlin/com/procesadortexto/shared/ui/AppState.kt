@@ -222,6 +222,11 @@ class AppState(
     /** Menú ☰ abierto: sigue abierto aunque su botón cambie de sitio al ocultar o girar la barra inferior. */
     var menuOpen by mutableStateOf(false)
 
+    /** Deja el botón ☰ suelto en [corner], también para las próximas veces que se oculte la barra inferior (RF-063). */
+    fun moveMenuButton(corner: com.procesadortexto.shared.config.Corner) {
+        if (ui.menuCorner != corner) saveUi(ui.copy(menuCorner = corner))
+    }
+
     /** Pide el foco para el documento (después de pulsar un botón de la cinta). */
     var focusRequests by mutableIntStateOf(0)
 

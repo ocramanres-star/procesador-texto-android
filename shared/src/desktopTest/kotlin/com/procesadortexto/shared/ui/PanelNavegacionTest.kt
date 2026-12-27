@@ -295,7 +295,8 @@ class PanelNavegacionTest {
                 frases.onFirst().performClick()
                 waitForIdle()
                 captura("movil-coincidencia-$w")
-                if (w == 360) assertTrue(antes.zip(desplazado()).any { (a, b) -> b < a }, "$antes ${desplazado()}")
+                // Al 100 % está más a la derecha de lo que se ve; ajustado al ancho de la ventana, más a la izquierda. En los dos casos, el documento se mueve hasta ella.
+                if (w == 360) assertTrue(desplazado().any { abs(it - 110f) < 3f || abs(it - 25f) < 3f }, "$antes ${desplazado()}")
             }
         }
     }

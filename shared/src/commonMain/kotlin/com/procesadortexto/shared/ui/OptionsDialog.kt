@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.procesadortexto.shared.config.AppConfig
 import com.procesadortexto.shared.config.BarSide
+import com.procesadortexto.shared.config.Corner
 import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.TextSide
 import com.procesadortexto.shared.config.Themes
@@ -358,6 +359,9 @@ private fun BottomBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
         Text("Arrastra cada elemento a su sitio o muévelo con las flechas. Con el dedo, mantén pulsado antes de arrastrar. Lo que va antes del hueco queda al principio de la barra, y lo demás, al final.", style = MaterialTheme.typography.bodySmall)
         ReorderList(ui.statusOrder, if (ui.touchMode) 44.dp else 32.dp, { it.label }) { preview(ui.copy(statusOrder = it)) }
         TextButton(enabled = ui.statusOrder != UiConfig().statusOrder, onClick = { preview(ui.copy(statusOrder = UiConfig().statusOrder)) }) { Text("Restaurar el orden original", maxLines = 1) }
+        ChipRow("Botón ☰ en la barra", listOf(false to "Al principio", true to "Al final"), ui.menuAtEnd) { preview(ui.copy(menuAtEnd = it)) }
+        ChipRow("Botón ☰ con la barra oculta", listOf<Pair<Corner?, String>>(null to "En la misma esquina") + Corner.entries.map { it to it.label }, ui.menuCorner) { preview(ui.copy(menuCorner = it)) }
+        Text("Con la barra oculta, también se lleva a otra esquina manteniéndolo pulsado y arrastrándolo.", style = MaterialTheme.typography.bodySmall)
     }
 }
 

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import com.procesadortexto.shared.config.BarSide
+import com.procesadortexto.shared.config.Corner
 import com.procesadortexto.shared.config.ThemePart
 
 /** Un sí o no de cada barra (RF-063): la superior, la de herramientas, la inferior y el panel de navegación (RF-017). */
@@ -81,7 +82,15 @@ class EdgeBars {
 
     /** Lo que ocupan, desde su sitio, las barras que han salido por cada lado, en píxeles. */
     internal val thickness = IntArray(BarSide.entries.size)
-    internal var cornerSize = IntSize.Zero
+
+    /** La ventana, a la que se refieren todos los sitios. */
+    internal var window by mutableStateOf<LayoutCoordinates?>(null)
+
+    /** Dónde está el botón suelto de la esquina, en píxeles de la ventana. */
+    internal var cornerPlace = Rect.Zero
+
+    /** El documento, entre las barras fijas y las franjas: en sus esquinas va el botón suelto. */
+    internal var area by mutableStateOf(Rect.Zero)
 
     /** Menús abiertos de las barras. */
     internal var openMenus = 0
@@ -157,6 +166,11 @@ class EdgeBars {
 
 val LocalEdgeBars = staticCompositionLocalOf<EdgeBars?> { null }
 
+/** Marca el sitio del documento: el botón suelto de la esquina se pone en él. */
+internal fun Modifier.documentArea(bars: EdgeBars) = onGloballyPositioned { at ->
+    bars.window?.takeIf { it.isAttached }?.let { bars.area = Rect(it.localPositionOf(at, Offset.Zero), at.size.toSize()) }
+}
+
 /** Mientras está en pantalla (un menú de una barra abierto), las barras que han salido no se van. */
 @Composable
 internal fun KeepBarsOpen() {
@@ -172,7 +186,7 @@ internal fun KeepBarsOpen() {
  * ([hidden]) y el puntero llega a su sitio; [touchEdge] es el grosor de ese sitio para el dedo.
  * [content] pone cada sitio, con la función que recibe, donde saldrán esas barras.
  * [penHover]: el lápiz también las saca al acercarse sin tocar.
- * [corner], si no es null, se ve abajo a la izquierda.
+ * [corner], si no es null, se ve en la esquina [cornerAt] de [EdgeBars.area].
  * En cada lado con barras sin fijar hay una barrita que dice dónde pulsar, como en PiExplorer: con [strips],
  * en una franja propia; si no, por encima del contenido. [names]: las barras que saca.
  */
@@ -187,6 +201,7 @@ internal fun EdgeBarsBox(
     names: (BarSide) -> String,
     barsAt: @Composable (BarSide) -> Unit,
     corner: (@Composable () -> Unit)?,
+    cornerAt: Corner,
     content: @Composable ColumnScope.(@Composable (BarSide) -> Unit) -> Unit,
 ) {
     val fingerEdge by rememberUpdatedState(touchEdge)
@@ -194,11 +209,10 @@ internal fun EdgeBarsBox(
     val hoverPen by rememberUpdatedState(penHover)
     val withStrips by rememberUpdatedState(strips)
     val hasCorner by rememberUpdatedState(corner != null)
-    var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var windowSize by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(hidden) { bars.hide(BarSide.entries.toSet() - hidden - setOfNotNull(bars.toolsCalled)) }
     Box(
-        modifier.onGloballyPositioned { window = it; windowSize = it.size }.pointerInput(bars) {
+        modifier.onGloballyPositioned { bars.window = it; windowSize = it.size }.pointerInput(bars) {
             awaitPointerEventScope {
                 while (true) {
                     // Paso inicial y sin consumir: el documento y las barras reciben lo mismo que siempre.
@@ -207,7 +221,7 @@ internal fun EdgeBarsBox(
                     val change = event.changes.firstOrNull() ?: continue
                     if (change.type == PointerType.Stylus && !change.pressed && !hoverPen) continue
                     // Sobre el botón suelto de la esquina no sale la barra de ese borde, que lo taparía al ir a pulsarlo.
-                    val onCorner = hasCorner && change.position.x < bars.cornerSize.width && change.position.y >= size.height - bars.cornerSize.height
+                    val onCorner = hasCorner && bars.cornerPlace.contains(change.position)
                     if (onCorner) continue
                     bars.pointerAt(
                         change.position, size, { (if (change.type == PointerType.Mouse) (if (withStrips) HANDLE_STRIP else EDGE) else fingerEdge(it)).toPx() },
@@ -226,13 +240,28 @@ internal fun EdgeBarsBox(
             Themed(ThemePart.TOOLS) {
                 Box(
                     (if (side.vertical) Modifier.fillMaxHeight().width(depth) else Modifier.fillMaxWidth().height(depth))
-                        .onGloballyPositioned { at -> window?.takeIf { it.isAttached }?.let { bars.places[side] = Rect(it.localPositionOf(at, Offset.Zero), at.size.toSize()) } }
+                        .onGloballyPositioned { at -> bars.window?.takeIf { it.isAttached }?.let { bars.places[side] = Rect(it.localPositionOf(at, Offset.Zero), at.size.toSize()) } }
                         .background(MaterialTheme.colorScheme.surface),
                     contentAlignment = Alignment.Center,
                 ) { if (strip) BarHandle(bars, side, names(side), MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
         Column(Modifier.fillMaxSize()) { content(place) }
+        // Antes que las barras que salen, que mientras están fuera pasan por encima de él.
+        if (corner != null) {
+            val margins = with(LocalDensity.current) {
+                val a = bars.area
+                val (w, h) = windowSize
+                fun gap(px: Float) = px.coerceAtLeast(0f).toDp()
+                if (a.isEmpty) PaddingValues() else PaddingValues(gap(a.left), gap(a.top), gap(w - a.right), gap(h - a.bottom))
+            }
+            val align = if (cornerAt.bottom) (if (cornerAt.right) Alignment.BottomEnd else Alignment.BottomStart) else if (cornerAt.right) Alignment.TopEnd else Alignment.TopStart
+            Box(
+                // A la derecha, sin tapar la barra de desplazamiento.
+                Modifier.align(align).padding(margins).padding(end = if (cornerAt.right) 8.dp else 0.dp)
+                    .onGloballyPositioned { at -> bars.window?.takeIf { it.isAttached }?.let { bars.cornerPlace = Rect(it.localPositionOf(at, Offset.Zero), at.size.toSize()) } },
+            ) { corner() }
+        }
         for (side in BarSide.entries) {
             val out = side in bars.shown && (side in hidden || side == bars.toolsCalled)
             if (!out && (strips || side !in hidden)) continue
@@ -265,7 +294,6 @@ internal fun EdgeBarsBox(
                 shadowElevation = 6.dp,
             ) { barsAt(side) }
         }
-        if (corner != null) Box(Modifier.align(Alignment.BottomStart).onSizeChanged { bars.cornerSize = it }) { corner() }
     }
 }
 

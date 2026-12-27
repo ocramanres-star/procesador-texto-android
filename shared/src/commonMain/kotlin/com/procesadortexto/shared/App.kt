@@ -115,6 +115,7 @@ import com.procesadortexto.shared.ui.OptionsDialog
 import com.procesadortexto.shared.ui.Overlay
 import com.procesadortexto.shared.ui.PT_TO_DP
 import com.procesadortexto.shared.ui.Ribbon
+import com.procesadortexto.shared.ui.documentArea
 import com.procesadortexto.shared.ui.mouseScroll
 import com.procesadortexto.shared.config.BarSide
 import com.procesadortexto.shared.config.StatusItem
@@ -344,14 +345,17 @@ fun App(
                 names = { side -> sideBars.getValue(side).filter { it.auto }.joinToString { it.name } },
                 barsAt = { side -> ComingBars(side) },
                 // El botón ☰ está siempre a la vista (Ocram, 2026-12-27): sin la barra inferior, suelto en la esquina.
-                corner = if (!shown.bottom && !(auto.bottom && ui.bottomBarSide in bars.shown)) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
+                corner = if (!shown.bottom && !(auto.bottom && ui.bottomBarSide in bars.shown)) { { com.procesadortexto.shared.ui.FloatingMenuButton(state, bars) } } else null,
+                cornerAt = ui.menuCorner ?: com.procesadortexto.shared.config.Corner.ofBar(ui.bottomBarSide, ui.menuAtEnd),
             ) { place ->
                 FixedBars(BarSide.TOP, place)
                 Themed(ThemePart.NOTICES) { Column(Modifier.background(MaterialTheme.colorScheme.surface)) { Banners(state) } }
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     FixedBars(BarSide.LEFT, place)
-                    if (state.viewing) com.procesadortexto.shared.ui.ReadingView(state, Modifier.weight(1f).fillMaxHeight())
-                    else com.procesadortexto.shared.ui.DocumentPanes(state, tabDrag, Modifier.weight(1f).fillMaxHeight()) { DocumentArea(state, it) }
+                    Box(Modifier.weight(1f).fillMaxHeight().documentArea(bars)) {
+                        if (state.viewing) com.procesadortexto.shared.ui.ReadingView(state, Modifier.fillMaxSize())
+                        else com.procesadortexto.shared.ui.DocumentPanes(state, tabDrag, Modifier.fillMaxSize()) { DocumentArea(state, it) }
+                    }
                     if (ui.equationPane && state.doc != null && !state.viewing) Themed(ThemePart.PANELS) { EquationPane(state) }
                     FixedBars(BarSide.RIGHT, place)
                 }
@@ -950,10 +954,13 @@ private const val MENU_SEPARATOR = "__separador__"
 private fun StatusBar(state: AppState) {
     val (start, end) = statusParts(state)
     // La barra de abajo se desliza entera, y solo si no cabe en la ventana (Ocram, 2026-12-15).
-    // El botón ☰ se queda fijo a la izquierda, tras una línea (RF-063).
+    // El botón ☰ se queda fijo al principio o al final, tras una línea, sin deslizarse con lo demás (RF-063).
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
-        com.procesadortexto.shared.ui.MenuButton(state)
-        com.procesadortexto.shared.ui.BarDivider(24.dp)
+        val atEnd = state.ui.menuAtEnd
+        if (!atEnd) {
+            com.procesadortexto.shared.ui.MenuButton(state, Modifier.padding(start = 6.dp))
+            com.procesadortexto.shared.ui.BarDivider(24.dp)
+        }
         BoxWithConstraints(Modifier.weight(1f)) {
             val full = maxWidth
             Row(
@@ -966,12 +973,16 @@ private fun StatusBar(state: AppState) {
                 }
             }
         }
+        if (atEnd) {
+            com.procesadortexto.shared.ui.BarDivider(24.dp)
+            com.procesadortexto.shared.ui.MenuButton(state, Modifier.padding(end = 6.dp))
+        }
     }
 }
 
 /**
  * La barra inferior puesta a un lado (RF-061): lo mismo, de arriba abajo. El botón ☰ se queda fijo
- * arriba, y el deslizador del zoom va en vertical.
+ * arriba o abajo, y el deslizador del zoom va en vertical.
  */
 @Composable
 private fun VerticalStatusBar(state: AppState) {
@@ -980,8 +991,11 @@ private fun VerticalStatusBar(state: AppState) {
         Modifier.fillMaxHeight().width((state.ui.statusTextSize * 7f).dp).background(MaterialTheme.colorScheme.surface),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        com.procesadortexto.shared.ui.MenuButton(state)
-        com.procesadortexto.shared.ui.BarLine()
+        val atEnd = state.ui.menuAtEnd
+        if (!atEnd) {
+            com.procesadortexto.shared.ui.MenuButton(state)
+            com.procesadortexto.shared.ui.BarLine()
+        }
         BoxWithConstraints(Modifier.weight(1f)) {
             val full = maxHeight
             Column(
@@ -1002,6 +1016,10 @@ private fun VerticalStatusBar(state: AppState) {
                     )
                 }
             }
+        }
+        if (atEnd) {
+            com.procesadortexto.shared.ui.BarLine()
+            com.procesadortexto.shared.ui.MenuButton(state)
         }
     }
 }

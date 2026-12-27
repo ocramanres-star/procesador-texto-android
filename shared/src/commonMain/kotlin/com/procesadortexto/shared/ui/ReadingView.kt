@@ -1,5 +1,14 @@
 package com.procesadortexto.shared.ui
 
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import com.procesadortexto.shared.config.Corner
+import kotlin.math.roundToInt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -88,9 +97,9 @@ internal fun ReadingView(state: AppState, modifier: Modifier) {
 
 /** Botón ☰ de la barra inferior (RF-063) con su menú: barras, modo visualización e índice. */
 @Composable
-internal fun MenuButton(state: AppState, size: Dp = if (state.ui.touchMode) 44.dp else 32.dp) {
+internal fun MenuButton(state: AppState, modifier: Modifier = Modifier, size: Dp = if (state.ui.touchMode) 44.dp else 32.dp) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Box(Modifier.padding(start = 6.dp)) {
+    Box(modifier) {
         Box(
             Modifier.size(size).clip(RoundedCornerShape(4.dp)).clickable { state.menuOpen = true }.semantics { contentDescription = "Menú" },
             contentAlignment = Alignment.Center,
@@ -110,11 +119,52 @@ internal fun MenuButton(state: AppState, size: Dp = if (state.ui.touchMode) 44.d
     }
 }
 
-/** El botón ☰ suelto sobre el documento, cuando la barra inferior no está a la vista. */
+/**
+ * El botón ☰ suelto sobre el documento, cuando la barra inferior no está a la vista. Con una pulsación
+ * larga se arrastra y, al soltarlo, se queda en la esquina más cercana, también las próximas veces.
+ */
 @Composable
-internal fun FloatingMenuButton(state: AppState) {
-    Surface(Modifier.padding(10.dp), shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f), shadowElevation = 4.dp) {
-        Box(Modifier.padding(end = 6.dp)) { MenuButton(state) }
+internal fun FloatingMenuButton(state: AppState, bars: EdgeBars) {
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    var held by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    Surface(
+        Modifier.offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }.padding(10.dp).pointerInput(state) {
+            // En el paso inicial, antes que el botón: tras la pulsación larga, soltarlo no abre el menú.
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val short = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed || (c.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                    }
+                    true
+                }
+                if (short != null) return@awaitEachGesture
+                held = true
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                try {
+                    while (true) {
+                        val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                        drag += c.positionChange()
+                        c.consume()
+                        if (c.pressed) continue
+                        // La esquina del cuarto del documento en el que se suelta.
+                        val at = bars.cornerPlace.center + drag
+                        if (drag.getDistance() > viewConfiguration.touchSlop && !bars.area.isEmpty) state.moveMenuButton(Corner.of(right = at.x > bars.area.center.x, bottom = at.y > bars.area.center.y))
+                        break
+                    }
+                } finally {
+                    drag = Offset.Zero
+                    held = false
+                }
+            }
+        },
+        shape = RoundedCornerShape(8.dp),
+        color = if (held) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+        shadowElevation = if (held) 10.dp else 4.dp,
+    ) {
+        Box(Modifier.padding(horizontal = 6.dp)) { MenuButton(state) }
     }
 }
 

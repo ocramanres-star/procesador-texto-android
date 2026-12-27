@@ -349,4 +349,100 @@ class MenuVisualizacionTest {
         m.inputDevices(true)
         assertTrue(m.ui.touchMode)
     }
+
+    private fun ComposeUiTest.sitioMenu() = onNodeWithContentDescription("Menú").fetchSemanticsNode().boundsInRoot
+
+    private fun ComposeUiTest.foto(name: String) {
+        System.getenv("CAPTURAR_OPCIONES")?.let { javax.imageio.ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", java.io.File(it, "$name.png")) }
+    }
+
+    /** El botón ☰, al principio o al final de la barra, siempre a la vista aunque la barra no quepa (Ocram, 2026-12-27). */
+    @Test
+    fun elMenuAlPrincipioOAlFinalDeLaBarra() {
+        for ((w, h) in listOf(1280 to 800, 360 to 740)) for (side in BarSide.entries) for (final in listOf(false, true)) runDesktopComposeUiTest(w, h) {
+            val storage = MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"posicionBarraInferior\": \"${side.id}\", \"menuAlFinal\": $final, \"tamanoBarraInferior\": 150, \"tamanoTextoBarraInferior\": 24 }" }
+            abrir("lado$w$side$final.docx", storage)
+            val r = sitioMenu()
+            foto("menu-barra-$w-$side-$final")
+            assertTrue(r.left >= 0 && r.top >= 0 && r.right <= w && r.bottom <= h && r.width >= 32f, "$r")
+            val corner = com.procesadortexto.shared.config.Corner.ofBar(side, final)
+            // En el borde de la barra, sin contar las demás barras fijas del mismo lado.
+            if (side.vertical) assertEquals(corner.bottom, r.center.y > h / 2, "$side $final $r")
+            else assertEquals(corner.right, r.center.x > w / 2, "$side $final $r")
+            // Al ocultar la barra, sigue en la misma esquina.
+            onNodeWithContentDescription("Menú").performClick()
+            onNodeWithText("Ver barra inferior").performScrollTo().performClick()
+            waitForIdle()
+            val suelto = sitioMenu()
+            foto("menu-suelto-$w-$side-$final")
+            assertEquals(corner.right to corner.bottom, (suelto.center.x > w / 2) to (suelto.center.y > h / 2), "$side $final $suelto")
+        }
+    }
+
+    /** Con la pulsación larga, el botón suelto va a la esquina donde se suelta, y ahí sigue la próxima vez. */
+    @Test
+    fun arrastrarElBotonSuelto() = runDesktopComposeUiTest(1280, 800) {
+        val storage = MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"modoTactil\": true, \"barraInferior\": false, \"barraInferiorFija\": true }" }
+        abrir("arrastrar.docx", storage)
+        val root = onAllNodes(isRoot()).onFirst()
+        assertTrue(sitioMenu().center.let { it.x < 640 && it.y > 400 })
+        // Un arrastre sin mantener pulsado no lo mueve.
+        val abajo = sitioMenu()
+        root.performTouchInput { swipe(abajo.center, Offset(1000f, 200f), 100) }
+        waitForIdle()
+        assertEquals(abajo, sitioMenu())
+        for ((destino, id) in listOf(Offset(900f, 250f) to "arribaDerecha", Offset(1100f, 600f) to "abajoDerecha", Offset(300f, 200f) to "arribaIzquierda")) {
+            val desde = sitioMenu().center
+            root.performTouchInput {
+                down(desde)
+                advanceEventTime(800)
+                moveTo(desde + (destino - desde) / 2f)
+                moveTo(destino)
+            }
+            waitForIdle()
+            foto("menu-arrastre-$id")
+            root.performTouchInput { up() }
+            waitForIdle()
+            onNodeWithText("Ver barra inferior").assertDoesNotExist()
+            val r = sitioMenu().center
+            assertEquals(id, com.procesadortexto.shared.config.Corner.of(r.x > 640, r.y > 400).id)
+            assertTrue(Regex("\"esquinaMenu\"\\s*:\\s*\"$id\"").containsMatchIn(storage.files["interfaz.json"]!!))
+            foto("menu-$id")
+        }
+        // Después, un toque sigue abriendo el menú. Al enseñar la barra vuelve a ella, y al ocultarla, a su esquina.
+        val esquina = sitioMenu()
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Ver barra inferior").performClick()
+        waitForIdle()
+        assertTrue(sitioMenu().center.y > 700)
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Ver barra inferior").performClick()
+        waitForIdle()
+        assertEquals(esquina, sitioMenu())
+    }
+
+    /** Una pulsación larga sin mover no abre el menú ni lo cambia de sitio. */
+    @Test
+    fun pulsacionLargaSinMover() = runDesktopComposeUiTest(1280, 800) {
+        abrir("larga.docx", MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"barraInferior\": false, \"barraInferiorFija\": true }" })
+        val antes = sitioMenu()
+        onNodeWithContentDescription("Menú").performMouseInput { moveTo(center); press() }
+        mainClock.advanceTimeBy(900)
+        waitForIdle()
+        onNodeWithContentDescription("Menú").performMouseInput { release() }
+        waitForIdle()
+        onNodeWithText("Ver barra inferior").assertDoesNotExist()
+        assertEquals(antes, sitioMenu())
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Ver barra inferior").assertExists()
+    }
+
+    @Test
+    fun esquinaMenuEnInterfazJson() {
+        fun leer(t: String) = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(t))
+        assertNull(leer("{}").menuCorner)
+        assertNull(leer("{ \"esquinaMenu\": \"barra\" }").menuCorner)
+        assertEquals(com.procesadortexto.shared.config.Corner.TOP_RIGHT, leer("{ \"esquinaMenu\": \"arribaDerecha\" }").menuCorner)
+        kotlin.test.assertFailsWith<com.procesadortexto.shared.config.ConfigException> { leer("{ \"esquinaMenu\": \"centro\" }") }
+    }
 }

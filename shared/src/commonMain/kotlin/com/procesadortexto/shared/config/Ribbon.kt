@@ -206,7 +206,23 @@ enum class BarSide(val id: String) {
         }
 }
 
-/** Lo que hay en la barra inferior, en su orden de serie; el botón ☰ va aparte, siempre el primero (RF-063). */
+/** Una esquina del documento, para el botón ☰ suelto (RF-063). */
+enum class Corner(val id: String, val label: String, val right: Boolean, val bottom: Boolean) {
+    TOP_LEFT("arribaIzquierda", "Arriba a la izquierda", false, false),
+    TOP_RIGHT("arribaDerecha", "Arriba a la derecha", true, false),
+    BOTTOM_LEFT("abajoIzquierda", "Abajo a la izquierda", false, true),
+    BOTTOM_RIGHT("abajoDerecha", "Abajo a la derecha", true, true);
+
+    companion object {
+        fun of(right: Boolean, bottom: Boolean) = entries.first { it.right == right && it.bottom == bottom }
+
+        /** La del principio o el final ([atEnd]) de una barra puesta en [side]. */
+        fun ofBar(side: BarSide, atEnd: Boolean) =
+            if (side.vertical) of(right = side == BarSide.RIGHT, bottom = atEnd) else of(right = atEnd, bottom = side == BarSide.BOTTOM)
+    }
+}
+
+/** Lo que hay en la barra inferior, en su orden de serie; el botón ☰ va aparte, al principio o al final (RF-063). */
 enum class StatusItem(val id: String, val label: String) {
     PAGE("pagina", "Página actual"),
     WORDS("palabras", "Número de palabras"),
@@ -272,6 +288,10 @@ data class UiConfig(
     val statusTextSize: Float = 14f,
     /** Lo que hay en la barra inferior, en orden; lo de antes de [StatusItem.SPACE] va al principio y lo demás, al final. */
     val statusOrder: List<StatusItem> = StatusItem.entries,
+    /** El botón ☰ va al final de la barra inferior en lugar de al principio (RF-063). */
+    val menuAtEnd: Boolean = false,
+    /** Esquina del botón ☰ con la barra inferior oculta; null: la del lado de la barra en el que está. */
+    val menuCorner: Corner? = null,
     /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
     val verticalScrollbar: Boolean = true,
     val horizontalScrollbar: Boolean = true,
@@ -347,6 +367,8 @@ data class UiConfig(
             "tamanoBarraInferior" to statusScale,
             "tamanoTextoBarraInferior" to statusTextSize,
             "ordenBarraInferior" to statusOrder.map { it.id },
+            "menuAlFinal" to menuAtEnd,
+            "esquinaMenu" to (menuCorner?.id ?: MENU_IN_BAR),
             "barraDesplazamientoVertical" to verticalScrollbar,
             "barraDesplazamientoHorizontal" to horizontalScrollbar,
             "barraSuperior" to topBar,
@@ -399,7 +421,7 @@ data class UiConfig(
     fun withDefaultOptions(): UiConfig {
         val d = UiConfig()
         return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, followSystem = d.followSystem, touchMode = d.touchMode, autoTouchMode = d.autoTouchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
-            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize, statusOrder = d.statusOrder,
+            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize, statusOrder = d.statusOrder, menuAtEnd = d.menuAtEnd, menuCorner = d.menuCorner,
             verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode,
             textSide = d.textSide, toolFont = d.toolFont, groupNames = d.groupNames, groupNameSize = d.groupNameSize, groupFont = d.groupFont,
             topScale = d.topScale, topTextSize = d.topTextSize, topButtonSize = d.topButtonSize, topIconSize = d.topIconSize, topFont = d.topFont,
@@ -493,6 +515,11 @@ data class UiConfig(
                 ribbonScale = scale,
                 statusScale = num("tamanoBarraInferior", d.statusScale, 50f..200f),
                 statusTextSize = num("tamanoTextoBarraInferior", d.statusTextSize, 8f..28f),
+                menuAtEnd = (o["menuAlFinal"] ?: d.menuAtEnd) as? Boolean ?: throw ConfigException("\"menuAlFinal\" debe ser true o false"),
+                menuCorner = (o["esquinaMenu"] ?: MENU_IN_BAR).let { v ->
+                    if (v == MENU_IN_BAR) null else Corner.entries.firstOrNull { it.id == v }
+                        ?: throw ConfigException("\"esquinaMenu\" debe ser uno de: $MENU_IN_BAR, ${Corner.entries.joinToString(", ") { it.id }}")
+                },
                 // Lo que falte en la lista va al final: nada desaparece de la barra.
                 statusOrder = ((o["ordenBarraInferior"] ?: emptyList<Any?>()).asList("\"ordenBarraInferior\"").map { v ->
                     StatusItem.entries.firstOrNull { it.id == v }
@@ -534,3 +561,6 @@ data class UiConfig(
         }
     }
 }
+
+/** Valor de "esquinaMenu": sin la barra inferior, el botón ☰ se queda en la esquina en la que estaba. */
+private const val MENU_IN_BAR = "barra"
