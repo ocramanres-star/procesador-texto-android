@@ -46,9 +46,6 @@ import com.procesadortexto.shared.config.PartColor
 import com.procesadortexto.shared.config.ThemePart
 import com.procesadortexto.shared.rememberUiFont
 
-/** Una ventana más estrecha (un teléfono en vertical) no deja sitio a un lado para buscar y ver el documento. */
-internal val NARROW_WINDOW = 600.dp
-
 /** Lo que mide como mínimo la lista de resultados o de títulos; si no cabe, se desplaza el panel entero. */
 private val MIN_LIST = 96.dp
 

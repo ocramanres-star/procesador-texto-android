@@ -74,7 +74,7 @@ data class FindSnippet(val before: String, val match: String, val after: String)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FindControls(state: AppState, width: Dp) {
-    val wide = width >= NARROW_WINDOW
+    val wide = width >= WIDE_PANEL
     // En un teléfono, los botones van junto al recuadro para dejar sitio a los resultados.
     val beside = width >= BESIDE_WIDTH
     val focus = remember { FocusRequester() }
@@ -203,3 +203,6 @@ internal fun FindResults(state: AppState, modifier: Modifier) {
         }
     }
 }
+
+/** Desde este ancho, con el panel arriba o abajo, los controles de buscar van en una línea. */
+private val WIDE_PANEL = 600.dp

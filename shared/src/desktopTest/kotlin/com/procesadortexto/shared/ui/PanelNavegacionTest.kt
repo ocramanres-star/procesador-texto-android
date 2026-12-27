@@ -250,7 +250,26 @@ class PanelNavegacionTest {
         onNode(hasText("Segunda parte") and hasClickAction()).assertExists()
     }
 
-    /** En un teléfono, buscar no tapa el documento: el panel va arriba; de lado, se llega a los resultados. */
+    /** Al buscar y al cerrar la búsqueda, el panel sigue en su sitio y con su tamaño (Ocram, 2026-12-27). */
+    @Test
+    fun buscarNoMueveElPanel() {
+        for ((w, h) in listOf(1280 to 800, 800 to 1280, 590 to 900, 360 to 740)) for (side in BarSide.entries) runDesktopComposeUiTest(w, h) {
+            abrir("sitio$w$side.docx", UiConfig(navigationPane = true, navigationSide = side))
+            fun panel(cerrar: String) = onNodeWithContentDescription(cerrar).sitio().let { Offset(it.right, it.top) }
+            val antes = panel("Ocultar el panel de navegación")
+            onNodeWithContentDescription("Buscar en el documento").performClick()
+            waitForIdle()
+            onNode(hasSetTextAction() and hasText("Buscar")).performTextInput("faro")
+            waitForIdle()
+            if (side == BarSide.LEFT) captura("buscar-sitio-$w")
+            assertEquals(antes, panel("Cerrar la búsqueda"), "buscando, $side en $w")
+            onNodeWithContentDescription("Cerrar la búsqueda").performClick()
+            waitForIdle()
+            assertEquals(antes, panel("Ocultar el panel de navegación"), "al cerrar, $side en $w")
+        }
+    }
+
+    /** En un teléfono, se busca en el panel, en su lado, y se llega a los resultados. */
     @Test
     fun buscarEnUnTelefono() {
         for ((w, h) in listOf(360 to 740, 740 to 340)) runDesktopComposeUiTest(w, h) {
@@ -269,6 +288,14 @@ class PanelNavegacionTest {
                 waitForIdle()
                 captura("movil-resultados-$w")
                 frases.onFirst().assertIsDisplayed()
+                // Al pulsar un resultado, la coincidencia queda a la vista también a lo ancho.
+                val eje = androidx.compose.ui.semantics.SemanticsProperties.HorizontalScrollAxisRange
+                fun desplazado() = onAllNodes(SemanticsMatcher.keyIsDefined(eje)).fetchSemanticsNodes().map { it.config[eje].value() }
+                val antes = desplazado()
+                frases.onFirst().performClick()
+                waitForIdle()
+                captura("movil-coincidencia-$w")
+                if (w == 360) assertTrue(antes.zip(desplazado()).any { (a, b) -> b < a }, "$antes ${desplazado()}")
             }
         }
     }

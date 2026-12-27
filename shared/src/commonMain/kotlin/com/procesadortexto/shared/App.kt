@@ -287,10 +287,7 @@ fun App(
             }
             androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalEdgeBars provides bars) {
             val auto = state.autoBars
-            // Mientras se busca, el panel está fijo (RF-013), y arriba si a un lado no dejaría ver el documento.
-            val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
-            val narrow = with(baseDensity) { window.width.toDp() } < com.procesadortexto.shared.ui.NARROW_WINDOW
-            val panelSide = if ((state.findOpen || state.titlesAfterFind) && narrow && ui.navigationSide.vertical) BarSide.TOP else ui.navigationSide
+            // Mientras se busca, el panel está fijo, siempre en su lado y con su tamaño (RF-013, Ocram 2026-12-27).
             val panelOpen = state.findOpen || state.titlesAfterFind || shown.navigation
             val tabsFixed = !state.viewing || shown.top
 
@@ -302,7 +299,7 @@ fun App(
                 val documents = SideBar("documentos abiertos", tabsFixed, !tabsFixed, repeats = false) { com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag) }.takeIf { ui.documentTabsSide == side }
                 val panel = SideBar("panel de navegación", panelOpen, !panelOpen && auto.navigation, repeats = false) {
                     Themed(ThemePart.PANELS) { NavigationPane(state, side) }
-                }.takeIf { panelSide == side && state.doc != null }
+                }.takeIf { ui.navigationSide == side && state.doc != null }
                 // La de herramientas, siempre más cerca del documento que la superior. La inferior queda detrás de ellas
                 // por la izquierda y por arriba, y la más pegada al borde por abajo y por la derecha.
                 val outer = if (side == BarSide.BOTTOM || side == BarSide.RIGHT) listOf(status, top, tools) else listOf(top, tools, status)
@@ -678,6 +675,15 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
         } else if (info.viewportSize.height > 0) {
             state.listState.scrollToItem(placed.page, (top - info.viewportSize.height / 2).roundToInt().coerceAtLeast(0))
         }
+        // Con el panel a un lado de una ventana estrecha, la coincidencia puede quedar fuera por la izquierda o la derecha (RF-013).
+        val scroll = (state.doc ?: return@LaunchedEffect).horizontalScroll
+        if (!state.findOpen || e.selection.isCollapsed || scroll.maxValue <= 0) return@LaunchedEffect
+        val rects = state.caretMap?.selectionRects(placed.page, e.selection)?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        val viewport = state.viewportWidth * density.density
+        val pageLeft = (viewport + scroll.maxValue - (e.pages.getOrNull(placed.page)?.width ?: return@LaunchedEffect) * pxPerPt) / 2
+        val left = pageLeft + rects.minOf { it[0] } * pxPerPt
+        val right = pageLeft + rects.maxOf { it[0] + it[2] } * pxPerPt
+        if (left < scroll.value || right > scroll.value + viewport) scroll.scrollTo(((left + right - viewport) / 2).roundToInt().coerceIn(0, scroll.maxValue))
     }
 
     BoxWithConstraints(modifier) {
