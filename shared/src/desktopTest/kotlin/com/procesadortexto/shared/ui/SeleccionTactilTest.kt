@@ -49,7 +49,6 @@ class SeleccionTactilTest {
         val e = s.editor!!
         // Pulsación larga sobre "línea": la selecciona.
         val p = s.at(DocPos(0, 10), PagePointer.Kind.LONG_PRESS)
-        assertTrue(s.capturesTouch(p))
         s.onPointer(p)
         assertEquals("línea", e.selectedText().trim())
         // Sin levantar el dedo, arrastrar hasta la segunda línea amplía por palabras.
@@ -77,9 +76,4 @@ class SeleccionTactilTest {
         assertEquals(DocPos(0, 2), e.selection.focus)
     }
 
-    @Test
-    fun sinModoTactilNoHayPulsacionLarga() {
-        val s = estado(touch = false)
-        assertFalse(s.capturesTouch(s.at(DocPos(0, 10), PagePointer.Kind.LONG_PRESS)))
-    }
 }

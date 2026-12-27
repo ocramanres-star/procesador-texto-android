@@ -67,7 +67,7 @@ internal fun ReadingView(state: AppState, modifier: Modifier) {
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (event.type != PointerEventType.Scroll || !event.keyboardModifiers.isCtrlPressed) continue
+                    if (event.type != PointerEventType.Scroll || !event.keyboardModifiers.isCtrlPressed || !state.ui.controls.mouse.wheelZoom) continue
                     val delta = event.changes.sumOf { it.scrollDelta.y.toDouble() }
                     if (delta != 0.0) state.shownZoom = (state.shownZoom * if (delta < 0) 1.1f else 1f / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM)
                     event.changes.forEach { it.consume() }
@@ -122,7 +122,7 @@ internal fun FloatingMenuButton(state: AppState) {
 private fun MainMenu(state: AppState, onClose: () -> Unit) {
     DropdownMenu(expanded = true, onDismissRequest = onClose) {
         @Composable
-        fun option(command: String, label: String) {
+        fun option(command: String, label: String, pin: String? = null) {
             val h = state.handlers.getValue(command)
             val shortcut = state.config.shortcuts.label(command)
             DropdownMenuItem(
@@ -134,6 +134,7 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
                         MenuIcon(state, command, 20.dp)
                     }
                 },
+                trailingIcon = pin?.let { { BarPin(state, it, label.removePrefix("Ver ")) } },
                 enabled = h.enabled(),
                 onClick = {
                     onClose()
@@ -141,9 +142,9 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
                 },
             )
         }
-        option("verBarraSuperior", "Ver barra superior")
-        option("verBarraHerramientas", "Ver barra de herramientas")
-        option("verBarraInferior", "Ver barra inferior")
+        option("verBarraSuperior", "Ver barra superior", pin = "fijarBarraSuperior")
+        option("verBarraHerramientas", "Ver barra de herramientas", pin = "fijarBarraHerramientas")
+        option("verBarraInferior", "Ver barra inferior", pin = "fijarBarraInferior")
         HorizontalDivider()
         option("modoVisualizacion", "Modo visualización")
         HorizontalDivider()
@@ -179,4 +180,21 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * Pin a la derecha de cada "Ver barra…" del menú ☰ (Ocram, 2026-12-27): puesto, la barra se queda
+ * fija; quitado, sale al llevar el ratón a su lado de la ventana o al pulsarlo. No cierra el menú.
+ */
+@Composable
+private fun BarPin(state: AppState, command: String, bar: String) {
+    val h = state.handlers.getValue(command)
+    val pinned = h.checked() == true
+    val enabled = h.enabled()
+    val color = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).clickable(enabled = enabled) { state.run(command) }
+            .semantics { contentDescription = "Pin de la $bar: " + if (pinned) "fija" else "sale al pasar el ratón o pulsar" },
+        contentAlignment = Alignment.Center,
+    ) { PinIcon(pinned, if (enabled) color else color.copy(alpha = 0.35f)) }
 }

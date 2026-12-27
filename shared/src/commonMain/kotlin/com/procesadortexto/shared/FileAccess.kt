@@ -67,6 +67,9 @@ interface FileAccess {
     /** Imprimir a PDF (RF-049): el usuario elige carpeta y nombre del PDF. */
     fun pickPdfTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = onPicked(null)
 
+    /** Exportar configuración (RF-066): el usuario elige carpeta y nombre del .zip. */
+    fun pickZipTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) = onPicked(null)
+
     /**
      * Exportar a PDF (RF-049): el archivo [name] en la misma carpeta que el documento de
      * [location]. Android puede pedir antes permiso para esa carpeta (y lo recuerda). null si

@@ -906,13 +906,21 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val same = clip.source === this
         return edit(selectionElements(s)) {
             var pos = deleteSelectionRaw(s) ?: return@edit null
+            val destination = destinationPPr(pos.p)
             for ((k, cp) in clip.paragraphs.withIndex()) {
                 if (k > 0) {
                     pos = splitRaw(pos)
                     if (keepSource) {
                         val parent = pos.p.parent
                         val first = parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement
-                        if (first != null && first.localName == "p") setParagraphProps(first, clip.paragraphs[k - 1].pPr, same)
+                        if (first != null && first.localName == "p") {
+                            val source = clip.paragraphs[k - 1]
+                            if (same && source.runs.isNotEmpty() && source.runs.all { child(it, "drawing") != null }) {
+                                applyObjectPPr(first, destination, source.pPr, first = k == 1)
+                            } else {
+                                setParagraphProps(first, source.pPr, same)
+                            }
+                        }
                     }
                 }
                 val keep = cp.runs.indices.filter { same || child(cp.runs[it], "drawing") == null }
@@ -1112,14 +1120,24 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         val inline = blocks.size == 1 && (blocks[0] as? HtmlImport.Paragraph)?.let { it.list == null && it.heading == null } == true
         val ok = edit(selectionElements(s)) {
             var pos = deleteSelectionRaw(s) ?: return@edit null
+            val destination = destinationPPr(pos.p)
+            val inHeading = paragraphs.getOrNull(s.start.paragraph)?.props?.outlineLevel != null
             var previous: HtmlImport.Paragraph? = null
+            /** Formato del párrafo pegado [k] en [p]: el de un objeto (imagen, junto a una tabla) es el del destino. */
+            fun format(p: XmlElement, k: Int) {
+                val para = blocks[k] as? HtmlImport.Paragraph ?: return
+                val plain = para.list == null && para.heading == null
+                val byTable = blocks.getOrNull(k - 1) is HtmlImport.Table || blocks.getOrNull(k + 1) is HtmlImport.Table
+                if (keepSource && plain && (para.isOnlyImages || (byTable && !inHeading))) applyObjectPPr(p, destination, pPrFor(para), first = k == 0)
+                else applyPastedPPr(p, pPrFor(para), keepSource)
+            }
             for ((k, b) in blocks.withIndex()) {
                 when (b) {
                     is HtmlImport.Paragraph -> {
                         if (k > 0 && previous != null) {
                             pos = splitRaw(pos)
                             val parent = pos.p.parent
-                            (parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement)?.takeIf { it.localName == "p" }?.let { applyPastedPPr(it, pPrFor(previous)) }
+                            (parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement)?.takeIf { it.localName == "p" }?.let { format(it, k - 1) }
                         }
                         pos = insertNodesRaw(pos, emptyList(), 0, emptyList())
                         val holder = lastInsertedRun
@@ -1135,7 +1153,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                         if (pos.offset > 0 || previous != null) {
                             pos = splitRaw(pos)
                             val parent = pos.p.parent
-                            if (previous != null) (parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement)?.takeIf { it.localName == "p" }?.let { applyPastedPPr(it, pPrFor(previous)) }
+                            if (previous != null) (parent?.children?.getOrNull(parent.indexOf(pos.p) - 1) as? XmlElement)?.takeIf { it.localName == "p" }?.let { format(it, k - 1) }
                         }
                         val tbl = tableElement(b, availableWidth(pos.p))
                         OoxmlEdit.insertBefore(pos.p, tbl)
@@ -1145,7 +1163,7 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
                 }
             }
             // El último párrafo pegado también lleva su formato si era de una lista o un título.
-            if (!inline) previous?.takeIf { it.list != null || it.heading != null || keepSource }?.let { last -> applyPastedPPr(pos.p, pPrFor(last), keepSource) }
+            if (!inline) previous?.let { format(pos.p, blocks.lastIndex) }
             Selection(pos.docPos)
         }
         if (ok && newDrawings.isNotEmpty()) {
@@ -1164,6 +1182,25 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         if (pPr == null) return
         val target = OoxmlEdit.ensurePPr(p)
         for (e in pPr.childElements) OoxmlEdit.setOrdered(target, e.deepCopy(), OoxmlEdit.PPR_ORDER)
+    }
+
+    /** Formato de párrafo del sitio donde se pega, sin su salto de sección. */
+    private fun destinationPPr(p: XmlElement): XmlElement? =
+        child(p, "pPr")?.deepCopy()?.also { pr -> child(pr, "sectPr")?.let { pr.removeChild(it) } }
+
+    /**
+     * Párrafo de un objeto pegado (una imagen sola, o el que toca a una tabla): lleva el estilo y
+     * el espaciado antes y después del sitio donde se pega ([destination]), y de lo pegado
+     * ([source]) solo la alineación, la sangría y el "conservar con el siguiente" (RF-005,
+     * RF-011, RF-012). Si no es el [first], no repite la viñeta o el número del destino.
+     */
+    private fun applyObjectPPr(p: XmlElement, destination: XmlElement?, source: XmlElement?, first: Boolean) {
+        val pr = destination?.deepCopy()
+        if (!first) pr?.let { d -> child(d, "numPr")?.let { d.removeChild(it) } }
+        setParagraphProps(p, pr, same = true)
+        for (name in listOf("jc", "ind", "keepNext")) {
+            child(source ?: return, name)?.let { OoxmlEdit.setOrdered(OoxmlEdit.ensurePPr(p), it.deepCopy(), OoxmlEdit.PPR_ORDER) }
+        }
     }
 
     /** Bytes de una imagen en una dirección data: (base64), o null. */

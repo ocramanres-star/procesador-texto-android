@@ -81,7 +81,7 @@ class PersonalizarCintaTest {
         // Siempre se puede llegar a Opciones por el menú ☰.
         onNodeWithContentDescription("Menú").performClick()
         onNodeWithText("Opciones…").performClick()
-        onNodeWithText("Cinta").performScrollTo().performClick()
+        opciones(OptionsTab.RIBBON)
         waitForIdle()
         onNodeWithText("Pestaña nueva").performClick()
         waitForIdle()
@@ -193,7 +193,7 @@ class PersonalizarCintaTest {
     /** Una barra oculta a la izquierda sale al llevar el ratón a ese borde. */
     @Test
     fun laBarraOcultaSalePorSuLado() = runDesktopComposeUiTest(1200, 800) {
-        val storage = interfaz(UiConfig(toolBarSide = BarSide.LEFT, toolBar = false))
+        val storage = interfaz(UiConfig(toolBarSide = BarSide.LEFT, toolBarPinned = false))
         abrir("borde.docx", storage)
         fun negrita() = onAllNodesWithContentDescription("Negrita", substring = true)
         negrita().assertCountEquals(0)
@@ -219,7 +219,7 @@ class PersonalizarCintaTest {
     fun cadaLadoTieneSuBorde() {
         val b = EdgeBars()
         val todos = BarSide.entries.toSet()
-        fun en(x: Float, y: Float) = b.pointerAt(Offset(x, y), IntSize(1000, 600), 4f, false, todos)
+        fun en(x: Float, y: Float) = b.pointerAt(Offset(x, y), IntSize(1000, 600), { 4f }, false, todos)
         for ((p, lado) in listOf(Offset(500f, 1f) to BarSide.TOP, Offset(500f, 599f) to BarSide.BOTTOM, Offset(1f, 300f) to BarSide.LEFT, Offset(998f, 300f) to BarSide.RIGHT)) {
             en(p.x, p.y)
             assertEquals(setOf(lado), b.shown)
@@ -257,9 +257,8 @@ class PersonalizarCintaTest {
             onNodeWithContentDescription("Menú").performClick()
             onNodeWithText("Opciones…").performClick()
             waitForIdle()
-            for (t in listOf("Barra superior", "Herramientas", "Otras barras", "Cinta")) {
-                onNodeWithText(t).performClick()
-                waitForIdle()
+            for (t in OptionsTab.entries) {
+                opciones(t)
                 captura("opc-$t-$w")
             }
         }

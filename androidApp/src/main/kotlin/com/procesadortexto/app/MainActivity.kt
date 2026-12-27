@@ -72,6 +72,13 @@ class MainActivity : ComponentActivity(), FileAccess {
         onPdfPicked = null
     }
 
+    // Exportar configuración (RF-066).
+    private var onZipPicked: ((SaveTarget?) -> Unit)? = null
+    private val zipLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        onZipPicked?.invoke(uri?.let(::saveTarget))
+        onZipPicked = null
+    }
+
     // Exportar a PDF: permiso para escribir en la carpeta del documento, que se recuerda (RF-049).
     private class SiblingRequest(val authority: String, val parentId: String, val name: String, val onResult: (SiblingFile?) -> Unit)
     private var siblingRequest: SiblingRequest? = null
@@ -321,6 +328,11 @@ class MainActivity : ComponentActivity(), FileAccess {
     override fun pickPdfTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
         onPdfPicked = onPicked
         pdfLauncher.launch(suggestedName)
+    }
+
+    override fun pickZipTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
+        onZipPicked = onPicked
+        zipLauncher.launch(suggestedName)
     }
 
     override fun siblingFile(location: String, name: String, onResult: (SiblingFile?) -> Unit) {

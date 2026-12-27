@@ -219,20 +219,24 @@ private fun PinButton(pinned: Boolean, onToggle: () -> Unit) {
         Modifier.pointerHoverIcon(PointerIcon.Hand)
             .pointerInput(onToggle) { detectTapGestures(onTap = { onToggle() }) }
             .padding(6.dp),
-    ) {
-        androidx.compose.foundation.Canvas(Modifier.padding(0.dp).then(Modifier.widthIn(20.dp, 20.dp)).heightIn(20.dp, 20.dp)) {
-            val w = size.minDimension
-            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.08f)
-            // Cabeza del pin (inclinado, como el de Office), cuerpo y aguja.
-            rotate(45f) {
-                val head = androidx.compose.ui.geometry.Rect(w * 0.32f, w * 0.10f, w * 0.68f, w * 0.22f)
-                val body = androidx.compose.ui.geometry.Rect(w * 0.38f, w * 0.22f, w * 0.62f, w * 0.52f)
-                val base = androidx.compose.ui.geometry.Rect(w * 0.24f, w * 0.52f, w * 0.76f, w * 0.60f)
-                for (r in listOf(head, body, base)) {
-                    if (pinned) drawRect(color, r.topLeft, r.size) else drawRect(color, r.topLeft, r.size, style = stroke)
-                }
-                drawLine(color, Offset(w * 0.5f, w * 0.60f), Offset(w * 0.5f, w * 0.92f), w * 0.08f)
+    ) { PinIcon(pinned, color) }
+}
+
+/** Dibujo del pin: relleno si está fijado y en contorno si no. */
+@Composable
+internal fun PinIcon(pinned: Boolean, color: androidx.compose.ui.graphics.Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
+        val w = size.minDimension
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(w * 0.08f)
+        // Cabeza del pin (inclinado, como el de Office), cuerpo y aguja.
+        rotate(45f) {
+            val head = androidx.compose.ui.geometry.Rect(w * 0.32f, w * 0.10f, w * 0.68f, w * 0.22f)
+            val body = androidx.compose.ui.geometry.Rect(w * 0.38f, w * 0.22f, w * 0.62f, w * 0.52f)
+            val base = androidx.compose.ui.geometry.Rect(w * 0.24f, w * 0.52f, w * 0.76f, w * 0.60f)
+            for (r in listOf(head, body, base)) {
+                if (pinned) drawRect(color, r.topLeft, r.size) else drawRect(color, r.topLeft, r.size, style = stroke)
             }
+            drawLine(color, Offset(w * 0.5f, w * 0.60f), Offset(w * 0.5f, w * 0.92f), w * 0.08f)
         }
     }
 }

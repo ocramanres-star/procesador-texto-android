@@ -76,7 +76,7 @@ class DesplazamientoTest {
         var zoom by mutableStateOf(1f)
         var touch by mutableStateOf(true)
         setContent {
-            DocumentView(pages, zoom, { zoom = it }, list, Modifier.size(400.dp, 500.dp), pinchZoom = touch)
+            DocumentView(pages, zoom, { zoom = it }, list, Modifier.size(400.dp, 500.dp), touchMode = touch)
         }
         waitForIdle()
         fun pinch(from: Float, to: Float) = onRoot().performTouchInput {

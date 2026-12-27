@@ -33,6 +33,7 @@ import com.procesadortexto.shared.config.ButtonPlace
 import com.procesadortexto.shared.config.RibbonConfig
 import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.AppConfig
+import com.procesadortexto.shared.config.ConfigPackage
 import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.config.DeadKeyComposer
 import com.procesadortexto.shared.config.Json
@@ -175,7 +176,7 @@ class AppState(
     var optionsOpen by mutableStateOf(false)
 
     /** Pestaña con la que se abre el cuadro Opciones. */
-    var optionsTab by mutableStateOf(OptionsTab.APPEARANCE)
+    var optionsTab by mutableStateOf(OptionsTab.TOP)
     /** Cuadro "Insertar tabla" (RF-011) abierto. */
     var insertTableOpen by mutableStateOf(false)
 
@@ -306,6 +307,67 @@ class AppState(
         loadConfig()
         InstanceRegistry.configChanged(this)
         if (failed.isEmpty()) show("Se han restaurado los valores por defecto de todos los archivos de configuración.")
+        else show("No se han podido escribir: ${failed.joinToString()}.", true)
+    }
+
+    // Exportar e importar (RF-066)
+
+    /** Partes para exportar (cuadro Exportar configuración abierto) o null. */
+    var configExport by mutableStateOf<List<ConfigPackage.Part>?>(null)
+
+    /** Partes del zip elegido (cuadro Importar configuración abierto) o null. */
+    var configImport by mutableStateOf<List<ConfigPackage.Part>?>(null)
+
+    /** Cambia al importar: el cuadro Opciones, si está abierto, empieza de nuevo con lo importado. */
+    var optionsSession by mutableIntStateOf(0)
+        private set
+
+    /** Lo que se exporta es lo que se ve: también los cambios de Opciones aún sin aceptar. */
+    fun chooseConfigExport() {
+        configExport = ConfigPackage.available(
+            storage,
+            buildMap {
+                uiPreview?.let { put(AppConfig.INTERFAZ, it.toJson()) }
+                themesPreview?.let { put(AppConfig.TEMAS, it.toJson()) }
+            },
+        )
+    }
+
+    fun exportConfig(parts: List<ConfigPackage.Part>) {
+        files.pickZipTarget("PiWord-configuracion.zip") { target ->
+            if (target == null) return@pickZipTarget
+            configExport = null
+            scope.launch {
+                runCatching { withContext(Dispatchers.Default) { target.write(ConfigPackage.zip(parts)) } }
+                    .onSuccess { show("Configuración exportada en ${target.name}.") }
+                    .onFailure { show("No se ha podido exportar la configuración: ${it.message}", true) }
+            }
+        }
+    }
+
+    fun chooseConfigImport() {
+        files.pickFile(listOf("application/zip", "application/x-zip-compressed")) { f ->
+            if (f == null) return@pickFile
+            scope.launch {
+                runCatching { withContext(Dispatchers.Default) { ConfigPackage.read(f.read()) } }
+                    .onSuccess { if (it.isEmpty()) show("${f.name} no trae ningún archivo de configuración.", true) else configImport = it }
+                    .onFailure { show("No se puede leer ${f.name}: ${it.message}", true) }
+            }
+        }
+    }
+
+    /** Aplica [parts] en todas las ventanas. */
+    fun importConfig(parts: List<ConfigPackage.Part>) {
+        configImport = null
+        previewUi(null)
+        previewThemes(null)
+        val failed = ConfigPackage.apply(parts, storage)
+        loadConfig()
+        InstanceRegistry.configChanged(this)
+        loadSpellingDictionary()
+        proofVersion++
+        optionsSession++
+        if (failed.isEmpty()) show("Configuración importada: ${parts.joinToString { it.name }}.")
         else show("No se han podido escribir: ${failed.joinToString()}.", true)
     }
 
@@ -730,6 +792,15 @@ class AppState(
             JsonText.setMember(text, listOf("atajos", command), chords.map { it.toString() })
         }
     }
+
+    /** Vuelve a poner todos los atajos de fábrica (RF-065). */
+    fun restoreAllShortcuts() {
+        saveConfigFile(AppConfig.ATAJOS, com.procesadortexto.shared.config.Defaults.ATAJOS)?.let { show(it, true) }
+    }
+
+    /** Las herramientas que se pueden poner en la cinta y a las que se puede dar un atajo, por orden alfabético. */
+    fun customizableCommands(): List<com.procesadortexto.shared.commands.CommandInfo> =
+        CommandCatalog.all.filter { it.id !in CommandCatalog.RETIRED && it.id in handlers }.distinctBy { it.id }.sortedBy { plain(it.label) }
 
     fun reloadConfig() {
         loadConfig()
@@ -2595,17 +2666,36 @@ class AppState(
     val viewing: Boolean get() = viewMode && doc != null
 
     /**
-     * Barras a la vista en el modo visualización: al entrar, ninguna. El menú ☰ las pone y las quita
-     * solo mientras se lee; las de la edición (interfaz.json) no cambian.
+     * Barras fijas en el modo visualización: al entrar, ninguna (salen por su borde). El menú ☰ cambia
+     * estas y [viewVisible] solo mientras se lee; las de la edición (interfaz.json) no cambian.
      */
-    private var viewBars by mutableStateOf(NO_BARS)
+    private var viewPinned by mutableStateOf(NO_BARS)
+    private var viewVisible by mutableStateOf(NO_BARS)
+
+    /** Barras que no están ocultas, fijas o no: la casilla de "Ver barra…". */
+    val visibleBars: ShownBars
+        get() = if (viewing) viewVisible else ShownBars(ui.topBar, ui.toolBar, ui.bottomBar)
+
+    /** El pin de cada barra (RF-063). */
+    val pinnedBars: ShownBars
+        get() = if (viewing) viewPinned else ShownBars(ui.topBarPinned, ui.toolBarPinned, ui.bottomBarPinned)
 
     /** Barras fijas de lo que se está viendo: la edición o la lectura. */
-    val shownBars: ShownBars
-        get() = if (viewing) viewBars else ShownBars(ui.topBar, ui.toolBar, ui.bottomBar)
+    val shownBars: ShownBars get() = visibleBars and pinnedBars
 
-    private fun setBars(bars: ShownBars) {
-        if (viewing) viewBars = bars else saveUi(ui.copy(topBar = bars.top, toolBar = bars.tools, bottomBar = bars.bottom))
+    /** Barras sin fijar: salen al llevar el ratón a su lado o al pulsarlo. */
+    val autoBars: ShownBars get() = visibleBars and !pinnedBars
+
+    private fun setBars(visible: ShownBars = visibleBars, pinned: ShownBars = pinnedBars) {
+        if (viewing) {
+            viewVisible = visible
+            viewPinned = pinned
+        } else saveUi(
+            ui.copy(
+                topBar = visible.top, toolBar = visible.tools, bottomBar = visible.bottom,
+                topBarPinned = pinned.top, toolBarPinned = pinned.tools, bottomBarPinned = pinned.bottom,
+            ),
+        )
     }
 
     /** Sitio de la página HTML al que ir. */
@@ -2641,7 +2731,8 @@ class AppState(
         brushArmed = false
         styleBrushArmed = false
         contextMenuAt = null
-        viewBars = NO_BARS
+        viewVisible = ShownBars(ui.topBar, ui.toolBar, ui.bottomBar)
+        viewPinned = NO_BARS
         viewMode = true
         viewTarget = null
         val page = listState.firstVisibleItemIndex
@@ -2911,7 +3002,7 @@ class AppState(
                 .ifEmpty { listOf(MenuOption("(ninguno todavía)") {}) }
         })
         m["opciones"] = CommandHandler {
-            optionsTab = OptionsTab.APPEARANCE
+            optionsTab = OptionsTab.TOP
             optionsOpen = true
         }
         m["recargarConfiguracion"] = CommandHandler { reloadConfig() }
@@ -3191,9 +3282,12 @@ class AppState(
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
         // Menú ☰ (RF-063): barras a la vista y modo visualización.
-        m["verBarraSuperior"] = CommandHandler(checked = { shownBars.top }) { setBars(shownBars.copy(top = !shownBars.top)) }
-        m["verBarraHerramientas"] = CommandHandler(checked = { shownBars.tools }) { setBars(shownBars.copy(tools = !shownBars.tools)) }
-        m["verBarraInferior"] = CommandHandler(checked = { shownBars.bottom }) { setBars(shownBars.copy(bottom = !shownBars.bottom)) }
+        m["verBarraSuperior"] = CommandHandler(checked = { visibleBars.top }) { setBars(visible = visibleBars.copy(top = !visibleBars.top)) }
+        m["fijarBarraSuperior"] = CommandHandler(enabled = { visibleBars.top }, checked = { pinnedBars.top }) { setBars(pinned = pinnedBars.copy(top = !pinnedBars.top)) }
+        m["verBarraHerramientas"] = CommandHandler(checked = { visibleBars.tools }) { setBars(visible = visibleBars.copy(tools = !visibleBars.tools)) }
+        m["fijarBarraHerramientas"] = CommandHandler(enabled = { visibleBars.tools }, checked = { pinnedBars.tools }) { setBars(pinned = pinnedBars.copy(tools = !pinnedBars.tools)) }
+        m["verBarraInferior"] = CommandHandler(checked = { visibleBars.bottom }) { setBars(visible = visibleBars.copy(bottom = !visibleBars.bottom)) }
+        m["fijarBarraInferior"] = CommandHandler(enabled = { visibleBars.bottom }, checked = { pinnedBars.bottom }) { setBars(pinned = pinnedBars.copy(bottom = !pinnedBars.bottom)) }
         m["modoVisualizacion"] = CommandHandler(enabled = hasDoc, checked = { viewing }) { toggleViewMode() }
         m["modoOscuro"] = CommandHandler(checked = { dark }) { saveUi(ui.copy(dark = !dark, followSystem = false)) }
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
@@ -3706,9 +3800,8 @@ class AppState(
 
     /** El dedo empieza sobre un tirador: el arrastre cambia el tamaño en vez de desplazar. */
     fun capturesTouch(p: PagePointer): Boolean {
-        // Modo táctil (RF-048): la pulsación larga selecciona y los tiradores de la selección se arrastran.
+        // Modo táctil (RF-048): los tiradores de la selección se arrastran.
         if (ui.touchMode && editor != null) {
-            if (p.kind == PagePointer.Kind.LONG_PRESS) return true
             if (touchHandleAt(p) != null) return true
         }
         if (!canEdit()) return false
@@ -4301,10 +4394,10 @@ class AppState(
         return best
     }
 
-    /** Pulsación larga, arrastre tras ella y tiradores, solo en modo táctil. true = atendido. */
+    /** Seleccionar la palabra pulsada (RF-065), arrastre tras ello y, en modo táctil, los tiradores. true = atendido. */
     private fun touchPointer(p: PagePointer): Boolean {
         val e = editor ?: return false
-        if (!ui.touchMode) return false
+        if (!ui.touchMode && p.kind != PagePointer.Kind.LONG_PRESS) return false
         when (p.kind) {
             PagePointer.Kind.LONG_PRESS -> {
                 val pos = hit(p) ?: return true
@@ -4417,6 +4510,12 @@ class AppState(
             hoverTable = hoverZone?.let { e.tableKeyOf(it.paragraph) } ?: tableAt(page, p.x, y)
             return
         }
+        if (p.kind == PagePointer.Kind.PASTE) {
+            // Como pulsar ahí y luego Ctrl+V.
+            onPointer(PagePointer(p.page, p.x, p.y, PagePointer.Kind.TAP, 1, p.shift, false, p.gapPt, p.viewX, p.viewY, p.touch))
+            run("pegar")
+            return
+        }
         if (touchPointer(p)) return
         if (storyPointer(p)) return
         if (editor?.story == null && imagePointer(p)) return
@@ -4495,7 +4594,7 @@ class AppState(
                 e.select(if (unit.start < a.start) Selection(a.end, unit.start) else Selection(a.start, maxOf(unit.end, a.end)))
             }
             PagePointer.Kind.RELEASE -> applyBrush()
-            PagePointer.Kind.LONG_PRESS, PagePointer.Kind.HOVER -> {}
+            PagePointer.Kind.LONG_PRESS, PagePointer.Kind.HOVER, PagePointer.Kind.PASTE -> {}
             PagePointer.Kind.SECONDARY -> {
                 // Clic derecho fuera de la selección coloca el cursor (como Word) y abre el menú.
                 val s = e.selection
@@ -4571,7 +4670,8 @@ class AppState(
     private companion object {
         /** Comandos que no editan el documento: los únicos que funcionan en el modo visualización (RF-063). */
         val VIEW_COMMANDS = setOf(
-            "modoVisualizacion", "verBarraSuperior", "verBarraHerramientas", "verBarraInferior", "nuevo", "nuevoDesdePlantilla", "abrir", "recientes",
+            "modoVisualizacion", "verBarraSuperior", "verBarraHerramientas", "verBarraInferior",
+            "fijarBarraSuperior", "fijarBarraHerramientas", "fijarBarraInferior", "nuevo", "nuevoDesdePlantilla", "abrir", "recientes",
             "guardar", "guardarComo", "guardarComoPlantilla", "imprimirPdf", "exportarPdf", "imprimir", "historialVersiones", "opciones",
             "archivosConfiguracion", "recargarConfiguracion", "panelNavegacion", "zoom100", "documentosAbiertos", "cambiarDocumento",
             "cerrarDocumento", "nuevaVentana", "modoOscuro", "modoTactil", "pantallaCompleta",

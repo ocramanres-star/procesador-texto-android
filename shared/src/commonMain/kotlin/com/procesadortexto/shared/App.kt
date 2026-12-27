@@ -253,7 +253,7 @@ fun App(
                         selectedTab = ribbonTab,
                         showTop = showTop,
                         showTools = !showTop,
-                        onTab = { if (!state.shownBars.tools) bars.call(ui.toolBarSide) },
+                        onTab = { if (!state.shownBars.tools) bars.callTools(ui.toolBarSide) },
                         vertical = vertical,
                     )
                 }
@@ -271,21 +271,23 @@ fun App(
                 }
             }
             androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalEdgeBars provides bars) {
-            // Lados con alguna barra oculta: sus barras salen al llevar el ratón a ese borde.
+            // Lados con alguna barra sin fijar: sus barras salen al llevar el ratón a ese borde o al pulsarlo.
+            val auto = state.autoBars
             val hidden = buildSet {
-                if (!shown.top) add(ui.topBarSide)
-                if (!shown.tools) add(ui.toolBarSide)
-                if (!shown.bottom) add(ui.bottomBarSide)
+                if (auto.top) add(ui.topBarSide)
+                if (auto.tools) add(ui.toolBarSide)
+                if (auto.bottom) add(ui.bottomBarSide)
                 if (state.viewing && !shown.top) add(ui.documentTabsSide)
             }
+            val fixedSides = setOfNotNull(ui.topBarSide.takeIf { shown.top }, ui.toolBarSide.takeIf { shown.tools }, ui.bottomBarSide.takeIf { shown.bottom })
 
-            /** Las barras de [side], desde el borde hacia el documento; [all]: también las ocultas. */
+            /** Las barras de [side], desde el borde hacia el documento; [all]: también las que están sin fijar. */
             @Composable
             fun barsAt(side: BarSide, all: Boolean, tabs: Boolean) {
-                val status: @Composable () -> Unit = { if (ui.bottomBarSide == side && (all || shown.bottom)) statusBar(side.vertical) }
+                val status: @Composable () -> Unit = { if (ui.bottomBarSide == side && (shown.bottom || all && auto.bottom)) statusBar(side.vertical) }
                 val rest: @Composable () -> Unit = {
-                    val top = ui.topBarSide == side && (all || shown.top)
-                    val tools = ui.toolBarSide == side && (all || shown.tools)
+                    val top = ui.topBarSide == side && (shown.top || all && auto.top)
+                    val tools = ui.toolBarSide == side && (shown.tools || all && (auto.tools || bars.toolsCalled == side))
                     // La de herramientas, siempre más cerca del documento.
                     if (side == BarSide.BOTTOM || side == BarSide.RIGHT) {
                         if (tools) ribbon(false, side.vertical)
@@ -315,12 +317,13 @@ fun App(
             com.procesadortexto.shared.ui.EdgeBarsBox(
                 bars = bars,
                 hidden = hidden,
-                touchEdge = if (state.viewing) com.procesadortexto.shared.ui.READING_TOUCH_EDGE else com.procesadortexto.shared.ui.EDGE,
+                touchEdge = { if (it in fixedSides) com.procesadortexto.shared.ui.TOUCH_EDGE_WITH_BAR else com.procesadortexto.shared.ui.TOUCH_EDGE },
+                penHover = ui.controls.pen.hover,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
                 barsAt = { side -> barsAt(side, all = true, tabs = state.viewing && !shown.top) },
-                // Con el dedo no hay ratón que llevar al borde: queda el botón ☰ suelto en la esquina. Leyendo
-                // es lo único que se ve además del documento, también con ratón (Ocram, 2026-12-23).
-                corner = if (!shown.bottom && ui.bottomBarSide !in bars.shown && (ui.touchMode || state.viewing)) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
+                // Con la barra inferior sin fijar, en modo táctil o leyendo (Ocram, 2026-12-23), queda el botón ☰
+                // suelto en la esquina; con ella oculta del todo, siempre: es el camino para volver a ponerla.
+                corner = if (!shown.bottom && !(auto.bottom && ui.bottomBarSide in bars.shown) && (ui.touchMode || state.viewing || !auto.bottom)) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
             ) {
                 val tabs = !state.viewing || shown.top
                 barsAt(BarSide.TOP, all = false, tabs = false)
@@ -338,7 +341,7 @@ fun App(
                 barsAt(BarSide.BOTTOM, all = false, tabs = tabs)
             }
             }
-            if (state.optionsOpen) OptionsDialog(state) { state.optionsOpen = false }
+            if (state.optionsOpen) androidx.compose.runtime.key(state.optionsSession) { OptionsDialog(state) { state.optionsOpen = false } }
             state.iconPickerFor?.let { com.procesadortexto.shared.ui.IconPickerDialog(state, it) }
             if (state.proofLanguageDialog) com.procesadortexto.shared.ui.ProofLanguageDialog(state)
             if (state.personalDictionaryDialog) com.procesadortexto.shared.ui.PersonalDictionaryDialog(state)
@@ -390,6 +393,8 @@ fun App(
             }
             if (state.stylesDialog) com.procesadortexto.shared.ui.StylesDialog(state)
             if (state.configFilesDialog) com.procesadortexto.shared.ui.ConfigFilesDialog(state)
+            state.configExport?.let { com.procesadortexto.shared.ui.ExportConfigDialog(state, it) }
+            state.configImport?.let { com.procesadortexto.shared.ui.ImportConfigDialog(state, it) }
             if (state.captionDialog) com.procesadortexto.shared.ui.CaptionDialog(state)
             if (state.crossRefDialog) com.procesadortexto.shared.ui.CrossReferenceDialog(state)
             if (state.captionManager) com.procesadortexto.shared.ui.CaptionManagerDialog(state)
@@ -786,7 +791,8 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     state.onPointer(it)
                 },
                 capturesTouch = state::capturesTouch,
-                pinchZoom = state.ui.touchMode,
+                touchMode = state.ui.touchMode,
+                controls = state.ui.controls,
                 hScroll = hScroll,
                 verticalScrollbar = state.ui.verticalScrollbar,
                 horizontalScrollbar = state.ui.horizontalScrollbar,

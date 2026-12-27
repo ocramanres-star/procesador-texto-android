@@ -28,6 +28,9 @@ class OpcionesTest {
         waitForIdle()
         onNodeWithContentDescription("Opciones").performClick()
         waitForIdle()
+        // Se abre en el grupo Interfaz; la fuente está en Apariencia (Ocram, 2026-12-27).
+        onNodeWithText("Cuándo se ve la barra superior").assertExists()
+        opciones(OptionsTab.APPEARANCE)
         onNodeWithText("Caladea").assertDoesNotExist()
         captura("opciones")
         onNodeWithText("Sistema  ▾").performClick()
@@ -37,18 +40,15 @@ class OpcionesTest {
         waitForIdle()
         onNodeWithText("Caladea  ▾").assertExists()
         // Cada barra tiene su pestaña y sus propios valores (Ocram, 2026-12-24).
-        onNodeWithText("Barra superior").performClick()
-        waitForIdle()
+        opciones(OptionsTab.TOP)
         for (g in listOf("Qué muestra", "Tamaño", "Texto", "Posición")) onNodeWithText(g).assertExists()
         onNodeWithContentDescription("Pestañas (Archivo, Inicio…): solo icono").performClick()
-        onNodeWithText("Herramientas").performClick()
-        waitForIdle()
+        opciones(OptionsTab.TOOLS)
         for (g in listOf("Qué muestra", "Nombres de los grupos", "Tamaño", "Texto de las herramientas", "Reparto", "Posición")) onNodeWithText(g).assertExists()
         onNodeWithText("Mostrar el nombre de cada grupo").performScrollTo().performClick()
         waitForIdle()
         onNodeWithText("Tamaño de los nombres: 10").assertExists()
-        onNodeWithText("Otras barras").performClick()
-        waitForIdle()
+        opciones(OptionsTab.OTHER_BARS)
         onNodeWithText("Barras de desplazamiento").assertExists()
         onNodeWithText("Aceptar").performClick()
         waitForIdle()
@@ -72,8 +72,7 @@ class OpcionesTest {
             waitForIdle()
             captura("telefono-$w-$letra")
             for (t in OptionsTab.entries) {
-                onNode(hasText(t.label) and hasClickAction()).performScrollTo().performClick()
-                waitForIdle()
+                opciones(t)
                 for (b in listOf("Restaurar predeterminados", "Cancelar", "Aceptar")) {
                     val n = onNodeWithText(b).fetchSemanticsNode()
                     val r = n.boundsInRoot

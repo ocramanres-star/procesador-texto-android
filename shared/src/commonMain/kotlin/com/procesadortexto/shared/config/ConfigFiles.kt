@@ -154,7 +154,7 @@ class AppConfig(
             }
             val userWords = runCatching { storage.read(DICCIONARIO) }.getOrNull()?.let { t ->
                 try {
-                    (t.let(Json::parse).asObject("El archivo")["palabras"] ?: emptyList<Any?>()).asList("\"palabras\"").map { it.asText("Cada palabra") }.toSet()
+                    ConfigPackage.words(t)
                 } catch (e: Exception) {
                     errors += "$DICCIONARIO: ${e.message}"
                     emptySet()

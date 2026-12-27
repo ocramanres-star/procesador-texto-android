@@ -1,6 +1,7 @@
 package com.procesadortexto.shared.ui
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.IntSize
 import com.procesadortexto.shared.config.BarSide
@@ -54,12 +55,19 @@ class MenuVisualizacionTest {
         abrir("barras.docx", storage)
         onNodeWithText("Insertar").assertExists()
         onNodeWithContentDescription("Menú").performClick()
-        onNodeWithText("Ver barra superior").performClick()
+        onNodeWithContentDescription("Pin de la barra superior: fija").performClick()
         waitForIdle()
         onNodeWithText("Insertar").assertDoesNotExist()
-        assertTrue(Regex("\"barraSuperior\"\\s*:\\s*false").containsMatchIn(storage.files["interfaz.json"]!!))
-        // El ratón en el borde de arriba la saca; al bajar al documento, se va.
+        assertTrue(Regex("\"barraSuperior\"\\s*:\\s*true").containsMatchIn(storage.files["interfaz.json"]!!))
+        assertTrue(Regex("\"barraSuperiorFija\"\\s*:\\s*false").containsMatchIn(storage.files["interfaz.json"]!!))
+        // El pin no cierra el menú; se cierra pulsando fuera.
+        System.getenv("CAPTURAR_OPCIONES")?.let { javax.imageio.ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", java.io.File(it, "menu.png")) }
+        onNodeWithText("Ver barra superior").assertExists()
         val root = onAllNodes(isRoot()).onFirst()
+        root.performMouseInput { click(Offset(width * 0.8f, height * 0.5f)) }
+        waitForIdle()
+        onNodeWithText("Ver barra superior").assertDoesNotExist()
+        // El ratón en el borde de arriba la saca; al bajar al documento, se va.
         root.performMouseInput { moveTo(Offset(width / 2f, 1f)) }
         waitForIdle()
         onNodeWithText("Insertar").assertExists()
@@ -68,21 +76,47 @@ class MenuVisualizacionTest {
         onNodeWithText("Insertar").assertDoesNotExist()
     }
 
+    /** Quitarla con «Ver barra superior» la quita del todo: ya no sale por el borde (Ocram, 2026-12-27). */
+    @Test
+    fun laBarraOcultaDelTodoNoSale() = runComposeUiTest {
+        abrir("oculta.docx", MemoryConfigStorage())
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Ver barra superior").performClick()
+        waitForIdle()
+        onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(Offset(width / 2f, 1f)) }
+        waitForIdle()
+        onNodeWithText("Insertar").assertDoesNotExist()
+    }
+
+    /** Un interfaz.json de antes del pin: la barra que estaba oculta sigue saliendo por el borde. */
+    @Test
+    fun laConfiguracionAntiguaPasaASinFijar() {
+        fun leer(t: String) = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(t))
+        val old = leer("{ \"barraSuperior\": false, \"barraInferior\": true }")
+        assertEquals(listOf(true, false), listOf(old.topBar, old.topBarPinned))
+        assertEquals(listOf(true, true), listOf(old.bottomBar, old.bottomBarPinned))
+        val new = leer("{ \"barraSuperior\": false, \"barraSuperiorFija\": true }")
+        assertEquals(listOf(false, true), listOf(new.topBar, new.topBarPinned))
+    }
+
     @Test
     fun ocultarLaBarraInferiorYVolverAPonerla() = runComposeUiTest {
         val storage = MemoryConfigStorage()
         abrir("inferior.docx", storage)
         onNodeWithContentDescription("Menú").performClick()
-        onNodeWithText("Ver barra inferior").performClick()
+        onNodeWithContentDescription("Pin de la barra inferior: fija").performClick()
+        waitForIdle()
+        // Se quita el menú de encima para que la barra se pueda ir.
+        onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(Offset(width / 2f, height * 0.5f)) }
         waitForIdle()
         onNodeWithContentDescription("Menú").assertDoesNotExist()
         onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(Offset(width / 2f, height - 1f)) }
         waitForIdle()
         onNodeWithContentDescription("Menú").performClick()
-        onNodeWithText("Ver barra inferior").performClick()
+        onNodeWithContentDescription("Pin de la barra inferior: sale al pasar el ratón o pulsar").performClick()
         waitForIdle()
         onNodeWithContentDescription("Menú").assertExists()
-        assertTrue(Regex("\"barraInferior\"\\s*:\\s*true").containsMatchIn(storage.files["interfaz.json"]!!))
+        assertTrue(Regex("\"barraInferiorFija\"\\s*:\\s*true").containsMatchIn(storage.files["interfaz.json"]!!))
     }
 
     @Test
@@ -105,7 +139,7 @@ class MenuVisualizacionTest {
     @Test
     fun unMenuAbiertoNoDejaQueSeVayanLasBarras() {
         val b = EdgeBars()
-        fun at(y: Float, dragging: Boolean = false) = b.pointerAt(Offset(500f, y), IntSize(1000, 1000), 4f, dragging, setOf(BarSide.TOP, BarSide.BOTTOM))
+        fun at(y: Float, dragging: Boolean = false) = b.pointerAt(Offset(500f, y), IntSize(1000, 1000), { 4f }, dragging, setOf(BarSide.TOP, BarSide.BOTTOM))
         b.thickness[BarSide.TOP.ordinal] = 100
         at(2f, dragging = true)
         assertFalse((BarSide.TOP in b.shown), "arrastrando no salen")
@@ -138,7 +172,7 @@ class MenuVisualizacionTest {
         s.run("modoVisualizacion")
         assertEquals(NO_BARS, s.shownBars)
         // Ponerlas mientras se lee no cambia las de la edición, y la próxima vez se entra otra vez sin ellas.
-        s.run("verBarraInferior")
+        s.run("fijarBarraInferior")
         assertTrue(s.shownBars.bottom)
         s.run("modoVisualizacion")
         assertEquals(editing, s.shownBars)

@@ -15,9 +15,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.procesadortexto.shared.config.AppConfig
 import com.procesadortexto.shared.config.BarSide
 import com.procesadortexto.shared.config.RibbonEdit
 import com.procesadortexto.shared.config.TextSide
@@ -43,9 +45,28 @@ import kotlin.math.roundToInt
 /** Familias que se pueden elegir para la interfaz (RF-046): la del sistema o una de las incluidas. */
 val UI_FONTS = listOf("Sistema", "Carlito", "Caladea", "Liberation Sans", "Liberation Serif")
 
-/** Pestañas del cuadro Opciones. */
-enum class OptionsTab(val label: String) {
-    APPEARANCE("Apariencia"), THEMES("Temas"), TOP("Barra superior"), TOOLS("Herramientas"), OTHER_BARS("Otras barras"), RIBBON("Cinta"), USE("Uso"), PROOFING("Revisión"), NOTICES("Avisos"), FILES("Archivos")
+/** Pestañas del cuadro Opciones (Ocram, 2026-12-27): cada grupo tiene dentro sus páginas ([OptionsTab]). */
+enum class OptionsGroup(val label: String) {
+    INTERFACE("Interfaz"), APPEARANCE("Apariencia"), CONTROLS("Controles"), PROOFING("Revisión"), NOTICES("Avisos"), FILES("Archivos");
+
+    val tabs: List<OptionsTab> get() = OptionsTab.entries.filter { it.group == this }
+}
+
+/** Páginas del cuadro Opciones; las de un grupo con varias se eligen en una segunda fila de pestañas. */
+enum class OptionsTab(val group: OptionsGroup, val label: String) {
+    TOP(OptionsGroup.INTERFACE, "Barra superior"),
+    TOOLS(OptionsGroup.INTERFACE, "Herramientas"),
+    OTHER_BARS(OptionsGroup.INTERFACE, "Otras barras"),
+    RIBBON(OptionsGroup.INTERFACE, "Cinta"),
+    APPEARANCE(OptionsGroup.APPEARANCE, "General"),
+    THEMES(OptionsGroup.APPEARANCE, "Temas"),
+    TOUCH(OptionsGroup.CONTROLS, "Táctil"),
+    MOUSE(OptionsGroup.CONTROLS, "Ratón"),
+    KEYBOARD(OptionsGroup.CONTROLS, "Teclado"),
+    PEN(OptionsGroup.CONTROLS, "Lápiz"),
+    PROOFING(OptionsGroup.PROOFING, "Revisión"),
+    NOTICES(OptionsGroup.NOTICES, "Avisos"),
+    FILES(OptionsGroup.FILES, "Archivos"),
 }
 
 /**
@@ -60,8 +81,10 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     var ui by remember { mutableStateOf(saved) }
     var layout by remember { mutableStateOf(savedLayout) }
     val tab = state.optionsTab
-    // La pestaña Cinta se guarda a cada cambio; Cancelar la deja como estaba al abrir.
+    val lastTabs = remember { HashMap<OptionsGroup, OptionsTab>() }
+    // La cinta y los atajos se guardan a cada cambio; Cancelar los deja como estaban al abrir.
     val savedRibbon = remember { state.config.ribbon }
+    val savedShortcuts = remember { state.configFileText(AppConfig.ATAJOS) }
     var confirmRestore by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var historyBytes by remember { mutableStateOf(state.historySize()) }
@@ -95,7 +118,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     }
     if (confirmRestore) ConfirmDialog(
         title = "Restaurar valores predeterminados",
-        message = "Todas las opciones volverán a sus valores de fábrica, menos las herramientas de la cinta, que se restauran en la pestaña Cinta, y los temas propios, que se conservan. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
+        message = "Todas las opciones volverán a sus valores de fábrica, menos las herramientas de la cinta y los atajos de teclado, que se restauran en Cinta y en Teclado, y los temas propios, que se conservan. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
         confirmLabel = "Restaurar",
         onConfirm = {
             confirmRestore = false
@@ -116,6 +139,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         state.previewUi(null)
         state.previewThemes(null)
         if (state.config.keyboard.active != savedLayout) state.setKeyboardLayout(savedLayout)
+        if (state.configFileText(AppConfig.ATAJOS) != savedShortcuts) state.saveConfigFile(AppConfig.ATAJOS, savedShortcuts)
         state.editRibbon { r -> if (RibbonEdit.sameButtons(r, savedRibbon)) r else savedRibbon }
         onClose()
     }
@@ -132,9 +156,16 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
             TextButton(onClick = accept) { Text("Aceptar") }
         },
     ) {
-        PrimaryScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 0.dp) {
-            for (t in OptionsTab.entries) {
-                Tab(selected = tab == t, onClick = { state.optionsTab = t }, text = { Text(t.label, maxLines = 1, softWrap = false) })
+        PrimaryScrollableTabRow(selectedTabIndex = tab.group.ordinal, edgePadding = 0.dp) {
+            for (g in OptionsGroup.entries) {
+                // Cada grupo recuerda la página que se estaba viendo.
+                Tab(selected = tab.group == g, onClick = { if (tab.group != g) state.optionsTab = lastTabs[g] ?: g.tabs.first() }, text = { Text(g.label, maxLines = 1, softWrap = false) })
+            }
+        }
+        val pages = tab.group.tabs
+        if (pages.size > 1) SecondaryScrollableTabRow(selectedTabIndex = pages.indexOf(tab), edgePadding = 0.dp) {
+            for (t in pages) {
+                Tab(selected = tab == t, onClick = { state.optionsTab = t; lastTabs[t.group] = t }, text = { Text(t.label, maxLines = 1, softWrap = false) })
             }
         }
         when (tab) {
@@ -149,18 +180,10 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
             OptionsTab.TOOLS -> ToolBarOptions(ui, ::preview)
             OptionsTab.OTHER_BARS -> OtherBarOptions(ui, ::preview)
             OptionsTab.RIBBON -> RibbonOptions(state)
-            OptionsTab.USE -> {
-                OptionGroup("Pantalla táctil", first = true) {
-                    OptionCheck("Modo táctil: botones grandes y teclado en pantalla", ui.touchMode) { preview(ui.copy(touchMode = it)) }
-                }
-                OptionGroup("Teclado físico (teclado.json)") {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (l in state.config.keyboard.layouts.values) {
-                            FilterChip(selected = layout == l.id, onClick = { chooseLayout(l.id) }, label = { Text(l.name, maxLines = 1, softWrap = false) })
-                        }
-                    }
-                }
-            }
+            OptionsTab.TOUCH -> TouchOptions(ui, ::preview)
+            OptionsTab.MOUSE -> MouseOptions(ui, ::preview)
+            OptionsTab.KEYBOARD -> KeyboardOptions(state, layout, ::chooseLayout)
+            OptionsTab.PEN -> PenOptions(ui, ::preview)
             OptionsTab.PROOFING -> {
                 OptionCheck("Revisar la ortografía mientras se escribe (subrayado rojo)", ui.spellCheck) { preview(ui.copy(spellCheck = it)) }
                 OptionCheck("Marcar gramática, puntuación y espacios mientras se escribe (doble línea azul)", ui.grammarCheck) { preview(ui.copy(grammarCheck = it)) }
@@ -185,8 +208,9 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                         TextButton(enabled = historyBytes > 0, onClick = { confirmClearHistory = true }) { Text("Vaciar historial", maxLines = 1) }
                     }
                 }
-                OptionGroup("Carpeta de configuración") {
-                    Text(state.configLocation, style = MaterialTheme.typography.bodySmall)
+                OptionGroup("Archivos de configuración") {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { ConfigTransferButtons(state) }
+                    Text("Carpeta: " + state.configLocation, style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                         if (state.files.canPickConfigFolder) TextButton(onClick = { state.changeConfigFolder() }) { Text("Cambiar carpeta…", maxLines = 1) }
                         TextButton(onClick = { state.reloadConfig() }) { Text("Recargar archivos", maxLines = 1) }
@@ -201,7 +225,10 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
 /** Opciones > Barra superior (RF-059): la barra rápida, las pestañas y el nombre del documento. */
 @Composable
 private fun TopBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
-    OptionGroup("Qué muestra", first = true) {
+    OptionGroup("Visibilidad", first = true) {
+        BarModeRow("Cuándo se ve la barra superior", ui.topBar, ui.topBarPinned) { shown, pinned -> preview(ui.copy(topBar = shown, topBarPinned = pinned)) }
+    }
+    OptionGroup("Qué muestra") {
         ModeRow("Pestañas (Archivo, Inicio…)", ui.tabMode) { preview(ui.copy(tabMode = it)) }
         ModeRow("Barra rápida (Guardar, Deshacer…)", ui.quickMode) { preview(ui.copy(quickMode = it)) }
         if (ui.tabMode == "iconoTexto" || ui.quickMode == "iconoTexto") TextSideRow(ui.topTextSide) { preview(ui.copy(topTextSide = it)) }
@@ -216,13 +243,18 @@ private fun TopBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
         FontMenu("Fuente", ui.topFont, withDefault = true) { preview(ui.copy(topFont = it)) }
         SizeSlider("Tamaño del texto", ui.topTextSize, 8f..28f) { preview(ui.copy(topTextSize = it)) }
     }
-    OptionGroup("Posición") { BarSideRow("Barra superior", ui.topBarSide) { preview(ui.copy(topBarSide = it)) } }
+    OptionGroup("Posición") {
+        BarSideRow("Barra superior", ui.topBarSide) { preview(ui.copy(topBarSide = it)) }
+    }
 }
 
 /** Opciones > Herramientas (RF-059): la barra de herramientas y los nombres de sus grupos. */
 @Composable
 private fun ToolBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
-    OptionGroup("Qué muestra", first = true) {
+    OptionGroup("Visibilidad", first = true) {
+        BarModeRow("Cuándo se ve la barra de herramientas", ui.toolBar, ui.toolBarPinned) { shown, pinned -> preview(ui.copy(toolBar = shown, toolBarPinned = pinned)) }
+    }
+    OptionGroup("Qué muestra") {
         ModeRow("Herramientas", ui.buttonMode) { preview(ui.copy(buttonMode = it)) }
         if (ui.buttonMode == "iconoTexto") TextSideRow(ui.textSide) { preview(ui.copy(textSide = it)) }
         Text("Clic derecho o pulsación larga en una herramienta para cambiar su sitio, su icono o su atajo.", style = MaterialTheme.typography.bodySmall)
@@ -259,7 +291,9 @@ private fun ToolBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
             OptionSlider("Columnas, con la barra a un lado: ${ui.ribbonColumns}", ui.ribbonColumns.toFloat(), 1f..UiConfig.MAX_RIBBON_ROWS.toFloat()) { preview(ui.copy(ribbonColumns = it.roundToInt())) }
         }
     }
-    OptionGroup("Posición") { BarSideRow("Barra de herramientas", ui.toolBarSide) { preview(ui.copy(toolBarSide = it)) } }
+    OptionGroup("Posición") {
+        BarSideRow("Barra de herramientas", ui.toolBarSide) { preview(ui.copy(toolBarSide = it)) }
+    }
 }
 
 /** Opciones > Otras barras (RF-059): la inferior, las pestañas de los documentos y las de desplazamiento. */
@@ -269,6 +303,7 @@ private fun OtherBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
         PercentSlider("Tamaño de la barra", ui.statusScale) { preview(ui.copy(statusScale = it)) }
         SizeSlider("Tamaño del texto", ui.statusTextSize, 8f..28f) { preview(ui.copy(statusTextSize = it)) }
         BarSideRow("Barra inferior", ui.bottomBarSide) { preview(ui.copy(bottomBarSide = it)) }
+        BarModeRow("Cuándo se ve la barra inferior", ui.bottomBar, ui.bottomBarPinned) { shown, pinned -> preview(ui.copy(bottomBar = shown, bottomBarPinned = pinned)) }
     }
     OptionGroup("Documentos abiertos") { BarSideRow("Pestañas de los documentos", ui.documentTabsSide) { preview(ui.copy(documentTabsSide = it)) } }
     OptionGroup("Barras de desplazamiento") {
@@ -317,6 +352,12 @@ private fun BarSideRow(label: String, side: BarSide, onChoose: (BarSide) -> Unit
     if (side.vertical) Text("A un lado, la barra se pone en vertical.", style = MaterialTheme.typography.bodySmall)
 }
 
+/** Cuándo se ve una barra (RF-063): lo mismo que su casilla y su pin del menú ☰. */
+@Composable
+private fun BarModeRow(label: String, shown: Boolean, pinned: Boolean, onChoose: (Boolean, Boolean) -> Unit) =
+    // Oculta conserva el pin que tenía, para cuando se vuelva a ver.
+    ChipRow(label, BarMode.entries.map { it to it.label }, BarMode.of(shown, pinned)) { onChoose(it != BarMode.HIDDEN, if (it == BarMode.HIDDEN) pinned else it == BarMode.PINNED) }
+
 /** Grupo de opciones con su título, separado del anterior por una línea (Ocram, 2026-12-23). */
 @Composable
 internal fun OptionGroup(title: String, first: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
@@ -327,7 +368,7 @@ internal fun OptionGroup(title: String, first: Boolean = false, content: @Compos
 
 /** Casilla con su texto, que también se puede pulsar. */
 @Composable
-private fun OptionCheck(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun OptionCheck(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, onChange)
         Text(label)
@@ -335,7 +376,7 @@ private fun OptionCheck(label: String, checked: Boolean, onChange: (Boolean) -> 
 }
 
 @Composable
-private fun OptionSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+internal fun OptionSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Column {
         Text(label)
         Slider(value, onChange, valueRange = range)

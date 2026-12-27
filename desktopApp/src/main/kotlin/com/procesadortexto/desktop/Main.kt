@@ -103,6 +103,14 @@ private object DesktopFileAccess : FileAccess {
         onPicked(file?.let { f -> SaveTarget(f.name, f.absolutePath, f.parent ?: "") { bytes -> writeSafely(f, bytes) } })
     }
 
+    override fun pickZipTarget(suggestedName: String, onPicked: (SaveTarget?) -> Unit) {
+        val dialog = FileDialog(null as Frame?, "Exportar configuración", FileDialog.SAVE)
+        dialog.file = suggestedName
+        dialog.isVisible = true
+        val file = dialog.file?.let { n -> File(dialog.directory, if (n.lowercase().endsWith(".zip")) n else "$n.zip") }
+        onPicked(file?.let { f -> SaveTarget(f.name, f.absolutePath, f.parent ?: "") { bytes -> writeSafely(f, bytes) } })
+    }
+
     override fun siblingFile(location: String, name: String, onResult: (SiblingFile?) -> Unit) {
         val dir = File(location).parentFile?.takeIf { it.isDirectory && it.canWrite() }
         onResult(dir?.let { d ->

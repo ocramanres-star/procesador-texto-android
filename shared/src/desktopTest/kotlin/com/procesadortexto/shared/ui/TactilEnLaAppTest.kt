@@ -28,6 +28,32 @@ class TactilEnLaAppTest {
         return e.document.save()
     }
 
+    /** Fuera del modo táctil, mantener pulsado no hace nada; y en él, lo que se haya elegido (RF-065). */
+    @Test
+    fun laPulsacionLargaDependeDeLosControles() {
+        for ((name, json, selects) in listOf(
+            Triple("sinTactil", "{ \"modoTactil\": false }", false),
+            Triple("nada", "{ \"modoTactil\": true, \"controles\": { \"tactil\": { \"mantenerPulsado\": \"nada\" } } }", false),
+            Triple("lenta", "{ \"modoTactil\": true, \"controles\": { \"tactil\": { \"tiempoMantener\": 1000 } } }", false),
+            Triple("doble", "{ \"modoTactil\": true, \"controles\": { \"tactil\": { \"dobleToque\": \"palabra\", \"mantenerPulsado\": \"nada\" } } }", true),
+        )) runComposeUiTest {
+            val bytes = documento()
+            setContent { App(files, PickedFile("$name.docx") { bytes }, MemoryConfigStorage().also { it.files["interfaz.json"] = json }) }
+            waitUntil(timeoutMillis = 10_000) { InstanceRegistry.allDocuments().any { it.name == "$name.docx" } }
+            mainClock.advanceTimeBy(2000)
+            waitForIdle()
+            val e = InstanceRegistry.allDocuments().first { it.name == "$name.docx" }.editor
+            val root = onRoot()
+            val size = root.fetchSemanticsNode().size
+            val at = Offset(size.width * 0.5f, size.height * 0.6f)
+            root.performTouchInput {
+                if (selects) doubleClick(at) else { down(at); advanceEventTime(400); moveBy(Offset(0f, 1f)); up() }
+            }
+            waitForIdle()
+            assertTrue(e.selection.isCollapsed != selects, "$name: ${e.selection}")
+        }
+    }
+
     @Test
     fun pulsacionLargaYArrastre() = runComposeUiTest {
         val bytes = documento()

@@ -239,10 +239,14 @@ data class UiConfig(
     /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
     val verticalScrollbar: Boolean = true,
     val horizontalScrollbar: Boolean = true,
-    /** Barras que se ven siempre (RF-063, menú ☰); las ocultas salen al llevar el ratón a su borde. */
+    /** Barras que se ven (RF-063, menú ☰). */
     val topBar: Boolean = true,
     val toolBar: Boolean = true,
     val bottomBar: Boolean = true,
+    /** Pin de cada barra: fija o, sin él, sale al llevar el ratón a su lado de la ventana o al pulsarlo. */
+    val topBarPinned: Boolean = true,
+    val toolBarPinned: Boolean = true,
+    val bottomBarPinned: Boolean = true,
     /** Cómo se ven las herramientas (RF-061): "icono" (o el nombre si no tiene), "iconoTexto" o "texto". */
     val buttonMode: String = "icono",
     val textSide: TextSide = TextSide.BELOW,
@@ -279,6 +283,8 @@ data class UiConfig(
     val grammarCheck: Boolean = true,
     /** Idioma de la revisión: "es_ES" (incluido) o el de un diccionario de la carpeta diccionarios/. */
     val proofLanguage: String = "es_ES",
+    /** Gestos del dedo, del ratón y del lápiz (RF-065, Opciones > Controles). */
+    val controls: Controls = Controls(),
 ) {
     fun toJson(): String = Json.write(
         linkedMapOf(
@@ -303,6 +309,9 @@ data class UiConfig(
             "barraSuperior" to topBar,
             "barraHerramientas" to toolBar,
             "barraInferior" to bottomBar,
+            "barraSuperiorFija" to topBarPinned,
+            "barraHerramientasFija" to toolBarPinned,
+            "barraInferiorFija" to bottomBarPinned,
             "modoBotones" to buttonMode,
             "textoDeLosBotones" to textSide.id,
             "fuenteHerramientas" to toolFont,
@@ -327,6 +336,7 @@ data class UiConfig(
             "revisarOrtografia" to spellCheck,
             "revisarGramatica" to grammarCheck,
             "idiomaRevision" to proofLanguage,
+            "controles" to controls.toMap(),
         ),
     )
 
@@ -353,7 +363,9 @@ data class UiConfig(
             tabMode = d.tabMode, quickMode = d.quickMode, topTextSide = d.topTextSide,
             ribbonRows = d.ribbonRows, ribbonColumns = d.ribbonColumns, ribbonPerLine = d.ribbonPerLine, topBarSide = d.topBarSide, toolBarSide = d.toolBarSide,
             documentTabsSide = d.documentTabsSide, bottomBarSide = d.bottomBarSide,
-            spellCheck = d.spellCheck, grammarCheck = d.grammarCheck)
+            topBar = d.topBar, toolBar = d.toolBar, bottomBar = d.bottomBar,
+            topBarPinned = d.topBarPinned, toolBarPinned = d.toolBarPinned, bottomBarPinned = d.bottomBarPinned,
+            spellCheck = d.spellCheck, grammarCheck = d.grammarCheck, controls = d.controls)
     }
 
     companion object {
@@ -393,6 +405,15 @@ data class UiConfig(
             val buttonSize = num("tamanoBoton", d.buttonSize, 20f..96f)
             val iconSize = num("tamanoIcono", d.iconSize, 8f..48f)
             val buttonMode = mode("modoBotones", d.buttonMode)
+            // Hasta la 0.41.0 no había pin: una barra oculta salía con el ratón, como ahora una sin fijar.
+            fun bar(key: String, def: Boolean): Pair<Boolean, Boolean> {
+                val shown = (o[key] ?: def) as? Boolean ?: throw ConfigException("\"$key\" debe ser true o false")
+                val pinned = o["${key}Fija"] ?: return true to shown
+                return shown to (pinned as? Boolean ?: throw ConfigException("\"${key}Fija\" debe ser true o false"))
+            }
+            val (topBar, topBarPinned) = bar("barraSuperior", d.topBar)
+            val (toolBar, toolBarPinned) = bar("barraHerramientas", d.toolBar)
+            val (bottomBar, bottomBarPinned) = bar("barraInferior", d.bottomBar)
             val tema = (o["tema"] ?: "claro").asText("\"tema\"")
             if (tema !in listOf("claro", "oscuro", "sistema")) throw ConfigException("\"tema\" debe ser \"claro\", \"oscuro\" o \"sistema\"")
             return UiConfig(
@@ -421,9 +442,9 @@ data class UiConfig(
                     ?: throw ConfigException("\"barraDesplazamientoVertical\" debe ser true o false"),
                 horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean
                     ?: throw ConfigException("\"barraDesplazamientoHorizontal\" debe ser true o false"),
-                topBar = (o["barraSuperior"] ?: d.topBar) as? Boolean ?: throw ConfigException("\"barraSuperior\" debe ser true o false"),
-                toolBar = (o["barraHerramientas"] ?: d.toolBar) as? Boolean ?: throw ConfigException("\"barraHerramientas\" debe ser true o false"),
-                bottomBar = (o["barraInferior"] ?: d.bottomBar) as? Boolean ?: throw ConfigException("\"barraInferior\" debe ser true o false"),
+                topBar = topBar, toolBar = toolBar, bottomBar = bottomBar,
+                topBarPinned = topBarPinned, toolBarPinned = toolBarPinned, bottomBarPinned = bottomBarPinned,
+                controls = Controls.parse(o["controles"]),
                 ribbonRows = num("filasCinta", d.ribbonRows.toFloat(), 1f..MAX_RIBBON_ROWS.toFloat()).toInt(),
                 // En la 0.39.0 las filas eran también las columnas.
                 ribbonColumns = num("columnasCinta", num("filasCinta", d.ribbonColumns.toFloat(), 1f..MAX_RIBBON_ROWS.toFloat()), 1f..MAX_RIBBON_ROWS.toFloat()).toInt(),

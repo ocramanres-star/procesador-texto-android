@@ -100,7 +100,7 @@ class TemasTest {
         onNodeWithContentDescription("Menú").performClick()
         onNodeWithText("Opciones…").performClick()
         waitForIdle()
-        onNode(hasText("Temas") and hasClickAction()).performScrollTo().performClick()
+        opciones(OptionsTab.THEMES)
         waitForIdle()
     }
 

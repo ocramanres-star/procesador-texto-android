@@ -133,7 +133,7 @@ internal fun searchCommands(all: List<CommandInfo>, query: String): List<Command
     return all.filter { c -> plain(c.label).let { l -> words.all { it in l } } }
 }
 
-private fun plain(s: String): String = s.lowercase().map { c -> "áéíóúüñ".indexOf(c).let { if (it < 0) c else "aeiouun"[it] } }.joinToString("")
+internal fun plain(s: String): String = s.lowercase().map { c -> "áéíóúüñ".indexOf(c).let { if (it < 0) c else "aeiouun"[it] } }.joinToString("")
 
 /** Lo que se está arrastrando en el cuadro, dónde está el puntero (en la ventana) y sobre qué línea. */
 private class RibbonDrag {
@@ -186,7 +186,7 @@ private class RibbonDrag {
 @Composable
 internal fun RibbonOptions(state: AppState) {
     val ribbon = state.config.ribbon
-    val all = remember { CommandCatalog.all.filter { it.id !in CommandCatalog.RETIRED && it.id in state.handlers }.distinctBy { it.id }.sortedBy { plain(it.label) } }
+    val all = remember { state.customizableCommands() }
     var query by remember { mutableStateOf("") }
     var command by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<RibbonItem?>(null) }

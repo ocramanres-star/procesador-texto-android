@@ -47,6 +47,9 @@ object HtmlImport {
         val quote: Boolean = false,
     ) : Block {
         val isEmpty: Boolean get() = inlines.none { it !is Text || it.text.isNotBlank() }
+
+        /** Una o varias imágenes sin texto: el párrafo de un objeto pegado. */
+        val isOnlyImages: Boolean get() = inlines.any { it is Image } && inlines.none { it is Text && it.text.isNotBlank() }
     }
 
     /** Lista del HTML: [id] distingue una lista de otra; [ordered] = numerada (ol). */

@@ -46,6 +46,10 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.PointerButtons
+import com.procesadortexto.shared.config.Controls
+import com.procesadortexto.shared.config.GestureAction
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.positionChanged
@@ -115,8 +119,11 @@ class PagePointer(
     /** Con el dedo (los tiradores de una imagen se cogen con más holgura). */
     val touch: Boolean = false,
 ) {
-    /** LONG_PRESS: pulsación larga con el dedo (modo táctil, RF-048); los DRAG y RELEASE que siguen son suyos. */
-    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER, LONG_PRESS }
+    /**
+     * LONG_PRESS: pulsación larga con el dedo (modo táctil, RF-048) u otro gesto que selecciona la palabra
+     * (RF-065); los DRAG y RELEASE que siguen son suyos. PASTE: un gesto que pega donde se ha pulsado.
+     */
+    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER, LONG_PRESS, PASTE }
 }
 
 /** Lo que se dibuja encima de las páginas: selección y cursor (no se imprimen, RF-014). */
@@ -184,8 +191,10 @@ fun DocumentView(
     onPointer: (PagePointer) -> Unit = {},
     /** El dedo empieza donde se arrastra algo (un tirador): no desplaza, envía PRESS/DRAG/RELEASE. */
     capturesTouch: (PagePointer) -> Boolean = { false },
-    /** Zoom con pellizco de dos dedos (modo táctil, RF-052). */
-    pinchZoom: Boolean = false,
+    /** Modo táctil (RF-048): zoom con pellizco de dos dedos (RF-052) y los gestos del dedo. */
+    touchMode: Boolean = false,
+    /** Qué hace cada gesto (RF-065). */
+    controls: Controls = Controls(),
     /** Desplazamiento horizontal de las páginas (la regla, RF-054, lo sigue). */
     hScroll: ScrollState = rememberScrollState(),
     /** Barras de desplazamiento (Opciones > Apariencia). */
@@ -223,7 +232,9 @@ fun DocumentView(
         lastZoom[0] = zoom
         pinchFocus[0] = null
     }
-    val pinchEnabled = rememberUpdatedState(pinchZoom)
+    val currentControls = rememberUpdatedState(controls)
+    val touchGestures = rememberUpdatedState(touchMode)
+    val pinchEnabled = rememberUpdatedState(touchMode && controls.touch.pinchZoom)
     BoxWithConstraints(
         modifier = modifier
             .background(LocalAppTheme.current.of(ThemePart.DESK, PartColor.BACKGROUND))
@@ -232,7 +243,7 @@ fun DocumentView(
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed) {
+                        if (event.type == PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed && currentControls.value.mouse.wheelZoom) {
                             val delta = event.changes.sumOf { it.scrollDelta.y.toDouble() }.toFloat()
                             if (delta != 0f) {
                                 val factor = if (delta < 0) 1.1f else 1f / 1.1f
@@ -314,7 +325,8 @@ fun DocumentView(
                     while (true) {
                         val down = awaitPointerEvent(PointerEventPass.Initial)
                         val first = down.changes.firstOrNull() ?: continue
-                        if (down.type != PointerEventType.Press || first.type != PointerType.Touch) continue
+                        val finger = first.type == PointerType.Touch || (first.type == PointerType.Stylus && !currentControls.value.pen.asMouse)
+                        if (down.type != PointerEventType.Press || !finger) continue
                         touchCaptured[0] = false
                         val start = first.position
                         var horizontal: Boolean? = null
@@ -349,7 +361,7 @@ fun DocumentView(
             contentPadding = PaddingValues(vertical = 24.dp),
         ) {
             itemsIndexed(pages) { index, page ->
-                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it).also { c -> touchCaptured[0] = c } }, { pinchEnabled.value }) { pointer.value(it) }
+                PageCanvas(page, index, families, measurer, zoom, overlay, { capture.value(it).also { c -> touchCaptured[0] = c } }, { touchGestures.value }, { currentControls.value }) { pointer.value(it) }
             }
         }
         if (verticalScrollbar) {
@@ -439,7 +451,8 @@ private fun PageCanvas(
     zoom: Float,
     overlay: Overlay,
     capturesTouch: (PagePointer) -> Boolean,
-    twoFingerMenu: () -> Boolean = { false },
+    touchMode: () -> Boolean = { false },
+    controls: () -> Controls = { Controls() },
     onPointer: (PagePointer) -> Unit,
 ) {
     val texts = remember(page, families) {
@@ -492,7 +505,7 @@ private fun PageCanvas(
     val currentPage = rememberUpdatedState(page)
     val pointerModifier = Modifier
         .pointerHoverIcon(overlay.pointerIcon)
-        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, twoFingerMenu, onPointer) }
+        .pointerInput(index) { pagePointerInput(index, { currentPage.value }, capturesTouch, touchMode, controls, onPointer) }
     val storyLabels = remember(page, overlay.story) {
         if (overlay.story == null || overlay.notesStory) emptyMap() else page.stories.associate { a ->
             a.partName + a.header to measurer.measure(
@@ -690,9 +703,6 @@ private fun DrawScope.drawOverlay(overlay: Overlay, page: Int, layout: PageLayou
     }
 }
 
-/** Pulsación larga del modo táctil, en ms (RF-048). */
-const val LONG_PRESS_MS = 300L
-
 /** Radio de los tiradores de la selección táctil, en dp (RF-048). */
 const val TOUCH_HANDLE_DP = 11f
 
@@ -801,59 +811,93 @@ private fun DrawScope.drawTableHandle(layout: PageLayout, key: Int, s: Float) {
 /**
  * Ratón: pulsar coloca el cursor (doble y triple clic cuentan), arrastrar selecciona,
  * botón derecho abre el menú contextual. Dedo: un toque sin desplazamiento coloca el cursor;
- * arrastrar se deja a la lista para desplazar las páginas.
+ * arrastrar se deja a la lista para desplazar las páginas. El lápiz hace como uno o como otro.
+ * Los tiempos y lo que hace cada gesto salen de Opciones > Controles (RF-065).
  */
 private suspend fun PointerInputScope.pagePointerInput(
     index: Int,
     page: () -> PageLayout,
     capturesTouch: (PagePointer) -> Boolean,
-    twoFingerMenu: () -> Boolean,
+    touchMode: () -> Boolean,
+    controls: () -> Controls,
     onPointer: (PagePointer) -> Unit,
 ) {
     var lastPressTime = 0L
     var lastPressPos = Offset.Zero
     var clicks = 0
+    // El toque anterior del dedo, para el doble toque.
+    var lastTapTime = 0L
+    var lastTapPos = Offset.Zero
     awaitPointerEventScope {
         while (true) {
             val event = awaitPointerEvent()
             val change = event.changes.firstOrNull() ?: continue
+            val c0 = controls()
+            val pen = change.type == PointerType.Stylus
+            val asMouse = change.type == PointerType.Mouse || (pen && c0.pen.asMouse)
             val pt = size.width / page().width // píxeles por punto
             fun make(kind: PagePointer.Kind, pos: Offset, n: Int) = PagePointer(
                 index, pos.x / pt, pos.y / pt, kind, n,
                 event.keyboardModifiers.isShiftPressed, event.keyboardModifiers.isCtrlPressed,
                 PAGE_GAP_DP.dp.toPx() / pt, pos.x / density, pos.y / density,
-                touch = change.type == PointerType.Touch,
+                touch = change.type == PointerType.Touch || (pen && !c0.pen.asMouse),
             )
-            if (event.type == PointerEventType.Move && change.type == PointerType.Mouse && !event.buttons.isPrimaryPressed) {
+            /** Un gesto terminado que no arrastra nada (botones, dos dedos, doble toque). */
+            fun act(action: GestureAction, pos: Offset) {
+                when (action) {
+                    GestureAction.NONE -> {}
+                    GestureAction.MENU -> onPointer(make(PagePointer.Kind.SECONDARY, pos, 1))
+                    GestureAction.PASTE -> onPointer(make(PagePointer.Kind.PASTE, pos, 1))
+                    GestureAction.WORD -> {
+                        onPointer(make(PagePointer.Kind.LONG_PRESS, pos, 1))
+                        onPointer(make(PagePointer.Kind.RELEASE, pos, 1))
+                    }
+                }
+            }
+            if (event.type == PointerEventType.Move && !change.pressed && (change.type == PointerType.Mouse || (pen && c0.pen.hover))) {
                 onPointer(make(PagePointer.Kind.HOVER, change.position, 0))
                 continue
             }
             if (event.type != PointerEventType.Press) continue
-            if (change.type == PointerType.Mouse || change.type == PointerType.Stylus) {
-                if (event.buttons.isSecondaryPressed) {
-                    change.consume()
-                    onPointer(make(PagePointer.Kind.SECONDARY, change.position, 1))
-                    continue
-                }
-                if (!event.buttons.isPrimaryPressed) continue
+            val button = pointerButton(change.type, event.buttons)
+            if (button != PointerButtonKind.TIP) {
+                change.consume()
+                act(
+                    when (button) {
+                        PointerButtonKind.PEN -> c0.pen.button
+                        PointerButtonKind.MIDDLE -> c0.mouse.middle
+                        PointerButtonKind.RIGHT -> c0.mouse.right
+                        else -> GestureAction.NONE
+                    },
+                    change.position,
+                )
+                continue
+            }
+            if (asMouse) {
                 val now = change.uptimeMillis
-                clicks = if (now - lastPressTime < 500 && (change.position - lastPressPos).getDistance() < 8f) clicks % 3 + 1 else 1
+                val doubleMs = if (pen) c0.pen.doubleMs else c0.mouse.doubleMs
+                // La punta del lápiz no cae dos veces en el mismo punto.
+                val near = if (pen) 16.dp.toPx() else 8f
+                clicks = if (now - lastPressTime < doubleMs && (change.position - lastPressPos).getDistance() < near) clicks % 3 + 1 else 1
                 lastPressTime = now
                 lastPressPos = change.position
                 change.consume()
                 onPointer(make(PagePointer.Kind.PRESS, change.position, clicks))
                 // Arrastrar para seleccionar, hasta soltar el botón.
+                val threshold = (if (pen) c0.pen.dragDp else c0.mouse.dragDp).dp.toPx()
+                var dragging = false
                 while (true) {
                     val e = awaitPointerEvent()
                     val c = e.changes.firstOrNull { it.id == change.id } ?: break
                     if (!c.pressed) {
                         c.consume()
-                        onPointer(make(PagePointer.Kind.RELEASE, c.position, clicks))
+                        onPointer(make(PagePointer.Kind.RELEASE, if (dragging) c.position else change.position, clicks))
                         break
                     }
                     if (c.positionChanged()) {
                         c.consume()
-                        onPointer(make(PagePointer.Kind.DRAG, c.position, clicks))
+                        if ((c.position - change.position).getDistance() >= threshold) dragging = true
+                        if (dragging) onPointer(make(PagePointer.Kind.DRAG, c.position, clicks))
                     }
                 }
             } else {
@@ -879,30 +923,37 @@ private suspend fun PointerInputScope.pagePointerInput(
                 // dedo, arrastrar amplía la selección (RF-048).
                 val down = change.position
                 val downTime = change.uptimeMillis
+                // Los gestos del dedo son del modo táctil; los del lápiz, si se ha elegido que haga de dedo, siempre.
+                val gestures = pen || touchMode()
+                val hold = if (!gestures) GestureAction.NONE else if (pen) c0.pen.hold else c0.touch.hold
+                val holdMs = if (pen) c0.pen.holdMs else c0.touch.holdMs
                 var moved = false
                 var longPress = false
                 var lastTime = downTime
                 // Modo táctil: tocar con dos dedos a la vez es el clic derecho (Ocram, 2026-12-18).
                 var twoFingers = false
                 while (true) {
-                    // Más corta que la del sistema (Ocram, 2026-12-15).
-                    val wait = minOf(viewConfiguration.longPressTimeoutMillis, LONG_PRESS_MS) - (lastTime - downTime)
+                    val wait = holdMs - (lastTime - downTime)
                     val e = if (!moved && !longPress && !twoFingers) withTimeoutOrNull(wait.coerceAtLeast(1L)) { awaitPointerEvent() } else awaitPointerEvent()
-                    if (e != null && !longPress && twoFingerMenu() && e.changes.count { it.pressed } >= 2) twoFingers = true
+                    if (e != null && !longPress && touchMode() && e.changes.count { it.pressed } >= 2) twoFingers = true
                     if (twoFingers && e != null) {
                         // Se mueven (desplazar, pellizcar) o el pellizco se los queda: no es un toque.
                         for (k in e.changes) if (k.isConsumed || (k.id == change.id && (k.position - down).getDistance() > viewConfiguration.touchSlop)) moved = true
                         if (e.changes.none { it.pressed }) {
-                            if (!moved) onPointer(make(PagePointer.Kind.SECONDARY, down, 1))
+                            if (!moved) act(c0.touch.twoFingers, down)
                             break
                         }
                         continue
                     }
                     if (e == null) {
-                        if (capturesTouch(make(PagePointer.Kind.LONG_PRESS, down, 1))) {
+                        if (hold == GestureAction.WORD) {
                             longPress = true
                             onPointer(make(PagePointer.Kind.LONG_PRESS, down, 1))
-                        } else moved = true
+                        } else {
+                            // Ni toque ni arrastre: lo que quede del gesto no hace nada más.
+                            act(hold, down)
+                            moved = true
+                        }
                         continue
                     }
                     val c = e.changes.firstOrNull { it.id == change.id } ?: break
@@ -919,13 +970,34 @@ private suspend fun PointerInputScope.pagePointerInput(
                     }
                     if ((c.position - down).getDistance() > viewConfiguration.touchSlop || c.isConsumed) moved = true
                     if (!c.pressed) {
-                        if (!moved) onPointer(make(PagePointer.Kind.TAP, c.position, 1))
+                        if (moved) break
+                        val second = gestures && !pen && c0.touch.double != GestureAction.NONE &&
+                            downTime - lastTapTime < c0.touch.doubleMs && (down - lastTapPos).getDistance() < 24.dp.toPx()
+                        if (second) act(c0.touch.double, down) else onPointer(make(PagePointer.Kind.TAP, c.position, 1))
+                        lastTapTime = if (second) 0L else c.uptimeMillis
+                        lastTapPos = down
                         break
                     }
                 }
             }
         }
     }
+}
+
+/** Con qué se ha pulsado: la punta (dedo, lápiz o botón izquierdo) u otro botón. */
+internal enum class PointerButtonKind { TIP, RIGHT, MIDDLE, PEN, OTHER }
+
+internal fun pointerButton(type: PointerType, buttons: PointerButtons): PointerButtonKind = when (type) {
+    PointerType.Mouse -> when {
+        buttons.isSecondaryPressed -> PointerButtonKind.RIGHT
+        buttons.isPrimaryPressed -> PointerButtonKind.TIP
+        buttons.isTertiaryPressed -> PointerButtonKind.MIDDLE
+        else -> PointerButtonKind.OTHER
+    }
+    // En Android la punta no cuenta como botón: si hay alguno pulsado, es el del lápiz.
+    PointerType.Stylus -> if (buttons.isPrimaryPressed || buttons.isSecondaryPressed || buttons.isTertiaryPressed) PointerButtonKind.PEN else PointerButtonKind.TIP
+    PointerType.Eraser -> PointerButtonKind.PEN
+    else -> PointerButtonKind.TIP
 }
 
 private fun DrawScope.drawTextItem(item: TextItem, layout: TextLayoutResult, s: Float) {

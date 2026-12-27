@@ -3,6 +3,7 @@ package com.procesadortexto.shared.ui
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -21,9 +22,10 @@ import com.procesadortexto.shared.config.AppConfig
 
 /**
  * Archivo > Archivos de configuración (RF-025): la lista de los .json, la carpeta donde están y
- * los botones Recargar configuración, Restaurar valores por defecto (con confirmación) y Abrir
+ * los botones Exportar e Importar configuración (RF-066), Recargar configuración, Restaurar valores por defecto (con confirmación) y Abrir
  * carpeta. Abrir edita un archivo en una ventana nueva (RF-051).
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ConfigFilesDialog(state: AppState) {
     var confirmRestore by remember { mutableStateOf(false) }
@@ -61,7 +63,8 @@ fun ConfigFilesDialog(state: AppState) {
                 "Si lo cambias con otra app, pulsa Recargar configuración.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+            ConfigTransferButtons(state)
             TextButton(onClick = { state.reloadConfig() }) { Text("Recargar configuración", maxLines = 1) }
             TextButton(onClick = { confirmRestore = true }) { Text("Restaurar valores por defecto", maxLines = 1) }
             TextButton(onClick = { state.openConfigFolder() }) { Text("Abrir carpeta", maxLines = 1) }

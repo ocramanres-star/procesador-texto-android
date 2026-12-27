@@ -154,6 +154,9 @@ object CommandCatalog {
         CommandInfo("verBarraSuperior", "Barra superior", null, "RF-063"),
         CommandInfo("verBarraHerramientas", "Barra de herramientas", null, "RF-063"),
         CommandInfo("verBarraInferior", "Barra inferior", null, "RF-063"),
+        CommandInfo("fijarBarraSuperior", "Fijar la barra superior", null, "RF-063"),
+        CommandInfo("fijarBarraHerramientas", "Fijar la barra de herramientas", null, "RF-063"),
+        CommandInfo("fijarBarraInferior", "Fijar la barra inferior", null, "RF-063"),
         CommandInfo("modoVisualizacion", "Modo visualización", null, "RF-063"),
         // Vista > Revisión (RF-034).
         CommandInfo("revisarOrtografia", "Ortografía", null, "RF-034"),
