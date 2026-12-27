@@ -2277,7 +2277,7 @@ class AppState(
 
     // ---------------------------------------------------------- Buscar y reemplazar (RF-013)
 
-    /** Barra de búsqueda abierta; [findReplace] = también la fila de reemplazar (Ctrl+H). */
+    /** Buscar abierto, en el panel de navegación; [findReplace] = también la parte de reemplazar (Ctrl+H). */
     var findOpen by mutableStateOf(false)
     var findReplace by mutableStateOf(false)
     var findQuery by mutableStateOf("")
@@ -2286,11 +2286,37 @@ class AppState(
     var findWholeWord by mutableStateOf(false)
     var findFocusRequests by mutableIntStateOf(0)
 
+    /** La última búsqueda y sus coincidencias: las piden el documento, el contador y la lista del panel. */
+    private var lastFind: Pair<List<Any>, List<Selection>>? = null
+
     /** Coincidencias resaltadas en el documento, como el panel de búsqueda de Word. */
     fun findMatches(): List<Selection> {
         val e = editor ?: return emptyList()
         @Suppress("UNUSED_VARIABLE") val v = version
-        return if (findOpen) e.findAll(findQuery, findMatchCase, findWholeWord) else emptyList()
+        if (!findOpen) return emptyList()
+        val asked = listOf(e, e.revision, e.paragraphs, findQuery, findMatchCase, findWholeWord)
+        lastFind?.let { (key, found) -> if (key.size == asked.size && key.indices.all { k -> if (k == 0 || k == 2) key[k] === asked[k] else key[k] == asked[k] }) return found }
+        return e.findAll(findQuery, findMatchCase, findWholeWord).also { lastFind = asked to it }
+    }
+
+    /** Cuál de [all] está seleccionada en el documento, o -1. */
+    fun currentMatch(all: List<Selection> = findMatches()): Int {
+        val s = editor?.selection ?: return -1
+        val k = all.binarySearch { it.start.compareTo(s.start) }
+        return if (k >= 0 && all[k].end == s.end) k else -1
+    }
+
+    /** Clic en un resultado del panel: queda seleccionado en el documento y a la vista. */
+    fun goToMatch(match: Selection) {
+        val e = editor ?: return
+        if (match.end.paragraph >= e.paragraphs.size || match.end.offset > e.source(match.end.paragraph).text.length) return
+        e.select(match)
+        changed()
+    }
+
+    /** Lo que rodea a [match] en su párrafo, para la lista de resultados. */
+    fun matchSnippet(match: Selection): FindSnippet? = editor?.let { e ->
+        if (match.end.paragraph >= e.paragraphs.size) null else FindSnippet.of(e.source(match.end.paragraph).text, match.start.offset, match.end.offset)
     }
 
     /** "3 de 12": la coincidencia seleccionada y el total. */
@@ -2298,8 +2324,7 @@ class AppState(
         val all = findMatches()
         if (findQuery.isEmpty()) return ""
         if (all.isEmpty()) return "Sin resultados"
-        val s = editor?.selection
-        val k = all.indexOfFirst { it.start == s?.start && it.end == s.end }
+        val k = currentMatch(all)
         return if (k >= 0) "${k + 1} de ${all.size}" else "${all.size} resultados"
     }
 
@@ -2672,13 +2697,15 @@ class AppState(
     private var viewPinned by mutableStateOf(NO_BARS)
     private var viewVisible by mutableStateOf(NO_BARS)
 
+    private val editingBars get() = ShownBars(ui.topBar, ui.toolBar, ui.bottomBar, ui.navigationPane)
+
     /** Barras que no están ocultas, fijas o no: la casilla de "Ver barra…". */
     val visibleBars: ShownBars
-        get() = if (viewing) viewVisible else ShownBars(ui.topBar, ui.toolBar, ui.bottomBar)
+        get() = if (viewing) viewVisible else editingBars
 
     /** El pin de cada barra (RF-063). */
     val pinnedBars: ShownBars
-        get() = if (viewing) viewPinned else ShownBars(ui.topBarPinned, ui.toolBarPinned, ui.bottomBarPinned)
+        get() = if (viewing) viewPinned else ShownBars(ui.topBarPinned, ui.toolBarPinned, ui.bottomBarPinned, ui.navigationPinned)
 
     /** Barras fijas de lo que se está viendo: la edición o la lectura. */
     val shownBars: ShownBars get() = visibleBars and pinnedBars
@@ -2694,6 +2721,7 @@ class AppState(
             ui.copy(
                 topBar = visible.top, toolBar = visible.tools, bottomBar = visible.bottom,
                 topBarPinned = pinned.top, toolBarPinned = pinned.tools, bottomBarPinned = pinned.bottom,
+                navigationPane = visible.navigation, navigationPinned = pinned.navigation,
             ),
         )
     }
@@ -2731,7 +2759,7 @@ class AppState(
         brushArmed = false
         styleBrushArmed = false
         contextMenuAt = null
-        viewVisible = ShownBars(ui.topBar, ui.toolBar, ui.bottomBar)
+        viewVisible = editingBars
         viewPinned = NO_BARS
         viewMode = true
         viewTarget = null
@@ -3301,7 +3329,8 @@ class AppState(
         // Botón a la derecha de las pestañas (RF-060): pantalla completa o con las barras del sistema.
         m["pantallaCompleta"] = CommandHandler(checked = { ui.fullScreen }) { saveUi(ui.copy(fullScreen = !ui.fullScreen)) }
         // Panel de navegación (RF-017) e Insertar símbolo (RF-042).
-        m["panelNavegacion"] = CommandHandler(checked = { ui.navigationPane }) { saveUi(ui.copy(navigationPane = !ui.navigationPane)) }
+        m["panelNavegacion"] = CommandHandler(checked = { visibleBars.navigation }) { setBars(visible = visibleBars.copy(navigation = !visibleBars.navigation)) }
+        m["fijarPanelNavegacion"] = CommandHandler(enabled = { visibleBars.navigation }, checked = { pinnedBars.navigation }) { setBars(pinned = pinnedBars.copy(navigation = !pinnedBars.navigation)) }
         m["simbolo"] = CommandHandler(enabled = { canEdit() }) { symbolDialogOpen = true }
         m["ecuacion"] = CommandHandler(enabled = { canEdit() }) { openEquation() }
         m["panelSimbolos"] = CommandHandler(checked = { ui.equationPane }) { saveUi(ui.copy(equationPane = !ui.equationPane)) }
@@ -4674,7 +4703,7 @@ class AppState(
             "modoVisualizacion", "verBarraSuperior", "verBarraHerramientas", "verBarraInferior",
             "fijarBarraSuperior", "fijarBarraHerramientas", "fijarBarraInferior", "nuevo", "nuevoDesdePlantilla", "abrir", "recientes",
             "guardar", "guardarComo", "guardarComoPlantilla", "imprimirPdf", "exportarPdf", "imprimir", "historialVersiones", "opciones",
-            "archivosConfiguracion", "recargarConfiguracion", "panelNavegacion", "zoom100", "documentosAbiertos", "cambiarDocumento",
+            "archivosConfiguracion", "recargarConfiguracion", "panelNavegacion", "fijarPanelNavegacion", "zoom100", "documentosAbiertos", "cambiarDocumento",
             "cerrarDocumento", "nuevaVentana", "modoOscuro", "modoTactil", "pantallaCompleta",
         )
 

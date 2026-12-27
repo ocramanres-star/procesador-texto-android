@@ -138,6 +138,7 @@ object CommandCatalog {
         CommandInfo("modificarReferencia", "Modificar referencia cruzada…", null, "RF-043"),
         // Vista
         CommandInfo("panelNavegacion", "Panel de navegación", null, "RF-017"),
+        CommandInfo("fijarPanelNavegacion", "Fijar el panel de navegación", null, "RF-017"),
         CommandInfo("panelSimbolos", "Símbolos de ecuación", null, "RF-021"),
         CommandInfo("zoom100", "100 %", null, "RF-036"),
         CommandInfo("anchoPagina", "Ancho de página", null, "RF-036"),

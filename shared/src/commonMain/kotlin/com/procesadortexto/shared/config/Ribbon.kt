@@ -221,8 +221,16 @@ data class UiConfig(
     val historyVersions: Int = 10,
     /** Regla sobre el documento (RF-054, Vista > Mostrar > Regla). */
     val ruler: Boolean = false,
-    /** Panel de navegación con los títulos a la izquierda (RF-017, Vista > Mostrar). */
+    /**
+     * Panel de navegación con los títulos (RF-017): si se ve, su pin (como el de las barras), su lado, lo que
+     * mide desde ese lado hacia el documento, en dp, y el tamaño (sp) y la fuente de su texto (vacía = la de la interfaz).
+     */
     val navigationPane: Boolean = false,
+    val navigationPinned: Boolean = true,
+    val navigationSide: BarSide = BarSide.LEFT,
+    val navigationSize: Float = 280f,
+    val navigationTextSize: Float = 14f,
+    val navigationFont: String = "",
     /** Panel de símbolos de ecuación a la derecha (RF-021, Vista > Mostrar). */
     val equationPane: Boolean = false,
     /** Símbolos usados recientemente en Insertar símbolo (RF-042), el más reciente primero. */
@@ -297,6 +305,11 @@ data class UiConfig(
             "copiasHistorial" to historyVersions,
             "regla" to ruler,
             "panelNavegacion" to navigationPane,
+            "panelNavegacionFijo" to navigationPinned,
+            "posicionPanelNavegacion" to navigationSide.id,
+            "grosorPanelNavegacion" to navigationSize,
+            "tamanoTextoPanelNavegacion" to navigationTextSize,
+            "fuentePanelNavegacion" to navigationFont,
             "panelSimbolos" to equationPane,
             "simbolosRecientes" to recentSymbols,
             "segundosAviso" to noticeSeconds,
@@ -365,6 +378,8 @@ data class UiConfig(
             documentTabsSide = d.documentTabsSide, bottomBarSide = d.bottomBarSide,
             topBar = d.topBar, toolBar = d.toolBar, bottomBar = d.bottomBar,
             topBarPinned = d.topBarPinned, toolBarPinned = d.toolBarPinned, bottomBarPinned = d.bottomBarPinned,
+            navigationPane = d.navigationPane, navigationPinned = d.navigationPinned, navigationSide = d.navigationSide,
+            navigationSize = d.navigationSize, navigationTextSize = d.navigationTextSize, navigationFont = d.navigationFont,
             spellCheck = d.spellCheck, grammarCheck = d.grammarCheck, controls = d.controls)
     }
 
@@ -375,6 +390,9 @@ data class UiConfig(
         /** Topes de las filas de la cinta y de las herramientas por línea. */
         const val MAX_RIBBON_ROWS = 6
         const val MAX_PER_LINE = 20
+
+        /** Entre cuánto y cuánto puede medir el panel de navegación, en dp. */
+        val NAVIGATION_SIZES = 160f..600f
 
         /** Modos de los botones de la cinta (RF-061). */
         val BUTTON_MODES = listOf("icono", "iconoTexto", "texto")
@@ -429,6 +447,12 @@ data class UiConfig(
                 ruler = (o["regla"] ?: false) as? Boolean ?: throw ConfigException("\"regla\" debe ser true o false"),
                 navigationPane = (o["panelNavegacion"] ?: false) as? Boolean
                     ?: throw ConfigException("\"panelNavegacion\" debe ser true o false"),
+                navigationPinned = (o["panelNavegacionFijo"] ?: d.navigationPinned) as? Boolean
+                    ?: throw ConfigException("\"panelNavegacionFijo\" debe ser true o false"),
+                navigationSide = side("posicionPanelNavegacion", d.navigationSide),
+                navigationSize = num("grosorPanelNavegacion", d.navigationSize, NAVIGATION_SIZES),
+                navigationTextSize = num("tamanoTextoPanelNavegacion", d.navigationTextSize, 8f..28f),
+                navigationFont = (o["fuentePanelNavegacion"] ?: d.navigationFont).asText("\"fuentePanelNavegacion\""),
                 equationPane = (o["panelSimbolos"] ?: false) as? Boolean
                     ?: throw ConfigException("\"panelSimbolos\" debe ser true o false"),
                 recentSymbols = (o["simbolosRecientes"] ?: emptyList<Any?>()).asList("\"simbolosRecientes\"")

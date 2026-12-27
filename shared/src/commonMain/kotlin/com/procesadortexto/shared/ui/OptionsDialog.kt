@@ -57,6 +57,7 @@ enum class OptionsTab(val group: OptionsGroup, val label: String) {
     TOP(OptionsGroup.INTERFACE, "Barra superior"),
     TOOLS(OptionsGroup.INTERFACE, "Herramientas"),
     OTHER_BARS(OptionsGroup.INTERFACE, "Otras barras"),
+    NAVIGATION(OptionsGroup.INTERFACE, "Panel de navegación"),
     RIBBON(OptionsGroup.INTERFACE, "Cinta"),
     APPEARANCE(OptionsGroup.APPEARANCE, "General"),
     THEMES(OptionsGroup.APPEARANCE, "Temas"),
@@ -179,6 +180,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
             OptionsTab.TOP -> TopBarOptions(ui, ::preview)
             OptionsTab.TOOLS -> ToolBarOptions(ui, ::preview)
             OptionsTab.OTHER_BARS -> OtherBarOptions(ui, ::preview)
+            OptionsTab.NAVIGATION -> NavigationOptions(ui, ::preview)
             OptionsTab.RIBBON -> RibbonOptions(state)
             OptionsTab.TOUCH -> TouchOptions(ui, ::preview)
             OptionsTab.MOUSE -> MouseOptions(ui, ::preview)
@@ -312,6 +314,25 @@ private fun OtherBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
     }
 }
 
+/** Opciones > Panel de navegación (RF-017): lo mismo que cualquier otra barra. */
+@Composable
+private fun NavigationOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+    OptionGroup("Visibilidad", first = true) {
+        BarModeRow("Cuándo se ve el panel de navegación", ui.navigationPane, ui.navigationPinned, "Oculto") { shown, pinned -> preview(ui.copy(navigationPane = shown, navigationPinned = pinned)) }
+        Text("Buscar y Reemplazar se abren en este panel, aunque esté oculto, y al cerrarlos vuelve a quedar como estaba.", style = MaterialTheme.typography.bodySmall)
+    }
+    OptionGroup("Tamaño") {
+        OptionSlider("Grosor del panel: ${ui.navigationSize.roundToInt()}", ui.navigationSize, UiConfig.NAVIGATION_SIZES) { preview(ui.copy(navigationSize = (it / 10f).roundToInt() * 10f)) }
+    }
+    OptionGroup("Texto") {
+        FontMenu("Fuente", ui.navigationFont, withDefault = true) { preview(ui.copy(navigationFont = it)) }
+        SizeSlider("Tamaño del texto", ui.navigationTextSize, 8f..28f) { preview(ui.copy(navigationTextSize = it)) }
+    }
+    OptionGroup("Posición") {
+        ChipRow("Panel de navegación", BarSide.entries.map { it to it.id.replaceFirstChar { c -> c.uppercase() } }, ui.navigationSide) { preview(ui.copy(navigationSide = it)) }
+    }
+}
+
 @Composable
 private fun PercentSlider(label: String, value: Float, onChange: (Float) -> Unit) =
     OptionSlider("$label: ${value.roundToInt()} %", value, 50f..200f) { onChange((it / 5f).roundToInt() * 5f) }
@@ -355,9 +376,9 @@ private fun BarSideRow(label: String, side: BarSide, onChoose: (BarSide) -> Unit
 
 /** Cuándo se ve una barra (RF-063): lo mismo que su casilla y su pin del menú ☰. */
 @Composable
-private fun BarModeRow(label: String, shown: Boolean, pinned: Boolean, onChoose: (Boolean, Boolean) -> Unit) =
+private fun BarModeRow(label: String, shown: Boolean, pinned: Boolean, hiddenLabel: String = BarMode.HIDDEN.label, onChoose: (Boolean, Boolean) -> Unit) =
     // Oculta conserva el pin que tenía, para cuando se vuelva a ver.
-    ChipRow(label, BarMode.entries.map { it to it.label }, BarMode.of(shown, pinned)) { onChoose(it != BarMode.HIDDEN, if (it == BarMode.HIDDEN) pinned else it == BarMode.PINNED) }
+    ChipRow(label, BarMode.entries.map { it to if (it == BarMode.HIDDEN) hiddenLabel else it.label }, BarMode.of(shown, pinned)) { onChoose(it != BarMode.HIDDEN, if (it == BarMode.HIDDEN) pinned else it == BarMode.PINNED) }
 
 /** Grupo de opciones con su título, separado del anterior por una línea (Ocram, 2026-12-23). */
 @Composable

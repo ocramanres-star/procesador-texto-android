@@ -134,7 +134,7 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
                         MenuIcon(state, command, 20.dp)
                     }
                 },
-                trailingIcon = pin?.let { { BarPin(state, it, label.removePrefix("Ver ")) } },
+                trailingIcon = pin?.let { { BarPin(state, it, label.removePrefix("Ver ").let { bar -> if (bar.startsWith("panel")) "del $bar" else "de la $bar" }) } },
                 enabled = h.enabled(),
                 onClick = {
                     onClose()
@@ -145,6 +145,7 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
         option("verBarraSuperior", "Ver barra superior", pin = "fijarBarraSuperior")
         option("verBarraHerramientas", "Ver barra de herramientas", pin = "fijarBarraHerramientas")
         option("verBarraInferior", "Ver barra inferior", pin = "fijarBarraInferior")
+        option("panelNavegacion", "Ver panel de navegación", pin = "fijarPanelNavegacion")
         HorizontalDivider()
         option("modoVisualizacion", "Modo visualización")
         HorizontalDivider()
@@ -187,14 +188,14 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
  * fija; quitado, sale al llevar el ratón a su lado de la ventana o al pulsarlo. No cierra el menú.
  */
 @Composable
-private fun BarPin(state: AppState, command: String, bar: String) {
+internal fun BarPin(state: AppState, command: String, bar: String) {
     val h = state.handlers.getValue(command)
     val pinned = h.checked() == true
     val enabled = h.enabled()
     val color = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Box(
         Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).clickable(enabled = enabled) { state.run(command) }
-            .semantics { contentDescription = "Pin de la $bar: " + if (pinned) "fija" else "sale al pasar el ratón o pulsar" },
+            .semantics { contentDescription = "Pin $bar: " + if (pinned) (if (bar.startsWith("del ")) "fijo" else "fija") else "sale al pasar el ratón o pulsar" },
         contentAlignment = Alignment.Center,
     ) { PinIcon(pinned, if (enabled) color else color.copy(alpha = 0.35f)) }
 }

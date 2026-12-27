@@ -90,7 +90,7 @@ enum class ThemePart(
         ),
     ),
     FIND_BAR(
-        "barraBuscar", "Barra Buscar y reemplazar", "", BARS,
+        "barraBuscar", "Buscar y reemplazar", "En el panel de navegación", WINDOWS,
         colors = mapOf(
             PartColor.BACKGROUND to general(ThemeColor.PANEL), PartColor.TEXT to general(ThemeColor.TEXT), PartColor.ACCENT to general(ThemeColor.ACCENT),
             PartColor.FIELD to general(ThemeColor.FIELD), PartColor.BORDER to general(ThemeColor.BORDER),

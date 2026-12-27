@@ -91,7 +91,6 @@ import com.procesadortexto.shared.resources.allFontResources
 import com.procesadortexto.shared.ui.AppState
 import com.procesadortexto.shared.ui.TableZone
 import com.procesadortexto.shared.ui.ParagraphDialog
-import com.procesadortexto.shared.ui.FindBar
 import com.procesadortexto.shared.ui.NavigationPane
 import com.procesadortexto.shared.ui.EquationPane
 import com.procesadortexto.shared.ui.MovableDialog
@@ -130,6 +129,18 @@ import androidx.compose.foundation.clickable
 import com.procesadortexto.shared.ui.AlertDialog
 import com.procesadortexto.shared.ui.VersionHistoryDialog
 import com.procesadortexto.shared.ui.VersionPreviewDialog
+
+/**
+ * Una barra o panel en su lado de la ventana (RF-063). [fixed]: siempre a la vista; [auto]: sin fijar,
+ * sale al llevar el puntero a su sitio; [called]: oculta, pero llamada con un clic. [repeats]: estando
+ * fija, sale también con las que la apartan.
+ */
+private class SideBar(
+    val name: String, val fixed: Boolean, val auto: Boolean, val called: Boolean = false, val repeats: Boolean = true,
+    val content: @Composable () -> Unit,
+) {
+    val comesOut get() = !fixed && (auto || called)
+}
 
 /**
  * Pantalla principal (Fase 3): cinta de pestañas (RF-015, RF-016), documento paginado y
@@ -271,82 +282,79 @@ fun App(
                 }
             }
             androidx.compose.runtime.CompositionLocalProvider(com.procesadortexto.shared.ui.LocalEdgeBars provides bars) {
-            // Lados con alguna barra sin fijar: sus barras salen al llevar el ratón a ese borde o al pulsarlo.
             val auto = state.autoBars
-            val hidden = buildSet {
-                if (auto.top) add(ui.topBarSide)
-                if (auto.tools) add(ui.toolBarSide)
-                if (auto.bottom) add(ui.bottomBarSide)
-                if (state.viewing && !shown.top) add(ui.documentTabsSide)
-            }
-            val fixedSides = setOfNotNull(ui.topBarSide.takeIf { shown.top }, ui.toolBarSide.takeIf { shown.tools }, ui.bottomBarSide.takeIf { shown.bottom })
+            // Mientras se busca, el panel está fijo (RF-013), y arriba si a un lado no dejaría ver el documento.
+            val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+            val narrow = with(baseDensity) { window.width.toDp() } < com.procesadortexto.shared.ui.NARROW_WINDOW
+            val panelSide = if (state.findOpen && narrow && ui.navigationSide.vertical) BarSide.TOP else ui.navigationSide
+            val tabsFixed = !state.viewing || shown.top
 
-            /** Las barras de [side], desde el borde hacia el documento; [all]: también las que están sin fijar. */
-            @Composable
-            fun barsAt(side: BarSide, all: Boolean, tabs: Boolean) {
-                val status: @Composable () -> Unit = { if (ui.bottomBarSide == side && (shown.bottom || all && auto.bottom)) statusBar(side.vertical) }
-                val rest: @Composable () -> Unit = {
-                    val top = ui.topBarSide == side && (shown.top || all && auto.top)
-                    val tools = ui.toolBarSide == side && (shown.tools || all && (auto.tools || bars.toolsCalled == side))
-                    // La de herramientas, siempre más cerca del documento.
-                    if (side == BarSide.BOTTOM || side == BarSide.RIGHT) {
-                        if (tools) ribbon(false, side.vertical)
-                        if (top) ribbon(true, side.vertical)
-                    } else {
-                        if (top) ribbon(true, side.vertical)
-                        if (tools) ribbon(false, side.vertical)
-                    }
-                }
-                val documents: @Composable () -> Unit = {
-                    if (tabs && ui.documentTabsSide == side) com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag)
-                }
-                // La inferior queda la última por la izquierda y por arriba, y la más pegada al borde por abajo y por la derecha.
-                val inOrder: @Composable () -> Unit = {
-                    if (side == BarSide.TOP || side == BarSide.LEFT) {
-                        rest()
-                        status()
-                        documents()
-                    } else {
-                        documents()
-                        rest()
-                        status()
-                    }
-                }
-                if (side.vertical) Row(Modifier.fillMaxHeight()) { inOrder() } else Column { inOrder() }
+            /** Las barras de [side], desde el borde de la ventana hacia el documento. */
+            fun barsAt(side: BarSide): List<SideBar> {
+                val top = SideBar("barra superior", shown.top, auto.top) { ribbon(true, side.vertical) }.takeIf { ui.topBarSide == side }
+                val tools = SideBar("barra de herramientas", shown.tools, auto.tools, called = bars.toolsCalled == side) { ribbon(false, side.vertical) }.takeIf { ui.toolBarSide == side }
+                val status = SideBar("barra inferior", shown.bottom, auto.bottom) { statusBar(side.vertical) }.takeIf { ui.bottomBarSide == side }
+                val documents = SideBar("documentos abiertos", tabsFixed, !tabsFixed, repeats = false) { com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag) }.takeIf { ui.documentTabsSide == side }
+                val panel = SideBar("panel de navegación", state.findOpen || shown.navigation, !state.findOpen && auto.navigation, repeats = false) {
+                    Themed(ThemePart.PANELS) { NavigationPane(state, side) }
+                }.takeIf { panelSide == side && state.doc != null }
+                // La de herramientas, siempre más cerca del documento que la superior. La inferior queda detrás de ellas
+                // por la izquierda y por arriba, y la más pegada al borde por abajo y por la derecha.
+                val outer = if (side == BarSide.BOTTOM || side == BarSide.RIGHT) listOf(status, top, tools) else listOf(top, tools, status)
+                return (outer + documents + panel).filterNotNull()
             }
+            val sideBars = BarSide.entries.associateWith { barsAt(it) }
+
+            // Lados con alguna barra sin fijar: salen al llevar el ratón a su sitio o al pulsarlo.
+            val hidden = sideBars.filterValues { list -> list.any { it.auto } }.keys
+
+            /** En fila o en columna, según el lado y en el orden que les toca. */
+            @Composable
+            fun Line(side: BarSide, parts: List<@Composable () -> Unit>) {
+                val inOrder = if (side == BarSide.BOTTOM || side == BarSide.RIGHT) parts.asReversed() else parts
+                if (side.vertical) Row(Modifier.fillMaxHeight()) { inOrder.forEach { it() } } else Column { inOrder.forEach { it() } }
+            }
+
+            /** Las barras fijas de [side] y, justo donde van a salir las que no lo están, su [place]. */
+            @Composable
+            fun FixedBars(side: BarSide, place: @Composable (BarSide) -> Unit) {
+                val list = sideBars.getValue(side)
+                val first = list.indexOfFirst { it.comesOut }
+                Line(side, buildList {
+                    list.forEachIndexed { i, bar ->
+                        if (i == first) add { place(side) }
+                        if (bar.fixed) add(bar.content)
+                    }
+                })
+            }
+
+            /** Lo que sale en [side]: las que no están fijas y, detrás, las fijas a las que apartan. */
+            @Composable
+            fun ComingBars(side: BarSide) =
+                Line(side, sideBars.getValue(side).dropWhile { !it.comesOut }.filter { it.comesOut || it.fixed && it.repeats }.map { it.content })
             com.procesadortexto.shared.ui.EdgeBarsBox(
                 bars = bars,
                 hidden = hidden,
-                touchEdge = { if (!state.viewing) com.procesadortexto.shared.ui.HANDLE_STRIP else if (it in fixedSides) com.procesadortexto.shared.ui.TOUCH_EDGE_WITH_BAR else com.procesadortexto.shared.ui.TOUCH_EDGE },
+                touchEdge = { if (!state.viewing) com.procesadortexto.shared.ui.HANDLE_STRIP else if (sideBars.getValue(it).dropWhile { b -> !b.comesOut }.any { b -> b.fixed }) com.procesadortexto.shared.ui.TOUCH_EDGE_WITH_BAR else com.procesadortexto.shared.ui.TOUCH_EDGE },
                 penHover = ui.controls.pen.hover,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
                 strips = !state.viewing,
-                names = { side ->
-                    listOfNotNull(
-                        "barra superior".takeIf { auto.top && ui.topBarSide == side },
-                        "barra de herramientas".takeIf { auto.tools && ui.toolBarSide == side },
-                        "barra inferior".takeIf { auto.bottom && ui.bottomBarSide == side },
-                    ).joinToString().ifEmpty { "documentos abiertos" }
-                },
-                barsAt = { side -> barsAt(side, all = true, tabs = state.viewing && !shown.top) },
+                names = { side -> sideBars.getValue(side).filter { it.auto }.joinToString { it.name } },
+                barsAt = { side -> ComingBars(side) },
                 // Con la barra inferior sin fijar, en modo táctil o leyendo (Ocram, 2026-12-23), queda el botón ☰
                 // suelto en la esquina; con ella oculta del todo, siempre: es el camino para volver a ponerla.
                 corner = if (!shown.bottom && !(auto.bottom && ui.bottomBarSide in bars.shown) && (ui.touchMode || state.viewing || !auto.bottom)) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
-            ) {
-                val tabs = !state.viewing || shown.top
-                barsAt(BarSide.TOP, all = false, tabs = false)
-                if (state.findOpen) Themed(ThemePart.FIND_BAR) { FindBar(state) }
-                if (tabs && ui.documentTabsSide == BarSide.TOP) com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag)
+            ) { place ->
+                FixedBars(BarSide.TOP, place)
                 Themed(ThemePart.NOTICES) { Column(Modifier.background(MaterialTheme.colorScheme.surface)) { Banners(state) } }
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                    barsAt(BarSide.LEFT, all = false, tabs = tabs)
-                    if (ui.navigationPane && state.doc != null) Themed(ThemePart.PANELS) { NavigationPane(state) }
+                    FixedBars(BarSide.LEFT, place)
                     if (state.viewing) com.procesadortexto.shared.ui.ReadingView(state, Modifier.weight(1f).fillMaxHeight())
                     else com.procesadortexto.shared.ui.DocumentPanes(state, tabDrag, Modifier.weight(1f).fillMaxHeight()) { DocumentArea(state, it) }
                     if (ui.equationPane && state.doc != null && !state.viewing) Themed(ThemePart.PANELS) { EquationPane(state) }
-                    barsAt(BarSide.RIGHT, all = false, tabs = tabs)
+                    FixedBars(BarSide.RIGHT, place)
                 }
-                barsAt(BarSide.BOTTOM, all = false, tabs = tabs)
+                FixedBars(BarSide.BOTTOM, place)
             }
             }
             if (state.optionsOpen) androidx.compose.runtime.key(state.optionsSession) { OptionsDialog(state) { state.optionsOpen = false } }
@@ -630,7 +638,11 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
     val density = LocalDensity.current
 
     LaunchedEffect(state.focusRequests) {
-        runCatching { focus.requestFocus() }
+        // Al abrirse, el documento puede no estar colocado aún: se insiste unos fotogramas.
+        repeat(20) {
+            if (state.findOpen && it > 0 || runCatching { focus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            androidx.compose.runtime.withFrameNanos { }
+        }
     }
     // Cursor parpadeante, como en Word; se reinicia al moverlo.
     LaunchedEffect(state.version, focused) {
