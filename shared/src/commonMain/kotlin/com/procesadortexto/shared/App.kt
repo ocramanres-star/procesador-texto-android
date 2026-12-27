@@ -793,7 +793,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     .onKeyEvent { state.onDocumentKey(it) }
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
-                    .softKeyboardInput(state.ui.touchMode && focused && !e.readOnly, state.softKeyboard)
+                    .softKeyboardInput(state.ui.touchMode && focused && !e.readOnly, state.keyboardRequests, state.softKeyboard)
                     .focusable(),
                 overlay = Overlay(
                     // Mientras se escribe una ecuación, el cursor es el de dentro de la ecuación.
@@ -823,6 +823,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                 onPointer = {
                     runCatching { focus.requestFocus() }
                     state.onPointer(it)
+                    state.askKeyboard(it)
                 },
                 capturesTouch = state::capturesTouch,
                 touchMode = state.ui.touchMode,

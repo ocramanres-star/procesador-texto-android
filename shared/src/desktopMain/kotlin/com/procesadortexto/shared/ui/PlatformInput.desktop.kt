@@ -10,4 +10,4 @@ internal actual fun KeyEvent.isAltGr(): Boolean = (nativeKeyEvent as? java.awt.e
 
 internal actual fun KeyEvent.isCapsLock(): Boolean = false
 
-internal actual fun Modifier.softKeyboardInput(active: Boolean, sink: SoftKeyboardSink): Modifier = this
+internal actual fun Modifier.softKeyboardInput(active: Boolean, requests: Int, sink: SoftKeyboardSink): Modifier = this

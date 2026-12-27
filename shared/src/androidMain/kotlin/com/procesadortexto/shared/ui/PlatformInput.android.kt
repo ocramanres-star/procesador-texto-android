@@ -24,13 +24,17 @@ internal actual fun KeyEvent.isAltGr(): Boolean = (nativeKeyEvent.metaState and 
 
 internal actual fun KeyEvent.isCapsLock(): Boolean = nativeKeyEvent.isCapsLockOn
 
-internal actual fun Modifier.softKeyboardInput(active: Boolean, sink: SoftKeyboardSink): Modifier =
-    if (active) this.then(SoftKeyboardElement(sink)) else this
+internal actual fun Modifier.softKeyboardInput(active: Boolean, requests: Int, sink: SoftKeyboardSink): Modifier =
+    if (active) this.then(SoftKeyboardElement(requests, sink)) else this
 
-private data class SoftKeyboardElement(val sink: SoftKeyboardSink) : ModifierNodeElement<SoftKeyboardNode>() {
-    override fun create() = SoftKeyboardNode(sink)
+private data class SoftKeyboardElement(val requests: Int, val sink: SoftKeyboardSink) : ModifierNodeElement<SoftKeyboardNode>() {
+    override fun create() = SoftKeyboardNode(requests, sink)
     override fun update(node: SoftKeyboardNode) {
         node.sink = sink
+        if (node.requests != requests) {
+            node.requests = requests
+            node.showKeyboard()
+        }
     }
     override fun InspectorInfo.inspectableProperties() {
         name = "softKeyboardInput"
@@ -38,16 +42,24 @@ private data class SoftKeyboardElement(val sink: SoftKeyboardSink) : ModifierNod
 }
 
 /** Sesión de entrada de texto de Android: el teclado en pantalla escribe en el documento (RF-048). */
-private class SoftKeyboardNode(var sink: SoftKeyboardSink) : Modifier.Node(), PlatformTextInputModifierNode {
+private class SoftKeyboardNode(var requests: Int, var sink: SoftKeyboardSink) : Modifier.Node(), PlatformTextInputModifierNode {
     private var job: Job? = null
+
+    /**
+     * Saca el teclado. La sesión sigue abierta cuando se esconde (con Atrás o con su propio botón),
+     * así que no vuelve solo: hay que pedirlo en cada toque (RF-048).
+     */
+    fun showKeyboard() {
+        val view = requireView()
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        view.post { imm.showSoftInput(view, 0) }
+    }
 
     override fun onAttach() {
         job = coroutineScope.launch {
             establishTextInputSession {
                 val view = requireView()
-                (view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).let { imm ->
-                    view.post { imm.showSoftInput(view, 0) }
-                }
+                showKeyboard()
                 startInputMethod(
                     object : PlatformTextInputMethodRequest {
                         override fun createInputConnection(outAttributes: EditorInfo): InputConnection {

@@ -43,6 +43,25 @@ class SeleccionTactilTest {
         return PagePointer(placed.page, x, y, kind, 1, shift = false, ctrl = false, gapPt = 10f, touch = true)
     }
 
+    /** Cada toque en el texto pide el teclado en pantalla, que puede haberse escondido (Ocram, 2026-12-27). */
+    @Test
+    fun cadaToqueEnElTextoPideElTeclado() {
+        val s = estado(touch = true)
+        fun toque(kind: PagePointer.Kind): Int {
+            val antes = s.keyboardRequests
+            val p = s.at(DocPos(0, 3), kind)
+            s.onPointer(p)
+            s.askKeyboard(p)
+            return s.keyboardRequests - antes
+        }
+        assertEquals(listOf(1, 1, 1), List(3) { toque(PagePointer.Kind.TAP) })
+        // Seleccionar, arrastrar o levantar el dedo no lo saca.
+        assertEquals(listOf(0, 0, 0), listOf(PagePointer.Kind.LONG_PRESS, PagePointer.Kind.DRAG, PagePointer.Kind.RELEASE).map { toque(it) })
+        // Con ratón y teclado, nunca.
+        s.saveUi(s.ui.copy(touchMode = false))
+        assertEquals(0, toque(PagePointer.Kind.TAP))
+    }
+
     @Test
     fun pulsacionLargaArrastreYTiradores() {
         val s = estado(touch = true)

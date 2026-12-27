@@ -26,9 +26,10 @@ interface SoftKeyboardSink {
 
 /**
  * Conecta el teclado en pantalla de Android con el documento mientras [active] sea true
- * (modo táctil y documento con el foco). En escritorio no hace nada.
+ * (modo táctil y documento con el foco). Cada vez que cambia [requests] lo vuelve a sacar, por si se ha
+ * escondido. En escritorio no hace nada.
  */
-internal expect fun Modifier.softKeyboardInput(active: Boolean, sink: SoftKeyboardSink): Modifier
+internal expect fun Modifier.softKeyboardInput(active: Boolean, requests: Int, sink: SoftKeyboardSink): Modifier
 
 /** Nombres estándar de las teclas por su código de exploración de Linux/Android (HID). */
 internal val LINUX_SCAN_CODES: Map<Int, String> = buildMap {

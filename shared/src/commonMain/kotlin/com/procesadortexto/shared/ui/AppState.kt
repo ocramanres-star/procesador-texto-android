@@ -4359,6 +4359,19 @@ class AppState(
 
     // ------------------------------------------------------------ Teclado en pantalla (RF-048)
 
+    /** Veces que se ha pedido el teclado en pantalla con un toque en el texto. */
+    var keyboardRequests by mutableStateOf(0)
+        private set
+
+    /**
+     * Tras el toque o el clic [p] en el documento, en modo táctil vuelve a salir el teclado en pantalla si
+     * estaba escondido (RF-048, Ocram 2026-12-27). Al seleccionar una imagen, no: ahí no se escribe.
+     */
+    fun askKeyboard(p: PagePointer) {
+        val tap = p.kind == PagePointer.Kind.TAP || p.kind == PagePointer.Kind.PRESS && !p.touch
+        if (tap && ui.touchMode && canEdit() && editor?.selectedImage() == null) keyboardRequests++
+    }
+
     val softKeyboard = object : SoftKeyboardSink {
         override fun commitText(raw: String) {
             // El sistema puede mandar ˆ (tecla muerta de Android): se escribe ^ (teclado.json).
