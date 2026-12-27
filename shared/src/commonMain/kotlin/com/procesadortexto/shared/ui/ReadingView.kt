@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -88,11 +89,10 @@ internal fun ReadingView(state: AppState, modifier: Modifier) {
 /** Botón ☰ de la barra inferior (RF-063) con su menú: barras, modo visualización e índice. */
 @Composable
 internal fun MenuButton(state: AppState, size: Dp = if (state.ui.touchMode) 44.dp else 32.dp) {
-    var open by remember { mutableStateOf(false) }
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     Box(Modifier.padding(start = 6.dp)) {
         Box(
-            Modifier.size(size).clip(RoundedCornerShape(4.dp)).clickable { open = true }.semantics { contentDescription = "Menú" },
+            Modifier.size(size).clip(RoundedCornerShape(4.dp)).clickable { state.menuOpen = true }.semantics { contentDescription = "Menú" },
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.size(18.dp)) {
@@ -103,14 +103,14 @@ internal fun MenuButton(state: AppState, size: Dp = if (state.ui.touchMode) 44.d
                 }
             }
         }
-        if (open) {
+        if (state.menuOpen) {
             KeepBarsOpen()
-            MainMenu(state) { open = false }
+            MainMenu(state) { state.menuOpen = false }
         }
     }
 }
 
-/** El botón ☰ suelto sobre el documento, en modo táctil con la barra inferior oculta. */
+/** El botón ☰ suelto sobre el documento, cuando la barra inferior no está a la vista. */
 @Composable
 internal fun FloatingMenuButton(state: AppState) {
     Surface(Modifier.padding(10.dp), shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f), shadowElevation = 4.dp) {
@@ -121,12 +121,14 @@ internal fun FloatingMenuButton(state: AppState) {
 @Composable
 private fun MainMenu(state: AppState, onClose: () -> Unit) {
     DropdownMenu(expanded = true, onDismissRequest = onClose) {
+        // Con sitio para los nombres enteros junto al pin y al botón de girar; en un teléfono, hasta donde llegue la pantalla.
+        Spacer(Modifier.width(MENU_WIDTH))
         @Composable
-        fun option(command: String, label: String, pin: String? = null) {
+        fun option(command: String, label: String, pin: String? = null, turn: String? = null) {
             val h = state.handlers.getValue(command)
             val shortcut = state.config.shortcuts.label(command)
             DropdownMenuItem(
-                text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 1, softWrap = false) },
+                text = { Text(label + (shortcut?.let { "    $it" } ?: ""), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 // El tic, a la izquierda del nombre, dice si está a la vista o activado.
                 leadingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -134,7 +136,15 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
                         MenuIcon(state, command, 20.dp)
                     }
                 },
-                trailingIcon = pin?.let { { BarPin(state, it, label.removePrefix("Ver ").let { bar -> if (bar.startsWith("panel")) "del $bar" else "de la $bar" }) } },
+                trailingIcon = pin?.let {
+                    {
+                        val bar = label.removePrefix("Ver ")
+                        Row {
+                            BarPin(state, it, if (bar.startsWith("panel")) "del $bar" else "de la $bar")
+                            if (turn != null) TurnButton(state, turn)
+                        }
+                    }
+                },
                 enabled = h.enabled(),
                 onClick = {
                     onClose()
@@ -142,10 +152,10 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
                 },
             )
         }
-        option("verBarraSuperior", "Ver barra superior", pin = "fijarBarraSuperior")
-        option("verBarraHerramientas", "Ver barra de herramientas", pin = "fijarBarraHerramientas")
-        option("verBarraInferior", "Ver barra inferior", pin = "fijarBarraInferior")
-        option("panelNavegacion", "Ver panel de navegación", pin = "fijarPanelNavegacion")
+        option("verBarraSuperior", "Ver barra superior", pin = "fijarBarraSuperior", turn = "girarBarraSuperior")
+        option("verBarraHerramientas", "Ver barra de herramientas", pin = "fijarBarraHerramientas", turn = "girarBarraHerramientas")
+        option("verBarraInferior", "Ver barra inferior", pin = "fijarBarraInferior", turn = "girarBarraInferior")
+        option("panelNavegacion", "Ver panel de navegación", pin = "fijarPanelNavegacion", turn = "girarPanelNavegacion")
         HorizontalDivider()
         option("modoVisualizacion", "Modo visualización")
         HorizontalDivider()
@@ -162,7 +172,7 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
             )
         } else {
             // Tamaño fijo: un documento largo tiene cientos de títulos y solo se crean los que se ven.
-            LazyColumn(Modifier.width(320.dp).height(minOf(headings.size * 36, 288).dp)) {
+            LazyColumn(Modifier.width(MENU_WIDTH).height(minOf(headings.size * 36, 288).dp)) {
                 items(headings) { h ->
                     Row(
                         Modifier.fillMaxWidth().height(36.dp).clickable {
@@ -185,17 +195,30 @@ private fun MainMenu(state: AppState, onClose: () -> Unit) {
 
 /**
  * Pin a la derecha de cada "Ver barra…" del menú ☰ (Ocram, 2026-12-27): puesto, la barra se queda
- * fija; quitado, sale al llevar el ratón a su lado de la ventana o al pulsarlo. No cierra el menú.
+ * fija, y a la vista si estaba oculta; quitado, sale al llevar el ratón a su lado de la ventana o al
+ * pulsarlo. No cierra el menú.
  */
 @Composable
 internal fun BarPin(state: AppState, command: String, bar: String) {
     val h = state.handlers.getValue(command)
     val pinned = h.checked() == true
-    val enabled = h.enabled()
     val color = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Box(
-        Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).clickable(enabled = enabled) { state.run(command) }
+        Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).clickable { state.run(command) }
             .semantics { contentDescription = "Pin $bar: " + if (pinned) (if (bar.startsWith("del ")) "fijo" else "fija") else "sale al pasar el ratón o pulsar" },
         contentAlignment = Alignment.Center,
-    ) { PinIcon(pinned, if (enabled) color else color.copy(alpha = 0.35f)) }
+    ) { PinIcon(pinned, color) }
 }
+
+/** A la derecha del pin: pasa la barra al lado siguiente en el sentido de las agujas del reloj. No cierra el menú. */
+@Composable
+private fun TurnButton(state: AppState, command: String) {
+    val label = com.procesadortexto.shared.commands.CommandCatalog.info(command)?.label ?: command
+    Box(
+        Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).clickable { state.run(command) }.semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) { MenuIcon(state, command, 20.dp) }
+}
+
+/** Ancho del menú ☰. */
+private val MENU_WIDTH = 368.dp

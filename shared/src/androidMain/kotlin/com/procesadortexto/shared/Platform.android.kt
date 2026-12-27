@@ -56,6 +56,39 @@ actual fun PlatformFullScreen(enabled: Boolean) {
     }
 }
 
+@androidx.compose.runtime.Composable
+actual fun rememberMouseOrKeyboard(): Boolean? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // La configuración también cambia al plegar o soltar la funda con teclado.
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val manager = androidx.compose.runtime.remember(context) { context.getSystemService(android.hardware.input.InputManager::class.java) } ?: return null
+    val changes = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.DisposableEffect(manager) {
+        val listener = object : android.hardware.input.InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) { changes.intValue++ }
+            override fun onInputDeviceRemoved(deviceId: Int) { changes.intValue++ }
+            override fun onInputDeviceChanged(deviceId: Int) { changes.intValue++ }
+        }
+        manager.registerInputDeviceListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        // Lo conectado antes de empezar a escuchar.
+        changes.intValue++
+        onDispose { manager.unregisterInputDeviceListener(listener) }
+    }
+    val keyboardOpen = configuration.hardKeyboardHidden != android.content.res.Configuration.HARDKEYBOARDHIDDEN_YES
+    return androidx.compose.runtime.remember(manager, changes.intValue, keyboardOpen) {
+        manager.inputDeviceIds.any { id -> manager.getInputDevice(id)?.let { isMouse(it) || keyboardOpen && isKeyboard(it) } == true }
+    }
+}
+
+/** Ratón o panel táctil; el lápiz y la propia pantalla, que algunos fabricantes anuncian también como ratón, no cuentan. */
+private fun isMouse(d: android.view.InputDevice): Boolean =
+    !d.isVirtual && (d.supportsSource(android.view.InputDevice.SOURCE_MOUSE) || d.supportsSource(android.view.InputDevice.SOURCE_TOUCHPAD)) &&
+        !d.supportsSource(android.view.InputDevice.SOURCE_TOUCHSCREEN) && !d.supportsSource(android.view.InputDevice.SOURCE_STYLUS)
+
+/** Teclado con letras: los botones de volumen y de encendido también son teclados para Android. */
+private fun isKeyboard(d: android.view.InputDevice): Boolean =
+    !d.isVirtual && d.supportsSource(android.view.InputDevice.SOURCE_KEYBOARD) && d.keyboardType == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC
+
 actual fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer.PointerIcon {
     val type = when {
         hx == 0 && hy == 0 -> android.view.PointerIcon.TYPE_ALL_SCROLL

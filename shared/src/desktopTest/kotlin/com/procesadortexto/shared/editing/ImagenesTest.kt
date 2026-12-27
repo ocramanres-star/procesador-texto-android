@@ -184,4 +184,18 @@ class ImagenesTest {
         assertEquals(72f, w, 0.01f)
         assertEquals(36f, h, 0.01f)
     }
+
+    /** Con la imagen seleccionada, Retroceso y Suprimir la borran entera (Ocram, 2026-12-27). */
+    @Test
+    fun retrocesoBorraLaImagenSeleccionada() {
+        for (borrar in listOf<(DocxEditor) -> Boolean>({ it.backspace() }, { it.delete() })) {
+            val e = editor()
+            e.type("ab")
+            e.insertImage(imagen(10, 10, "png"))
+            e.select(e.imageSelection(0, 2)!!)
+            assertTrue(borrar(e))
+            assertFalse("w:drawing" in e.body())
+            assertTrue("ab" in e.body())
+        }
+    }
 }

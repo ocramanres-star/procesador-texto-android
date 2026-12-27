@@ -219,6 +219,9 @@ class AppState(
         }
     }
 
+    /** Menú ☰ abierto: sigue abierto aunque su botón cambie de sitio al ocultar o girar la barra inferior. */
+    var menuOpen by mutableStateOf(false)
+
     /** Pide el foco para el documento (después de pulsar un botón de la cinta). */
     var focusRequests by mutableIntStateOf(0)
 
@@ -661,9 +664,10 @@ class AppState(
         if (new !== old) editConfigText(AppConfig.CINTA) { RibbonEdit.write(it, new) }
     }
 
-    /** Vuelve a poner la barra rápida, las pestañas y los grupos de fábrica; los iconos elegidos se conservan. */
-    fun restoreRibbon() {
-        val factory = RibbonEdit.factory().let { RibbonConfig(it.quickAccess, it.tabs, it.version, config.ribbon.icons) }
+    /** Vuelve a poner de fábrica la barra rápida ([quick]) o las pestañas con sus grupos; lo demás y los iconos elegidos se conservan. */
+    fun restoreRibbon(quick: Boolean) {
+        val now = config.ribbon
+        val factory = RibbonEdit.factory().let { RibbonConfig(if (quick) it.quickAccess else now.quickAccess, if (quick) now.tabs else it.tabs, it.version, now.icons) }
         editConfigText(AppConfig.CINTA) { text ->
             // Un archivo estropeado a mano no se puede cambiar por partes: se escribe el de fábrica entero.
             val whole = runCatching { RibbonConfig.parse(Json.parse(text)) }.isFailure
@@ -681,8 +685,12 @@ class AppState(
 
     override fun toggleQuickAccess(command: String) = editRibbon { RibbonEdit.toggleQuick(it, command) }
 
-    override fun openRibbonOptions() {
-        optionsTab = OptionsTab.RIBBON
+    /** Opciones se ha abierto para personalizar una barra: esa parte de su página queda a la vista. */
+    var optionsAtCustomize = false
+
+    override fun openRibbonOptions(quick: Boolean) {
+        optionsTab = if (quick) OptionsTab.TOP else OptionsTab.TOOLS
+        optionsAtCustomize = true
         optionsOpen = true
     }
 
@@ -815,6 +823,21 @@ class AppState(
         }
         loadConfig()
         InstanceRegistry.configChanged(this)
+    }
+
+    /**
+     * Hay ([present]) o no ratón o teclado; null, no se sabe. Al arrancar y cada vez que se conecta el
+     * primero o se quita el último, el modo táctil se quita o se pone solo (RF-048, Ocram 2026-12-27);
+     * entre medias manda lo que se elija a mano. Una segunda ventana no cambia el modo de la primera.
+     */
+    fun inputDevices(present: Boolean?) {
+        if (present == null) return
+        val changed = lastInputDevices != present
+        if (!changed && InstanceRegistry.others(this).isNotEmpty()) return
+        lastInputDevices = present
+        // Un interfaz.json con un error escrito a mano no se pisa sin que nadie lo pida.
+        if (!config.ui.autoTouchMode || config.ui.touchMode == !present || config.errors.any { it.startsWith(AppConfig.INTERFAZ) }) return
+        saveUi(config.ui.copy(touchMode = !present))
     }
 
     /** Vista previa de Opciones, también en las demás ventanas (RF-051). */
@@ -2349,10 +2372,16 @@ class AppState(
         changed()
     }
 
+    /** Cierra Buscar: en el panel vuelven los títulos, también si estaba oculto o sin fijar (Ocram, 2026-12-27). */
     fun closeFind() {
         findOpen = false
+        titlesAfterFind = !shownBars.navigation
         focusRequests++
     }
+
+    /** El panel sigue a la vista, con los títulos, tras una búsqueda; ✕ lo deja como estaba antes de buscar. */
+    var titlesAfterFind by mutableStateOf(false)
+        private set
 
     private fun openFind(replace: Boolean) {
         findOpen = true
@@ -2714,6 +2743,7 @@ class AppState(
     val autoBars: ShownBars get() = visibleBars and !pinnedBars
 
     private fun setBars(visible: ShownBars = visibleBars, pinned: ShownBars = pinnedBars) {
+        titlesAfterFind = false
         if (viewing) {
             viewVisible = visible
             viewPinned = pinned
@@ -2755,6 +2785,7 @@ class AppState(
         if (equationEdit != null) cancelEquation()
         if (cropMode) endCrop()
         if (findOpen) closeFind()
+        titlesAfterFind = false
         if (e.story != null) e.exitStory()
         brushArmed = false
         styleBrushArmed = false
@@ -3309,13 +3340,18 @@ class AppState(
         m["zoom100"] = CommandHandler { shownZoom = 1f }
         m["anchoPagina"] = CommandHandler(enabled = hasDoc) { zoom = fitWidthZoom(editor?.pages?.firstOrNull(), viewportWidth) }
         m["paginaCompleta"] = CommandHandler(enabled = hasDoc) { zoom = fitPageZoom(editor?.pages?.firstOrNull(), viewportWidth, viewportHeight) }
-        // Menú ☰ (RF-063): barras a la vista y modo visualización.
+        // Menú ☰ (RF-063): barras a la vista y modo visualización. Poner el pin de una barra oculta también la enseña (Ocram, 2026-12-27).
         m["verBarraSuperior"] = CommandHandler(checked = { visibleBars.top }) { setBars(visible = visibleBars.copy(top = !visibleBars.top)) }
-        m["fijarBarraSuperior"] = CommandHandler(enabled = { visibleBars.top }, checked = { pinnedBars.top }) { setBars(pinned = pinnedBars.copy(top = !pinnedBars.top)) }
+        m["fijarBarraSuperior"] = CommandHandler(checked = { shownBars.top }) { if (shownBars.top) setBars(pinned = pinnedBars.copy(top = false)) else setBars(visibleBars.copy(top = true), pinnedBars.copy(top = true)) }
         m["verBarraHerramientas"] = CommandHandler(checked = { visibleBars.tools }) { setBars(visible = visibleBars.copy(tools = !visibleBars.tools)) }
-        m["fijarBarraHerramientas"] = CommandHandler(enabled = { visibleBars.tools }, checked = { pinnedBars.tools }) { setBars(pinned = pinnedBars.copy(tools = !pinnedBars.tools)) }
+        m["fijarBarraHerramientas"] = CommandHandler(checked = { shownBars.tools }) { if (shownBars.tools) setBars(pinned = pinnedBars.copy(tools = false)) else setBars(visibleBars.copy(tools = true), pinnedBars.copy(tools = true)) }
         m["verBarraInferior"] = CommandHandler(checked = { visibleBars.bottom }) { setBars(visible = visibleBars.copy(bottom = !visibleBars.bottom)) }
-        m["fijarBarraInferior"] = CommandHandler(enabled = { visibleBars.bottom }, checked = { pinnedBars.bottom }) { setBars(pinned = pinnedBars.copy(bottom = !pinnedBars.bottom)) }
+        m["fijarBarraInferior"] = CommandHandler(checked = { shownBars.bottom }) { if (shownBars.bottom) setBars(pinned = pinnedBars.copy(bottom = false)) else setBars(visibleBars.copy(bottom = true), pinnedBars.copy(bottom = true)) }
+        // Un toque pasa la barra al lado siguiente en el sentido de las agujas del reloj.
+        m["girarBarraSuperior"] = CommandHandler { saveUi(ui.copy(topBarSide = ui.topBarSide.clockwise)) }
+        m["girarBarraHerramientas"] = CommandHandler { saveUi(ui.copy(toolBarSide = ui.toolBarSide.clockwise)) }
+        m["girarBarraInferior"] = CommandHandler { saveUi(ui.copy(bottomBarSide = ui.bottomBarSide.clockwise)) }
+        m["girarPanelNavegacion"] = CommandHandler { saveUi(ui.copy(navigationSide = ui.navigationSide.clockwise)) }
         m["modoVisualizacion"] = CommandHandler(enabled = hasDoc, checked = { viewing }) { toggleViewMode() }
         m["modoOscuro"] = CommandHandler(checked = { dark }) { saveUi(ui.copy(dark = !dark, followSystem = false)) }
         m["modoTactil"] = CommandHandler(checked = { ui.touchMode }) { saveUi(ui.copy(touchMode = !ui.touchMode)) }
@@ -3329,8 +3365,11 @@ class AppState(
         // Botón a la derecha de las pestañas (RF-060): pantalla completa o con las barras del sistema.
         m["pantallaCompleta"] = CommandHandler(checked = { ui.fullScreen }) { saveUi(ui.copy(fullScreen = !ui.fullScreen)) }
         // Panel de navegación (RF-017) e Insertar símbolo (RF-042).
-        m["panelNavegacion"] = CommandHandler(checked = { visibleBars.navigation }) { setBars(visible = visibleBars.copy(navigation = !visibleBars.navigation)) }
-        m["fijarPanelNavegacion"] = CommandHandler(enabled = { visibleBars.navigation }, checked = { pinnedBars.navigation }) { setBars(pinned = pinnedBars.copy(navigation = !pinnedBars.navigation)) }
+        m["panelNavegacion"] = CommandHandler(checked = { visibleBars.navigation || titlesAfterFind }) {
+            // Los títulos que quedan tras una búsqueda se cierran sin cambiar cuándo se ve el panel.
+            if (titlesAfterFind) titlesAfterFind = false else setBars(visible = visibleBars.copy(navigation = !visibleBars.navigation))
+        }
+        m["fijarPanelNavegacion"] = CommandHandler(checked = { shownBars.navigation }) { if (shownBars.navigation) setBars(pinned = pinnedBars.copy(navigation = false)) else setBars(visibleBars.copy(navigation = true), pinnedBars.copy(navigation = true)) }
         m["simbolo"] = CommandHandler(enabled = { canEdit() }) { symbolDialogOpen = true }
         m["ecuacion"] = CommandHandler(enabled = { canEdit() }) { openEquation() }
         m["panelSimbolos"] = CommandHandler(checked = { ui.equationPane }) { saveUi(ui.copy(equationPane = !ui.equationPane)) }
@@ -4129,7 +4168,7 @@ class AppState(
                     return true
                 }
                 if (findOpen) {
-                    findOpen = false
+                    closeFind()
                     return true
                 }
                 // Esc cierra el encabezado o pie y vuelve al cuerpo, como en Word (RF-033).
@@ -4688,20 +4727,27 @@ class AppState(
 
     // ------------------------------------------------------------ Barra inferior
 
-    fun statusText(currentPage: Int): String {
+    fun pageText(currentPage: Int): String {
+        val total = (editor ?: return "").pages.size
+        return "Página ${currentPage.coerceIn(1, total)} de $total"
+    }
+
+    /** Palabras del documento y, si hay selección, las seleccionadas (RF-035). */
+    fun wordsText(): String {
         val e = editor ?: return ""
-        val total = e.pages.size
         val words = e.wordCount(false)
-        val sel = if (e.selection.isCollapsed) null else e.wordCount(true)
-        val w = if (sel != null) "$sel de $words palabras" else "$words palabras"
-        return "Página ${currentPage.coerceIn(1, total)} de $total   $w"
+        return if (e.selection.isCollapsed) "$words palabras" else "${e.wordCount(true)} de $words palabras"
     }
 
     private companion object {
+        /** Lo último que se supo del ratón y el teclado en este proceso, en cualquier ventana. */
+        var lastInputDevices: Boolean? = null
+
         /** Comandos que no editan el documento: los únicos que funcionan en el modo visualización (RF-063). */
         val VIEW_COMMANDS = setOf(
             "modoVisualizacion", "verBarraSuperior", "verBarraHerramientas", "verBarraInferior",
-            "fijarBarraSuperior", "fijarBarraHerramientas", "fijarBarraInferior", "nuevo", "nuevoDesdePlantilla", "abrir", "recientes",
+            "fijarBarraSuperior", "fijarBarraHerramientas", "fijarBarraInferior",
+            "girarBarraSuperior", "girarBarraHerramientas", "girarBarraInferior", "girarPanelNavegacion", "nuevo", "nuevoDesdePlantilla", "abrir", "recientes",
             "guardar", "guardarComo", "guardarComoPlantilla", "imprimirPdf", "exportarPdf", "imprimir", "historialVersiones", "opciones",
             "archivosConfiguracion", "recargarConfiguracion", "panelNavegacion", "fijarPanelNavegacion", "zoom100", "documentosAbiertos", "cambiarDocumento",
             "cerrarDocumento", "nuevaVentana", "modoOscuro", "modoTactil", "pantallaCompleta",

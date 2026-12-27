@@ -18,6 +18,10 @@ expect fun rememberExitApp(): (() -> Unit)?
 @androidx.compose.runtime.Composable
 expect fun PlatformFullScreen(enabled: Boolean)
 
+/** Hay algún ratón o teclado conectado (RF-048), al día mientras se conectan y se quitan; null donde no se puede saber. */
+@androidx.compose.runtime.Composable
+expect fun rememberMouseOrKeyboard(): Boolean?
+
 /**
  * Puntero del ratón sobre una imagen (RF-027): flechas dobles sobre sus tiradores, según la
  * esquina o el lado ([hx], [hy] = -1, 0 o 1), y flecha de mover con 0 y 0, como en Word.

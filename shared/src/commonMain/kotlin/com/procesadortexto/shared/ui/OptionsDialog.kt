@@ -1,13 +1,19 @@
 package com.procesadortexto.shared.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,12 +39,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -55,10 +72,11 @@ enum class OptionsGroup(val label: String) {
 /** Páginas del cuadro Opciones; las de un grupo con varias se eligen en una segunda fila de pestañas. */
 enum class OptionsTab(val group: OptionsGroup, val label: String) {
     TOP(OptionsGroup.INTERFACE, "Barra superior"),
-    TOOLS(OptionsGroup.INTERFACE, "Herramientas"),
-    OTHER_BARS(OptionsGroup.INTERFACE, "Otras barras"),
+    TOOLS(OptionsGroup.INTERFACE, "Barra de herramientas"),
+    BOTTOM(OptionsGroup.INTERFACE, "Barra inferior"),
+    DOCUMENT_TABS(OptionsGroup.INTERFACE, "Barra de pestañas"),
     NAVIGATION(OptionsGroup.INTERFACE, "Panel de navegación"),
-    RIBBON(OptionsGroup.INTERFACE, "Cinta"),
+    SCROLLBARS(OptionsGroup.INTERFACE, "Desplazamiento"),
     APPEARANCE(OptionsGroup.APPEARANCE, "General"),
     THEMES(OptionsGroup.APPEARANCE, "Temas"),
     TOUCH(OptionsGroup.CONTROLS, "Táctil"),
@@ -108,6 +126,11 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         themes = new
         state.previewThemes(new)
     }
+    // El modo táctil puede cambiar solo con el cuadro abierto (RF-048): Aceptar no debe deshacerlo.
+    val touchNow = state.config.ui.touchMode
+    LaunchedEffect(touchNow) {
+        if (touchNow != saved.touchMode || ui.touchMode != saved.touchMode) ui = ui.copy(touchMode = touchNow).also(state::previewUi)
+    }
     fun preview(new: UiConfig) {
         ui = new
         state.previewUi(new)
@@ -119,7 +142,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
     }
     if (confirmRestore) ConfirmDialog(
         title = "Restaurar valores predeterminados",
-        message = "Todas las opciones volverán a sus valores de fábrica, menos las herramientas de la cinta y los atajos de teclado, que se restauran en Cinta y en Teclado, y los temas propios, que se conservan. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
+        message = "Todas las opciones volverán a sus valores de fábrica, menos las herramientas de la cinta y los atajos de teclado, que se restauran en su barra y en Teclado, y los temas propios, que se conservan. Podrás revisarlas antes de pulsar Aceptar, o deshacerlo con Cancelar.",
         confirmLabel = "Restaurar",
         onConfirm = {
             confirmRestore = false
@@ -148,8 +171,8 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         title = "Opciones",
         onDismiss = cancel,
         onConfirm = accept,
-        // Más ancho para las dos listas de la cinta.
-        maxWidth = if (tab == OptionsTab.RIBBON) 760 else 560,
+        // Más ancho para las dos listas de Personalización.
+        maxWidth = if (tab == OptionsTab.TOP || tab == OptionsTab.TOOLS) 760 else 560,
         buttons = {
             // Ocram (2026-12-11): se pregunta antes de restaurar.
             TextButton(onClick = { confirmRestore = true }) { Text("Restaurar predeterminados", maxLines = 1) }
@@ -177,11 +200,15 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 }
             }
             OptionsTab.THEMES -> ThemeOptions(state, ui, themes, editedTheme, { editedTheme = it }, ::preview, ::previewThemes)
-            OptionsTab.TOP -> TopBarOptions(ui, ::preview)
-            OptionsTab.TOOLS -> ToolBarOptions(ui, ::preview)
-            OptionsTab.OTHER_BARS -> OtherBarOptions(ui, ::preview)
+            OptionsTab.TOP -> TopBarOptions(state, ui, ::preview)
+            OptionsTab.TOOLS -> ToolBarOptions(state, ui, ::preview)
+            OptionsTab.BOTTOM -> BottomBarOptions(ui, ::preview)
+            OptionsTab.DOCUMENT_TABS -> OptionGroup("Posición", first = true) { BarSideRow("Pestañas de los documentos abiertos", ui.documentTabsSide) { preview(ui.copy(documentTabsSide = it)) } }
+            OptionsTab.SCROLLBARS -> OptionGroup("Barras de desplazamiento", first = true) {
+                OptionCheck("Vertical", ui.verticalScrollbar) { preview(ui.copy(verticalScrollbar = it)) }
+                OptionCheck("Horizontal", ui.horizontalScrollbar) { preview(ui.copy(horizontalScrollbar = it)) }
+            }
             OptionsTab.NAVIGATION -> NavigationOptions(ui, ::preview)
-            OptionsTab.RIBBON -> RibbonOptions(state)
             OptionsTab.TOUCH -> TouchOptions(ui, ::preview)
             OptionsTab.MOUSE -> MouseOptions(ui, ::preview)
             OptionsTab.KEYBOARD -> KeyboardOptions(state, layout, ::chooseLayout)
@@ -226,7 +253,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
 
 /** Opciones > Barra superior (RF-059): la barra rápida, las pestañas y el nombre del documento. */
 @Composable
-private fun TopBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+private fun TopBarOptions(state: AppState, ui: UiConfig, preview: (UiConfig) -> Unit) {
     OptionGroup("Visibilidad", first = true) {
         BarModeRow("Cuándo se ve la barra superior", ui.topBar, ui.topBarPinned) { shown, pinned -> preview(ui.copy(topBar = shown, topBarPinned = pinned)) }
     }
@@ -248,11 +275,12 @@ private fun TopBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
     OptionGroup("Posición") {
         BarSideRow("Barra superior", ui.topBarSide) { preview(ui.copy(topBarSide = it)) }
     }
+    CustomizeGroup(state) { RibbonOptions(state, quick = true) }
 }
 
-/** Opciones > Herramientas (RF-059): la barra de herramientas y los nombres de sus grupos. */
+/** Opciones > Barra de herramientas (RF-059): la barra de herramientas y los nombres de sus grupos. */
 @Composable
-private fun ToolBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+private fun ToolBarOptions(state: AppState, ui: UiConfig, preview: (UiConfig) -> Unit) {
     OptionGroup("Visibilidad", first = true) {
         BarModeRow("Cuándo se ve la barra de herramientas", ui.toolBar, ui.toolBarPinned) { shown, pinned -> preview(ui.copy(toolBar = shown, toolBarPinned = pinned)) }
     }
@@ -296,21 +324,96 @@ private fun ToolBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
     OptionGroup("Posición") {
         BarSideRow("Barra de herramientas", ui.toolBarSide) { preview(ui.copy(toolBarSide = it)) }
     }
+    CustomizeGroup(state) { RibbonOptions(state, quick = false) }
 }
 
-/** Opciones > Otras barras (RF-059): la inferior, las pestañas de los documentos y las de desplazamiento. */
+/** Qué herramientas hay en una barra y en qué orden (RF-061), al final de su página; a la vista si se ha abierto para eso. */
 @Composable
-private fun OtherBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
-    OptionGroup("Barra inferior (página y zoom)", first = true) {
+private fun CustomizeGroup(state: AppState, content: @Composable ColumnScope.() -> Unit) {
+    val title = remember { BringIntoViewRequester() }
+    LaunchedEffect(Unit) {
+        if (!state.optionsAtCustomize) return@LaunchedEffect
+        state.optionsAtCustomize = false
+        // Aún no está colocado al abrirse el cuadro.
+        repeat(3) { withFrameNanos { } }
+        // Con un rectángulo muy alto, el título queda arriba del todo.
+        title.bringIntoView(Rect(0f, 0f, 1f, 10_000f))
+    }
+    Column(Modifier.bringIntoViewRequester(title)) { OptionGroup("Personalización", content = content) }
+}
+
+/** Opciones > Barra inferior (RF-059): página, palabras, revisión y zoom. */
+@Composable
+private fun BottomBarOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
+    OptionGroup("Visibilidad", first = true) {
+        BarModeRow("Cuándo se ve la barra inferior", ui.bottomBar, ui.bottomBarPinned) { shown, pinned -> preview(ui.copy(bottomBar = shown, bottomBarPinned = pinned)) }
+        Text("El botón ☰ se ve siempre, también con la barra oculta.", style = MaterialTheme.typography.bodySmall)
+    }
+    OptionGroup("Tamaño") {
         PercentSlider("Tamaño de la barra", ui.statusScale) { preview(ui.copy(statusScale = it)) }
         SizeSlider("Tamaño del texto", ui.statusTextSize, 8f..28f) { preview(ui.copy(statusTextSize = it)) }
-        BarSideRow("Barra inferior", ui.bottomBarSide) { preview(ui.copy(bottomBarSide = it)) }
-        BarModeRow("Cuándo se ve la barra inferior", ui.bottomBar, ui.bottomBarPinned) { shown, pinned -> preview(ui.copy(bottomBar = shown, bottomBarPinned = pinned)) }
     }
-    OptionGroup("Documentos abiertos") { BarSideRow("Pestañas de los documentos", ui.documentTabsSide) { preview(ui.copy(documentTabsSide = it)) } }
-    OptionGroup("Barras de desplazamiento") {
-        OptionCheck("Vertical", ui.verticalScrollbar) { preview(ui.copy(verticalScrollbar = it)) }
-        OptionCheck("Horizontal", ui.horizontalScrollbar) { preview(ui.copy(horizontalScrollbar = it)) }
+    OptionGroup("Posición") { BarSideRow("Barra inferior", ui.bottomBarSide) { preview(ui.copy(bottomBarSide = it)) } }
+    OptionGroup("Personalización") {
+        Text("Arrastra cada elemento a su sitio o muévelo con las flechas. Con el dedo, mantén pulsado antes de arrastrar. Lo que va antes del hueco queda al principio de la barra, y lo demás, al final.", style = MaterialTheme.typography.bodySmall)
+        ReorderList(ui.statusOrder, if (ui.touchMode) 44.dp else 32.dp, { it.label }) { preview(ui.copy(statusOrder = it)) }
+        TextButton(enabled = ui.statusOrder != UiConfig().statusOrder, onClick = { preview(ui.copy(statusOrder = UiConfig().statusOrder)) }) { Text("Restaurar el orden original", maxLines = 1) }
+    }
+}
+
+/** Lista corta que se ordena arrastrando cada línea o con sus flechas. */
+@Composable
+private fun <T> ReorderList(items: List<T>, lineHeight: Dp, name: (T) -> String, onChange: (List<T>) -> Unit) {
+    var height by remember { mutableStateOf(1) }
+    var dragged by remember { mutableStateOf<Int?>(null) }
+    var pointer by remember { mutableStateOf(0f) }
+    val now by rememberUpdatedState(items)
+    val change by rememberUpdatedState(onChange)
+
+    fun move(from: Int, to: Int) {
+        if (to in now.indices && to != from) change(now.toMutableList().apply { add(to, removeAt(from)) })
+    }
+    fun lineAt(y: Float) = (y / height).toInt().coerceIn(now.indices)
+    val target = dragged?.let { lineAt(pointer) }
+    val mark = MaterialTheme.colorScheme.primary
+    Column(
+        Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant).pointerInput(Unit) {
+            var from = 0
+            tabGestures(
+                onMenu = {},
+                onDown = { from = lineAt(it.y) },
+                onMove = {
+                    dragged = from
+                    pointer = it.y
+                },
+                onEnd = { dropped ->
+                    if (dropped && dragged != null) move(from, lineAt(pointer))
+                    dragged = null
+                },
+            )
+        },
+    ) {
+        items.forEachIndexed { i, item ->
+            Row(
+                Modifier.fillMaxWidth().height(lineHeight).onSizeChanged { height = it.height.coerceAtLeast(1) }
+                    .background(if (i == dragged) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    // Raya donde caerá lo que se arrastra.
+                    .drawWithContent {
+                        drawContent()
+                        if (i == target && i != dragged) {
+                            val y = if (i > dragged!!) size.height - 1.dp.toPx() else 1.dp.toPx()
+                            drawLine(mark, Offset(0f, y), Offset(size.width, y), 2.dp.toPx())
+                        }
+                    }.padding(start = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(name(item), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                for ((arrow, way) in listOf("▲" to -1, "▼" to 1)) TextButton(
+                    enabled = i + way in items.indices, onClick = { move(i, i + way) }, contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.semantics { contentDescription = (if (way < 0) "Subir " else "Bajar ") + name(item) },
+                ) { Text(arrow) }
+            }
+        }
     }
 }
 

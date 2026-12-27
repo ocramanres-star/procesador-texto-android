@@ -115,6 +115,56 @@ class SeleccionTablasTest {
         assertEquals(listOf(0, 0, 0, 1, 1, 1, 2, 2, 2), boxes.map { it.row })
         assertEquals(e.tableKeyOf(cell(2, 2)), 1)
     }
+
+    /** Retroceso con la tabla entera seleccionada la quita, y Suprimir solo la vacía, como en Word (Ocram, 2026-12-27). */
+    @Test
+    fun retrocesoBorraLaTablaEntera() {
+        val e = doc()
+        e.select(e.tableSelection(cell(1, 1))!!)
+        assertTrue(e.backspace())
+        assertTrue(e.model.blocks.none { it is Table })
+        assertEquals(listOf("Antes", "", "Después"), e.model.blocks.filterIsInstance<Paragraph>().map { it.source!!.text })
+        assertTrue(e.undo())
+        e.select(e.tableSelection(cell(0, 0))!!)
+        assertTrue(e.delete())
+        assertEquals(listOf(""), e.texts(1, 1))
+        assertTrue(e.undo())
+        // Con solo una fila, se vacían sus celdas.
+        e.select(e.rowSelection(cell(0, 0))!!)
+        assertTrue(e.backspace())
+        assertEquals(listOf(listOf(""), listOf("F2C1")), listOf(e.texts(0, 0), e.texts(1, 0)))
+    }
+
+    /** En una tabla de una celda, su icono la selecciona entera; su texto seleccionado a mano solo se borra. */
+    @Test
+    fun retrocesoEnUnaTablaDeUnaCelda() {
+        val e = DocxEditor(DocxDocument.open(BlankDocument.create()), PruebaFuentes.catalogo)
+        e.insertTable(1, 1)
+        e.select(Selection(DocPos(0, 0)))
+        e.type("Sola")
+        e.select(Selection(DocPos(0, 0), DocPos(0, 4)))
+        assertTrue(e.backspace())
+        assertEquals(listOf(""), e.texts(0, 0))
+        assertTrue(e.undo())
+        e.select(e.tableSelection(0)!!)
+        assertTrue(e.backspace())
+        assertTrue(e.model.blocks.none { it is Table })
+    }
+
+    /** Seleccionar desde el texto de antes hasta el de después se lleva la tabla de en medio. */
+    @Test
+    fun borrarTextoConUnaTablaEnMedio() {
+        val e = doc()
+        e.select(Selection(DocPos(0, 3), DocPos(11, 3)))
+        assertTrue(e.backspace())
+        assertEquals(listOf("Antpués"), e.model.blocks.map { (it as Paragraph).source!!.text })
+        assertTrue(e.undo())
+        assertEquals(listOf("F2C2"), e.texts(1, 1))
+        // Si acaba dentro de la tabla, la tabla se queda.
+        e.select(Selection(DocPos(0, 3), DocPos(cell(0, 1), 2)))
+        assertTrue(e.backspace())
+        assertEquals(listOf(listOf(""), listOf("C2")), listOf(e.texts(0, 0), e.texts(0, 1)))
+    }
 }
 
 /** Zonas del ratón sobre la tabla (RF-011): icono, selector de fila y de columna. */

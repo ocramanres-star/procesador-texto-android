@@ -64,6 +64,7 @@ internal fun TouchOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
     fun change(new: com.procesadortexto.shared.config.TouchControls) = preview(ui.copy(controls = ui.controls.copy(touch = new)))
     OptionGroup("Modo táctil", first = true) {
         OptionCheck("Modo táctil: botones grandes y teclado en pantalla", ui.touchMode) { preview(ui.copy(touchMode = it)) }
+        OptionCheck("Automático: se pone al quedarse sin ratón ni teclado, y se quita al arrancar con uno o al conectarlo", ui.autoTouchMode) { preview(ui.copy(autoTouchMode = it)) }
     }
     OptionGroup("Gestos en el documento, con el modo táctil") {
         ActionRow("Mantener pulsado", t.hold) { change(t.copy(hold = it)) }

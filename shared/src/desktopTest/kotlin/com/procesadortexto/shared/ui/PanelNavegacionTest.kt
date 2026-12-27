@@ -24,6 +24,7 @@ import com.procesadortexto.shared.layout.PruebaFuentes
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -189,7 +190,7 @@ class PanelNavegacionTest {
 
     @Test
     fun buscarEnElPanelYVolverALosTitulos() = runDesktopComposeUiTest(1280, 800) {
-        // Oculto: buscar lo abre y al cerrar vuelve a estar oculto.
+        // Oculto: buscar lo abre y al cerrar se queda con los títulos, hasta pulsar ✕ (Ocram, 2026-12-27).
         val e = abrir("buscar.docx", UiConfig())
         control(Key.F)
         waitForIdle()
@@ -218,8 +219,13 @@ class PanelNavegacionTest {
         onNode(hasText("Texto final con un FARO", substring = true) and hasClickAction()).assertIsSelected()
         onNodeWithContentDescription("Cerrar la búsqueda").performClick()
         waitForIdle()
-        onNodeWithText("Navegación").assertDoesNotExist()
+        onNodeWithText("Navegación").assertExists()
+        onNode(hasText("Segunda parte") and hasClickAction()).assertExists()
         onNode(hasSetTextAction() and hasText("Buscar")).assertDoesNotExist()
+        onNodeWithContentDescription("Ocultar el panel de navegación").performClick()
+        waitForIdle()
+        onNodeWithText("Navegación").assertDoesNotExist()
+        assertFalse(Regex("\"panelNavegacion\"\\s*:\\s*true").containsMatchIn(storage.files["interfaz.json"] ?: ""), "buscar no cambia cuándo se ve")
     }
 
     @Test

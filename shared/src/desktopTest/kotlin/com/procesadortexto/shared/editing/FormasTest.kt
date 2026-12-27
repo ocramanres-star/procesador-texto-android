@@ -272,4 +272,18 @@ class FormasTest {
         }
         return out
     }
+
+    /** Con la forma o el grupo seleccionado, Retroceso lo borra entero, con su texto (Ocram, 2026-12-27). */
+    @Test
+    fun retrocesoBorraLaFormaSeleccionada() {
+        val grupo = "<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr/>${wsp("rect", text = "Dentro")}${wsp("ellipse")}</wpg:wgp>"
+        for (g in listOf(wsp("rect", text = "Hola"), grupo)) {
+            val e = editor(anchor(g, uri = if (g == grupo) "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" else "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"))
+            e.select(assertNotNull(e.imageSelection(0, 0)))
+            assertTrue(e.backspace())
+            val xml = e.document.mainDocument!!.root.toXmlString()
+            assertFalse("w:drawing" in xml)
+            assertTrue("Ancla" in xml)
+        }
+    }
 }

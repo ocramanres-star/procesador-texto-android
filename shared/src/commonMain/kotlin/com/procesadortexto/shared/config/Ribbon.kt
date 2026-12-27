@@ -195,6 +195,30 @@ enum class BarSide(val id: String) {
     TOP("arriba"), BOTTOM("abajo"), LEFT("izquierda"), RIGHT("derecha");
 
     val vertical: Boolean get() = this == LEFT || this == RIGHT
+
+    /** El lado siguiente en el sentido de las agujas del reloj. */
+    val clockwise: BarSide
+        get() = when (this) {
+            TOP -> RIGHT
+            RIGHT -> BOTTOM
+            BOTTOM -> LEFT
+            LEFT -> TOP
+        }
+}
+
+/** Lo que hay en la barra inferior, en su orden de serie; el botón ☰ va aparte, siempre el primero (RF-063). */
+enum class StatusItem(val id: String, val label: String) {
+    PAGE("pagina", "Página actual"),
+    WORDS("palabras", "Número de palabras"),
+    LANGUAGE("idioma", "Idioma de la revisión"),
+    ISSUES("revision", "Faltas por revisar"),
+    SPACE("espacio", "Hueco entre el principio y el final"),
+    FULL_PAGE("paginaCompleta", "Página completa"),
+    PAGE_WIDTH("anchoPagina", "Ancho de página"),
+    ZOOM_OUT("alejar", "Alejar (−)"),
+    ZOOM_SLIDER("deslizadorZoom", "Deslizador del zoom"),
+    ZOOM_IN("acercar", "Acercar (+)"),
+    ZOOM_VALUE("porcentajeZoom", "Porcentaje del zoom"),
 }
 
 /** Dónde va el texto de un botón que muestra icono y texto (RF-061), respecto al icono. */
@@ -217,6 +241,8 @@ data class UiConfig(
     val followSystem: Boolean = false,
     /** Modo táctil (RF-048): botones más grandes y teclado en pantalla. */
     val touchMode: Boolean = false,
+    /** El modo táctil se pone y se quita solo, según haya o no ratón o teclado (RF-048). */
+    val autoTouchMode: Boolean = true,
     /** Copias del historial que se conservan por documento (RF-032, Opciones > Archivos). */
     val historyVersions: Int = 10,
     /** Regla sobre el documento (RF-054, Vista > Mostrar > Regla). */
@@ -244,6 +270,8 @@ data class UiConfig(
     /** Barra inferior (página, palabras, zoom): tamaño de toda la barra en % y de su texto (sp). */
     val statusScale: Float = 100f,
     val statusTextSize: Float = 14f,
+    /** Lo que hay en la barra inferior, en orden; lo de antes de [StatusItem.SPACE] va al principio y lo demás, al final. */
+    val statusOrder: List<StatusItem> = StatusItem.entries,
     /** Barras de desplazamiento vertical y horizontal junto al documento (Opciones > Apariencia). */
     val verticalScrollbar: Boolean = true,
     val horizontalScrollbar: Boolean = true,
@@ -302,6 +330,7 @@ data class UiConfig(
             "tamanoIcono" to iconSize,
             "tema" to if (followSystem) "sistema" else if (dark) "oscuro" else "claro",
             "modoTactil" to touchMode,
+            "modoTactilAutomatico" to autoTouchMode,
             "copiasHistorial" to historyVersions,
             "regla" to ruler,
             "panelNavegacion" to navigationPane,
@@ -317,6 +346,7 @@ data class UiConfig(
             "tamanoCinta" to ribbonScale,
             "tamanoBarraInferior" to statusScale,
             "tamanoTextoBarraInferior" to statusTextSize,
+            "ordenBarraInferior" to statusOrder.map { it.id },
             "barraDesplazamientoVertical" to verticalScrollbar,
             "barraDesplazamientoHorizontal" to horizontalScrollbar,
             "barraSuperior" to topBar,
@@ -368,8 +398,8 @@ data class UiConfig(
     /** Las opciones del cuadro Opciones como al instalar; lo demás (regla, recientes…) se conserva. */
     fun withDefaultOptions(): UiConfig {
         val d = UiConfig()
-        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, followSystem = d.followSystem, touchMode = d.touchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
-            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize,
+        return copy(font = d.font, textSize = d.textSize, buttonSize = d.buttonSize, iconSize = d.iconSize, dark = d.dark, followSystem = d.followSystem, touchMode = d.touchMode, autoTouchMode = d.autoTouchMode, noticeSeconds = d.noticeSeconds, fullScreen = d.fullScreen, ribbonScale = d.ribbonScale,
+            historyVersions = d.historyVersions, statusScale = d.statusScale, statusTextSize = d.statusTextSize, statusOrder = d.statusOrder,
             verticalScrollbar = d.verticalScrollbar, horizontalScrollbar = d.horizontalScrollbar, buttonMode = d.buttonMode,
             textSide = d.textSide, toolFont = d.toolFont, groupNames = d.groupNames, groupNameSize = d.groupNameSize, groupFont = d.groupFont,
             topScale = d.topScale, topTextSize = d.topTextSize, topButtonSize = d.topButtonSize, topIconSize = d.topIconSize, topFont = d.topFont,
@@ -442,6 +472,7 @@ data class UiConfig(
                 dark = tema == "oscuro",
                 followSystem = tema == "sistema",
                 touchMode = (o["modoTactil"] ?: false) as? Boolean ?: throw ConfigException("\"modoTactil\" debe ser true o false"),
+                autoTouchMode = (o["modoTactilAutomatico"] ?: d.autoTouchMode) as? Boolean ?: throw ConfigException("\"modoTactilAutomatico\" debe ser true o false"),
                 // "versionesHistorial" (antes, 50 por omisión) ya no se lee: ahora son 10 (Ocram, 2026-12-10).
                 historyVersions = num("copiasHistorial", d.historyVersions.toFloat(), 1f..1000f).toInt(),
                 ruler = (o["regla"] ?: false) as? Boolean ?: throw ConfigException("\"regla\" debe ser true o false"),
@@ -462,6 +493,11 @@ data class UiConfig(
                 ribbonScale = scale,
                 statusScale = num("tamanoBarraInferior", d.statusScale, 50f..200f),
                 statusTextSize = num("tamanoTextoBarraInferior", d.statusTextSize, 8f..28f),
+                // Lo que falte en la lista va al final: nada desaparece de la barra.
+                statusOrder = ((o["ordenBarraInferior"] ?: emptyList<Any?>()).asList("\"ordenBarraInferior\"").map { v ->
+                    StatusItem.entries.firstOrNull { it.id == v }
+                        ?: throw ConfigException("Cada elemento de \"ordenBarraInferior\" debe ser uno de: ${StatusItem.entries.joinToString(", ") { it.id }}")
+                } + StatusItem.entries).distinct(),
                 verticalScrollbar = (o["barraDesplazamientoVertical"] ?: d.verticalScrollbar) as? Boolean
                     ?: throw ConfigException("\"barraDesplazamientoVertical\" debe ser true o false"),
                 horizontalScrollbar = (o["barraDesplazamientoHorizontal"] ?: d.horizontalScrollbar) as? Boolean

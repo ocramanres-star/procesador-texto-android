@@ -131,12 +131,15 @@ class MenuVisualizacionTest {
         onNodeWithContentDescription("Menú").performClick()
         onNodeWithContentDescription("Pin de la barra inferior: fija").performClick()
         waitForIdle()
-        // Se quita el menú de encima para que la barra se pueda ir.
-        onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(Offset(width / 2f, height * 0.5f)) }
+        // El menú sigue abierto; se cierra pulsando fuera.
+        onAllNodes(isRoot()).onFirst().performMouseInput { click(Offset(width * 0.8f, height * 0.5f)) }
         waitForIdle()
-        onNodeWithContentDescription("Menú").assertDoesNotExist()
+        // La barra se va, pero el botón ☰ sigue a la vista (Ocram, 2026-12-27).
+        onNodeWithText("palabras", substring = true).assertDoesNotExist()
+        onNodeWithContentDescription("Menú").assertIsDisplayed()
         onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(Offset(width / 2f, height - 1f)) }
         waitForIdle()
+        onNodeWithText("palabras", substring = true).assertExists()
         onNodeWithContentDescription("Menú").performClick()
         onNodeWithContentDescription("Pin de la barra inferior: sale al pasar el ratón o pulsar").performClick()
         waitForIdle()
@@ -272,5 +275,78 @@ class MenuVisualizacionTest {
         onNodeWithText("Modo visualización").performClick()
         waitForIdle()
         onNodeWithText("Insertar").assertExists()
+    }
+
+    private fun estado(ui: String = "{}"): AppState =
+        AppState(files, MemoryConfigStorage().also { it.files["interfaz.json"] = ui }, CoroutineScope(Dispatchers.Unconfined)).also { it.loadConfig() }
+
+    /** El pin de una barra oculta la deja fija y a la vista (Ocram, 2026-12-27). */
+    @Test
+    fun elPinTambienEnsenaLaBarra() = runDesktopComposeUiTest(1280, 800) {
+        abrir("pin.docx", MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"barraInferior\": false }" })
+        onNodeWithText("palabras", substring = true).assertDoesNotExist()
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithContentDescription("Pin de la barra inferior: sale al pasar el ratón o pulsar").performClick()
+        waitForIdle()
+        onNodeWithText("palabras", substring = true).assertExists()
+        // El menú sigue abierto aunque su botón haya cambiado de sitio.
+        onNodeWithContentDescription("Pin de la barra inferior: fija").assertExists()
+        // Girarla pasa por los cuatro lados en el sentido de las agujas del reloj, sin cerrar el menú.
+        fun lado() = onNodeWithContentDescription("Menú").fetchSemanticsNode().boundsInRoot.center
+        val abajo = lado()
+        onNodeWithContentDescription("Girar la barra inferior").performClick()
+        waitForIdle()
+        assertTrue(lado().x < 640 && lado().y < 400, "a la izquierda: ${lado()}")
+        repeat(3) {
+            onNodeWithContentDescription("Girar la barra inferior").performClick()
+            waitForIdle()
+        }
+        assertEquals(abajo, lado())
+    }
+
+    @Test
+    fun girarCadaBarra() {
+        assertEquals(listOf(BarSide.RIGHT, BarSide.BOTTOM, BarSide.LEFT, BarSide.TOP), generateSequence(BarSide.TOP) { it.clockwise }.drop(1).take(4).toList())
+        val s = estado()
+        for (c in listOf("girarBarraSuperior", "girarBarraHerramientas", "girarBarraInferior", "girarPanelNavegacion")) s.run(c)
+        assertEquals(listOf(BarSide.RIGHT, BarSide.RIGHT, BarSide.LEFT, BarSide.TOP), listOf(s.ui.topBarSide, s.ui.toolBarSide, s.ui.bottomBarSide, s.ui.navigationSide))
+    }
+
+    /** Los botones del menú caben en un teléfono. */
+    @Test
+    fun elMenuCabeEnUnTelefono() {
+        for ((w, h) in listOf(360 to 740, 740 to 340)) runDesktopComposeUiTest(w, h) {
+            abrir("movil$w.docx", MemoryConfigStorage().also { it.files["interfaz.json"] = "{ \"modoTactil\": true, \"barraInferior\": false }" })
+            onNodeWithContentDescription("Menú").assertIsDisplayed().performClick()
+            waitForIdle()
+            System.getenv("CAPTURAR_OPCIONES")?.let { javax.imageio.ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", java.io.File(it, "menu-movil-$w.png")) }
+            for (b in listOf("superior", "de herramientas", "inferior")) {
+                val r = onNodeWithContentDescription("Girar la barra $b").performScrollTo().fetchSemanticsNode().boundsInRoot
+                assertTrue(r.width > 38 && r.right <= w, "$b en $w: $r")
+            }
+        }
+    }
+
+    /** Sin ratón ni teclado, modo táctil; con alguno, modo de ratón y teclado (RF-048, Ocram 2026-12-27). */
+    @Test
+    fun elModoTactilSiguePorLoQueHayConectado() {
+        val s = estado()
+        s.inputDevices(null)
+        assertFalse(s.ui.touchMode, "sin saberlo, no cambia nada")
+        s.inputDevices(true)
+        assertFalse(s.ui.touchMode)
+        s.inputDevices(false)
+        assertTrue(s.ui.touchMode)
+        s.inputDevices(true)
+        assertFalse(s.ui.touchMode)
+        // Al arrancar con ratón, fuera el modo táctil que quedó guardado.
+        val t = estado("{ \"modoTactil\": true }")
+        t.inputDevices(true)
+        assertFalse(t.ui.touchMode)
+        // Desactivado, manda lo elegido a mano.
+        val m = estado("{ \"modoTactil\": true, \"modoTactilAutomatico\": false }")
+        m.inputDevices(false)
+        m.inputDevices(true)
+        assertTrue(m.ui.touchMode)
     }
 }

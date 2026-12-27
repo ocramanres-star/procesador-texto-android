@@ -658,7 +658,7 @@ private fun TabButton(
                     HorizontalDivider()
                     item("Cambiar icono…") { customizer.customize(key, ButtonAction.CHANGE_ICON) }
                     item("Restaurar icono", customizer.iconIsCustom(key)) { customizer.customize(key, ButtonAction.RESTORE_ICON) }
-                    item("Personalizar la cinta…") { customizer.openRibbonOptions() }
+                    item("Personalizar la cinta…") { customizer.openRibbonOptions(quick = false) }
                 }
             }
         }
@@ -691,7 +691,9 @@ interface ButtonCustomizer {
     fun moveButton(place: ButtonPlace, forward: Boolean)
     fun removeButton(place: ButtonPlace)
     fun toggleQuickAccess(command: String)
-    fun openRibbonOptions()
+
+    /** Abre Opciones para personalizar la barra rápida ([quick]) o la de herramientas. */
+    fun openRibbonOptions(quick: Boolean)
 }
 
 enum class ButtonAction { CHANGE_ICON, RESTORE_ICON, CHANGE_SHORTCUT, REMOVE_SHORTCUT, RESTORE_SHORTCUT }
@@ -719,7 +721,7 @@ private fun ButtonMenu(id: String, label: String, shortcut: String?, c: ButtonCu
         item(if (vertical) "Mover hacia abajo" else "Mover a la derecha", c.canMoveButton(place, true)) { c.moveButton(place, true) }
         if (!place.isQuick) item("Quitar de la cinta") { c.removeButton(place) }
         item(if (c.inQuickAccess(id)) "Quitar de la barra rápida" else "Añadir a la barra rápida") { c.toggleQuickAccess(id) }
-        item("Personalizar la cinta…") { c.openRibbonOptions() }
+        item(if (place.isQuick) "Personalizar la barra rápida…" else "Personalizar la cinta…") { c.openRibbonOptions(place.isQuick) }
         HorizontalDivider()
         item("Cambiar icono…", ButtonAction.CHANGE_ICON)
         item("Restaurar icono", ButtonAction.RESTORE_ICON, c.iconIsCustom(id))

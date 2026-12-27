@@ -177,26 +177,27 @@ private class RibbonDrag {
 }
 
 /**
- * Opciones > Cinta (RF-061): todas las herramientas a la izquierda, con buscador, y la barra rápida,
- * las pestañas y los grupos a la derecha. Se arrastran de un lado a otro (con el dedo, tras
+ * Personalización de la barra superior ([quick]: la barra rápida) o de la de herramientas (RF-061):
+ * todas las herramientas a la izquierda, con buscador, y las de la barra rápida, o las pestañas con
+ * sus grupos, a la derecha. Se arrastran de un lado a otro (con el dedo, tras
  * mantenerlas pulsadas) o se usan los botones. Cada cambio se guarda en cinta.json y se ve al
  * momento en todas las ventanas.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun RibbonOptions(state: AppState) {
+internal fun RibbonOptions(state: AppState, quick: Boolean) {
     val ribbon = state.config.ribbon
     val all = remember { state.customizableCommands() }
     var query by remember { mutableStateOf("") }
     var command by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<RibbonItem?>(null) }
-    var open by remember { mutableStateOf<Int?>(ribbon.tabs.indexOfFirst { it.name == "Inicio" }.coerceAtLeast(0)) }
+    var open by remember { mutableStateOf<Int?>(if (quick) ButtonPlace.QUICK else ribbon.tabs.indexOfFirst { it.name == "Inicio" }.coerceAtLeast(0)) }
     var renaming by remember { mutableStateOf<RibbonItem?>(null) }
     var confirmRestore by remember { mutableStateOf(false) }
     val drag = remember { RibbonDrag() }
     val ribbonScroll = rememberLazyListState()
     val current by rememberUpdatedState(ribbon)
-    val items = ribbonItems(ribbon, open)
+    val items = ribbonItems(ribbon, open).filter { quick == (tabOf(it) == ButtonPlace.QUICK) }
     // Un cambio hecho desde otra ventana puede haberse llevado lo elegido.
     val chosen = selected?.takeIf { it in items }
 
@@ -207,13 +208,13 @@ internal fun RibbonOptions(state: AppState) {
     }
 
     if (confirmRestore) ConfirmDialog(
-        title = "Restaurar la cinta original",
-        message = "La barra rápida, las pestañas y los grupos volverán a ser los de fábrica. Los iconos y los atajos que hayas elegido se conservan. Puedes deshacerlo con Cancelar.",
+        title = if (quick) "Restaurar la barra rápida original" else "Restaurar la cinta original",
+        message = (if (quick) "La barra rápida volverá a ser la de fábrica." else "Las pestañas y los grupos volverán a ser los de fábrica.") + " Los iconos y los atajos que hayas elegido se conservan. Puedes deshacerlo con Cancelar.",
         confirmLabel = "Restaurar",
         onConfirm = {
             confirmRestore = false
             selected = null
-            state.restoreRibbon()
+            state.restoreRibbon(quick)
         },
         onDismiss = { confirmRestore = false },
     )
@@ -235,7 +236,7 @@ internal fun RibbonOptions(state: AppState) {
         }
     }
 
-    Text("Arrastra las herramientas a la cinta, o elige una a cada lado y pulsa Añadir. Con el dedo, mantén pulsado antes de arrastrar.", style = MaterialTheme.typography.bodySmall)
+    Text((if (quick) "Arrastra las herramientas a la barra rápida, o" else "Arrastra las herramientas a la cinta, o") + " elige una a cada lado y pulsa Añadir. Con el dedo, mantén pulsado antes de arrastrar.", style = MaterialTheme.typography.bodySmall)
     var box by remember { mutableStateOf<LayoutCoordinates?>(null) }
     AutoScroll(drag, ribbonScroll)
     // Lo que se acaba de crear, añadir o mover queda a la vista.
@@ -292,10 +293,10 @@ internal fun RibbonOptions(state: AppState) {
             }
             val tabs: @Composable (Modifier, Dp) -> Unit = { m, h ->
                 Column(m, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Cinta y barra rápida", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(if (quick) "Barra rápida" else "Pestañas y grupos", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                     RibbonList(state, ribbon, items, open, chosen, drag, ribbonScroll, Modifier.fillMaxWidth().height(h)) { item ->
                         // Un clic en una pestaña la elige y la despliega, o la recoge si ya estaba elegida.
-                        if (item is RibbonItem.Tab) open = if (open == item.tab && selected == item) null else item.tab
+                        if (item is RibbonItem.Tab && !quick) open = if (open == item.tab && selected == item) null else item.tab
                         selected = item
                     }
                 }
@@ -329,7 +330,7 @@ internal fun RibbonOptions(state: AppState) {
             is RibbonItem.Button -> chosen.place.copy(index = chosen.place.index + 1)
             is RibbonItem.Group -> ButtonPlace(chosen.tab, chosen.group, ribbon.tabs[chosen.tab].groups[chosen.group].commands.size)
             is RibbonItem.Tab -> endOf(ribbon, chosen.tab, first = false)
-            null -> open?.takeIf { it < ribbon.tabs.size }?.let { endOf(ribbon, it, first = false) }
+            null -> open?.takeIf { quick || it < ribbon.tabs.size }?.let { endOf(ribbon, it, first = false) }
         }
         val picked = command
         action("Añadir", picked != null && target != null && RibbonEdit.add(ribbon, picked, target) !== ribbon) {
@@ -363,8 +364,8 @@ internal fun RibbonOptions(state: AppState) {
                 }
             }
         }
-        action("Cambiar nombre…", chosen is RibbonItem.Group || chosen is RibbonItem.Tab && chosen.tab != ButtonPlace.QUICK) { renaming = chosen }
-        action("Pestaña nueva", true) {
+        if (!quick) action("Cambiar nombre…", chosen is RibbonItem.Group || chosen is RibbonItem.Tab && chosen.tab != ButtonPlace.QUICK) { renaming = chosen }
+        if (!quick) action("Pestaña nueva", true) {
             // Detrás de la elegida o, sin ninguna, detrás de la última que se ve siempre.
             val tab = tabOf(chosen).takeIf { it != null && it >= 0 }
             val at = (tab ?: ribbon.tabs.indexOfLast { it.context == null }) + 1
@@ -372,7 +373,7 @@ internal fun RibbonOptions(state: AppState) {
             edit(RibbonItem.Tab(at)) { RibbonEdit.addTab(it, RibbonEdit.NEW_TAB, at) }
         }
         val groupTab = (tabOf(chosen) ?: open)?.takeIf { it in ribbon.tabs.indices }
-        action("Grupo nuevo", groupTab != null) {
+        if (!quick) action("Grupo nuevo", groupTab != null) {
             if (groupTab != null) {
                 val at = when (chosen) {
                     is RibbonItem.Group -> chosen.group + 1
@@ -383,7 +384,7 @@ internal fun RibbonOptions(state: AppState) {
                 edit(RibbonItem.Group(groupTab, at)) { RibbonEdit.addGroup(it, groupTab, RibbonEdit.NEW_GROUP, at) }
             }
         }
-        action("Restaurar la cinta original…", true) { confirmRestore = true }
+        action(if (quick) "Restaurar la barra rápida original…" else "Restaurar la cinta original…", true) { confirmRestore = true }
     }
     if (chosen is RibbonItem.Tab && ribbon.tabs.getOrNull(chosen.tab)?.context != null) {
         Text("Esta pestaña solo sale cuando hace falta (en una tabla, una imagen o un encabezado) y no se puede borrar.", style = MaterialTheme.typography.bodySmall)

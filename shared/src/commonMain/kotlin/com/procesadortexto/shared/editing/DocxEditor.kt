@@ -527,9 +527,11 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
         }
     }
 
-    /** Retroceso: borra la selección o el carácter anterior; al principio, une con el párrafo anterior. */
+    /** Retroceso: borra la selección (y la tabla, si está entera) o el carácter anterior; al principio, une con el párrafo anterior. */
     fun backspace(word: Boolean = false): Boolean {
         val s = selection
+        // Con la tabla entera seleccionada, Retroceso la quita, como en Word; Suprimir solo vacía sus celdas (RF-011).
+        wholeTable(s)?.let { return deleteTable(it) }
         if (!s.isCollapsed) return deleteSelection()
         val pos = s.focus
         // Al principio de un elemento de lista, Retroceso quita el número o la viñeta (RF-010).
@@ -624,7 +626,8 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
 
     /**
      * Borra el tramo seleccionado y devuelve la posición resultante. Si cruza párrafos del
-     * mismo contenedor, los une; si cruza tablas, solo vacía el texto de cada párrafo.
+     * mismo contenedor, los une, y las tablas que haya entre ellos se van enteras, como en Word;
+     * si empieza o acaba dentro de una tabla, solo vacía el texto de cada párrafo.
      */
     private fun deleteSelectionRaw(s: Selection): RawPos? {
         if (s.isCollapsed) return raw(s.start)
@@ -635,9 +638,14 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             deleteInParagraph(element(a.paragraph), a.offset, b.offset)
             return raw(a)
         }
-        val elements = (a.paragraph..b.paragraph).map { element(it) }
-        val first = elements.first()
-        val lastEl = elements.last()
+        val touched = (a.paragraph..b.paragraph).map { it to element(it) }
+        val first = touched.first().second
+        val lastEl = touched.last().second
+        first.parent?.takeIf { it === lastEl.parent }?.let { c ->
+            for (n in c.children.subList(c.indexOf(first), c.indexOf(lastEl)).toList()) if ((n as? XmlElement)?.localName == "tbl") c.removeChild(n)
+        }
+        val left = touched.filter { (_, p) -> first.parent !== lastEl.parent || p.parent === first.parent || isInside(p, first.parent!!) }
+        val elements = left.map { it.second }
         val simple = elements.all { it.parent === first.parent } &&
             elements.zipWithNext().all { (x, y) -> areMergeable(x, y) }
         if (simple) {
@@ -646,10 +654,10 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
             for (e in elements.subList(1, elements.size - 1)) e.parent?.removeChild(e)
             mergeRaw(first, lastEl)
         } else {
-            for ((k, i) in (a.paragraph..b.paragraph).withIndex()) {
+            for ((i, p) in left) {
                 val from = if (i == a.paragraph) a.offset else 0
                 val to = if (i == b.paragraph) b.offset else paragraphLength(i)
-                deleteInParagraph(elements[k], from, to)
+                deleteInParagraph(p, from, to)
             }
         }
         return RawPos(first, a.offset, a.paragraph)
@@ -2028,8 +2036,9 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     }
 
     /** Eliminar la tabla del cursor; el cursor pasa al párrafo que la sigue. */
-    fun deleteTable(): Boolean {
-        val (_, _, tbl) = focusRowAndTable() ?: return false
+    fun deleteTable(): Boolean = focusRowAndTable()?.let { deleteTable(it.third) } ?: false
+
+    private fun deleteTable(tbl: XmlElement): Boolean {
         val c = tbl.parent ?: return false
         val i = c.indexOf(tbl)
         val w = ns(tbl)
@@ -2238,7 +2247,22 @@ class DocxEditor(val document: DocxDocument, private val fonts: FontCatalog) {
     fun tableSelection(paragraph: Int): Selection? {
         val (_, _, tbl) = cellOfParagraph(paragraph) ?: return null
         val cells = rowsOf(tbl).flatMap { cellsOf(it) }
-        return Selection(cellStart(cells.first()), cellEnd(cells.last()))
+        val all = Selection(cellStart(cells.first()), cellEnd(cells.last()))
+        oneCellTable = if (cells.size == 1) Triple(revision, all, tbl) else null
+        return all
+    }
+
+    /**
+     * Última tabla de una sola celda elegida por su icono: en ella, la tabla entera y todo el texto de
+     * la celda son la misma selección.
+     */
+    private var oneCellTable: Triple<Int, Selection, XmlElement>? = null
+
+    /** La tabla que [s] selecciona entera, o null. */
+    private fun wholeTable(s: Selection): XmlElement? {
+        oneCellTable?.let { (rev, all, tbl) -> if (rev == revision && all == s && !s.isCollapsed) return tbl }
+        val r = cellSelection(s) ?: return null
+        return r.tbl.takeIf { r.cells().size == r.rows.sumOf { cellsOf(it).size } }
     }
 
     /** Filas enteras desde la del párrafo [from] hasta la de [to] (selector de fila, RF-011). */

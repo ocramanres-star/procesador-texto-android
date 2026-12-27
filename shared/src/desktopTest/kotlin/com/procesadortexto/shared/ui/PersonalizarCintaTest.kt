@@ -81,28 +81,32 @@ class PersonalizarCintaTest {
         // Siempre se puede llegar a Opciones por el menú ☰.
         onNodeWithContentDescription("Menú").performClick()
         onNodeWithText("Opciones…").performClick()
-        opciones(OptionsTab.RIBBON)
+        opciones(OptionsTab.TOOLS)
         waitForIdle()
-        onNodeWithText("Pestaña nueva").performClick()
+        onNodeWithText("Pestaña nueva").performScrollTo().performClick()
         waitForIdle()
         onNodeWithText("Cambiar nombre…").performClick()
         waitForIdle()
         onNodeWithTag("nombreCinta").performTextReplacement("Mis cosas")
         onAllNodesWithText("Aceptar").onLast().performClick()
         waitForIdle()
-        onNodeWithTag("buscarHerramienta").performTextInput("ortografia")
+        onNodeWithTag("buscarHerramienta").performScrollTo().performTextInput("ortografia")
         waitForIdle()
         val lista = onNodeWithTag("todasLasHerramientas")
         lista.onChildren().assertCountEquals(1)
         lista.onChildAt(0).performClick()
-        onNodeWithText("Añadir").performClick()
+        onNodeWithText("Añadir").performScrollTo().performClick()
         waitForIdle()
         var mia = cinta(storage).tabs.first { it.name == "Mis cosas" }
         assertEquals(listOf("revisarOrtografia"), mia.groups.single().commands)
         captura("cinta")
-        // Arrastrar otra herramienta a la barra rápida.
-        onNodeWithTag("buscarHerramienta").performTextReplacement("salto de página")
+        // La barra rápida se personaliza en la página de la barra superior: arrastrar otra herramienta a ella.
+        onNodeWithTag("listaCinta").onChildren().filter(hasText("Barra rápida")).assertCountEquals(0)
+        opciones(OptionsTab.TOP)
+        onNodeWithTag("buscarHerramienta").performScrollTo().performTextReplacement("salto de página")
         waitForIdle()
+        onNodeWithTag("todasLasHerramientas").performScrollTo()
+        onAllNodesWithText("Pestaña nueva").assertCountEquals(0)
         onNodeWithTag("listaCinta").performScrollToIndex(0)
         waitForIdle()
         val origen = lista.onChildAt(0).fetchSemanticsNode().boundsInRoot.center
@@ -267,5 +271,27 @@ class PersonalizarCintaTest {
     private fun ComposeUiTest.captura(name: String) {
         val dir = System.getenv("CAPTURAR_OPCIONES") ?: return
         javax.imageio.ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", java.io.File(dir, "$name.png"))
+    }
+
+    /** «Personalizar…» lleva a la barra de la herramienta, con su Personalización a la vista (Ocram, 2026-12-27). */
+    @Test
+    fun personalizarAbreLaPaginaDeSuBarra() = runDesktopComposeUiTest(1200, 900) {
+        abrir("ir.docx", MemoryConfigStorage())
+        onAllNodesWithContentDescription("Negrita", substring = true).onLast().performMouseInput { rightClick() }
+        waitForIdle()
+        onNodeWithText("Personalizar la cinta…").performClick()
+        waitForIdle()
+        onNodeWithText("Personalización").assertIsDisplayed()
+        onNodeWithText("Pestañas y grupos").assertIsDisplayed()
+        captura("ir-herramientas")
+        onNodeWithText("Cancelar").performClick()
+        waitForIdle()
+        onAllNodesWithContentDescription("Guardar", substring = true).onFirst().performMouseInput { rightClick() }
+        waitForIdle()
+        onNodeWithText("Personalizar la barra rápida…").performClick()
+        waitForIdle()
+        onNodeWithTag("listaCinta").assertIsDisplayed()
+        onAllNodesWithText("Pestañas y grupos").assertCountEquals(0)
+        captura("ir-superior")
     }
 }

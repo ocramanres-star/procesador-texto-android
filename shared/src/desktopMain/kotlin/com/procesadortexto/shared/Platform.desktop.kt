@@ -13,6 +13,10 @@ actual fun rememberExitApp(): (() -> Unit)? = null
 @androidx.compose.runtime.Composable
 actual fun PlatformFullScreen(enabled: Boolean) {}
 
+/** En escritorio no se sabe: el modo táctil se elige a mano. */
+@androidx.compose.runtime.Composable
+actual fun rememberMouseOrKeyboard(): Boolean? = null
+
 actual fun imagePointerIcon(hx: Int, hy: Int): androidx.compose.ui.input.pointer.PointerIcon {
     val type = when {
         hx == 0 && hy == 0 -> java.awt.Cursor.MOVE_CURSOR

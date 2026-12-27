@@ -41,19 +41,68 @@ class OpcionesTest {
         onNodeWithText("Caladea  ▾").assertExists()
         // Cada barra tiene su pestaña y sus propios valores (Ocram, 2026-12-24).
         opciones(OptionsTab.TOP)
-        for (g in listOf("Qué muestra", "Tamaño", "Texto", "Posición")) onNodeWithText(g).assertExists()
+        for (g in listOf("Qué muestra", "Tamaño", "Texto", "Posición", "Personalización")) onNodeWithText(g).assertExists()
         onNodeWithContentDescription("Pestañas (Archivo, Inicio…): solo icono").performClick()
         opciones(OptionsTab.TOOLS)
-        for (g in listOf("Qué muestra", "Nombres de los grupos", "Tamaño", "Texto de las herramientas", "Reparto", "Posición")) onNodeWithText(g).assertExists()
+        for (g in listOf("Qué muestra", "Nombres de los grupos", "Tamaño", "Texto de las herramientas", "Reparto", "Posición", "Personalización")) onNodeWithText(g).assertExists()
         onNodeWithText("Mostrar el nombre de cada grupo").performScrollTo().performClick()
         waitForIdle()
         onNodeWithText("Tamaño de los nombres: 10").assertExists()
-        opciones(OptionsTab.OTHER_BARS)
+        opciones(OptionsTab.DOCUMENT_TABS)
+        onNodeWithText("Pestañas de los documentos abiertos").assertExists()
+        opciones(OptionsTab.SCROLLBARS)
         onNodeWithText("Barras de desplazamiento").assertExists()
         onNodeWithText("Aceptar").performClick()
         waitForIdle()
         val ui = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(storage.files["interfaz.json"]!!))
         assertEquals(com.procesadortexto.shared.config.UiConfig(font = "Caladea", tabMode = "icono", groupNames = true), ui)
+    }
+
+    /** Los elementos de la barra inferior se ordenan con las flechas y arrastrando (RF-059, Ocram 2026-12-27). */
+    @Test
+    fun ordenarLaBarraInferior() = runDesktopComposeUiTest(1280, 1100) {
+        val storage = MemoryConfigStorage()
+        val bytes = com.procesadortexto.shared.docx.BlankDocument.create()
+        setContent { App(files, PickedFile("orden.docx") { bytes }, storage) }
+        waitUntil(timeoutMillis = 10_000) { InstanceRegistry.allDocuments().any { it.name == "orden.docx" } }
+        waitForIdle()
+        fun x(text: String) = onAllNodesWithText(text).onFirst().fetchSemanticsNode().boundsInRoot.left
+        assertTrue(x("Página 1 de 1") < x("0 palabras"))
+        onNodeWithContentDescription("Menú").performClick()
+        onNodeWithText("Opciones…").performClick()
+        opciones(OptionsTab.BOTTOM)
+        onNodeWithContentDescription("Bajar Página actual").performScrollTo().performClick()
+        waitForIdle()
+        assertTrue(x("Página 1 de 1") > x("0 palabras"), "se ve al momento")
+        // El porcentaje, arrastrado hasta la primera línea.
+        val origen = onNodeWithText("Porcentaje del zoom").performScrollTo().fetchSemanticsNode().boundsInRoot.center
+        val destino = onNodeWithText("Número de palabras").fetchSemanticsNode().boundsInRoot.center
+        val raiz = onAllNodes(isRoot()).onLast()
+        raiz.performMouseInput {
+            moveTo(origen)
+            press()
+            moveTo(origen - androidx.compose.ui.geometry.Offset(0f, 30f))
+            moveTo(destino)
+        }
+        captura("orden-barra")
+        raiz.performMouseInput { release() }
+        waitForIdle()
+        onNodeWithText("Aceptar").performClick()
+        waitForIdle()
+        assertTrue(onNode(hasText("%", substring = true) and hasClickAction()).fetchSemanticsNode().boundsInRoot.left < x("0 palabras"))
+        val ui = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(storage.files["interfaz.json"]!!))
+        assertEquals(listOf("porcentajeZoom", "palabras", "pagina", "idioma"), ui.statusOrder.take(4).map { it.id })
+        assertEquals(com.procesadortexto.shared.config.StatusItem.entries.toSet(), ui.statusOrder.toSet())
+    }
+
+    /** Un orden a medias se completa, y un nombre desconocido se avisa. */
+    @Test
+    fun ordenDeLaBarraInferiorEnInterfazJson() {
+        fun leer(t: String) = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(t))
+        val order = leer("{ \"ordenBarraInferior\": [\"acercar\", \"pagina\"] }").statusOrder
+        assertEquals(listOf("acercar", "pagina", "palabras"), order.take(3).map { it.id })
+        assertEquals(com.procesadortexto.shared.config.StatusItem.entries.size, order.size)
+        kotlin.test.assertFailsWith<com.procesadortexto.shared.config.ConfigException> { leer("{ \"ordenBarraInferior\": [\"reloj\"] }") }
     }
 
     /** En un teléfono, en vertical y en horizontal y con la letra grande, se ven enteros los tres botones (Ocram, 2026-12-24). */

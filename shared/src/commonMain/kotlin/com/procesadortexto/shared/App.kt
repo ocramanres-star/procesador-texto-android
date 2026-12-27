@@ -117,6 +117,7 @@ import com.procesadortexto.shared.ui.PT_TO_DP
 import com.procesadortexto.shared.ui.Ribbon
 import com.procesadortexto.shared.ui.mouseScroll
 import com.procesadortexto.shared.config.BarSide
+import com.procesadortexto.shared.config.StatusItem
 import com.procesadortexto.shared.ui.TextClipboard
 import com.procesadortexto.shared.ui.fitWidthZoom
 import com.procesadortexto.shared.ui.softKeyboardInput
@@ -174,6 +175,9 @@ fun App(
         InstanceRegistry.register(state, closeWindow, takesDocuments = editConfigFile == null, bringToFront = bringToFront)
         onDispose { InstanceRegistry.unregister(state) }
     }
+    // Modo táctil o de ratón y teclado, según lo que haya conectado (RF-048).
+    val inputDevices = rememberMouseOrKeyboard()
+    LaunchedEffect(state, inputDevices) { state.inputDevices(inputDevices) }
     // Revisor ortográfico (RF-034): el diccionario se carga en segundo plano.
     LaunchedEffect(state) { state.loadSpellingDictionary() }
     // Historial (RF-032): tope de 500 MB y fuera lo de documentos sin abrir en 90 días, al empezar.
@@ -286,7 +290,8 @@ fun App(
             // Mientras se busca, el panel está fijo (RF-013), y arriba si a un lado no dejaría ver el documento.
             val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
             val narrow = with(baseDensity) { window.width.toDp() } < com.procesadortexto.shared.ui.NARROW_WINDOW
-            val panelSide = if (state.findOpen && narrow && ui.navigationSide.vertical) BarSide.TOP else ui.navigationSide
+            val panelSide = if ((state.findOpen || state.titlesAfterFind) && narrow && ui.navigationSide.vertical) BarSide.TOP else ui.navigationSide
+            val panelOpen = state.findOpen || state.titlesAfterFind || shown.navigation
             val tabsFixed = !state.viewing || shown.top
 
             /** Las barras de [side], desde el borde de la ventana hacia el documento. */
@@ -295,7 +300,7 @@ fun App(
                 val tools = SideBar("barra de herramientas", shown.tools, auto.tools, called = bars.toolsCalled == side) { ribbon(false, side.vertical) }.takeIf { ui.toolBarSide == side }
                 val status = SideBar("barra inferior", shown.bottom, auto.bottom) { statusBar(side.vertical) }.takeIf { ui.bottomBarSide == side }
                 val documents = SideBar("documentos abiertos", tabsFixed, !tabsFixed, repeats = false) { com.procesadortexto.shared.ui.DocumentTabs(state, tabDrag) }.takeIf { ui.documentTabsSide == side }
-                val panel = SideBar("panel de navegación", state.findOpen || shown.navigation, !state.findOpen && auto.navigation, repeats = false) {
+                val panel = SideBar("panel de navegación", panelOpen, !panelOpen && auto.navigation, repeats = false) {
                     Themed(ThemePart.PANELS) { NavigationPane(state, side) }
                 }.takeIf { panelSide == side && state.doc != null }
                 // La de herramientas, siempre más cerca del documento que la superior. La inferior queda detrás de ellas
@@ -341,9 +346,8 @@ fun App(
                 strips = !state.viewing,
                 names = { side -> sideBars.getValue(side).filter { it.auto }.joinToString { it.name } },
                 barsAt = { side -> ComingBars(side) },
-                // Con la barra inferior sin fijar, en modo táctil o leyendo (Ocram, 2026-12-23), queda el botón ☰
-                // suelto en la esquina; con ella oculta del todo, siempre: es el camino para volver a ponerla.
-                corner = if (!shown.bottom && !(auto.bottom && ui.bottomBarSide in bars.shown) && (ui.touchMode || state.viewing || !auto.bottom)) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
+                // El botón ☰ está siempre a la vista (Ocram, 2026-12-27): sin la barra inferior, suelto en la esquina.
+                corner = if (!shown.bottom && !(auto.bottom && ui.bottomBarSide in bars.shown)) { { com.procesadortexto.shared.ui.FloatingMenuButton(state) } } else null,
             ) { place ->
                 FixedBars(BarSide.TOP, place)
                 Themed(ThemePart.NOTICES) { Column(Modifier.background(MaterialTheme.colorScheme.surface)) { Banners(state) } }
@@ -932,87 +936,40 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
 /** Marca de la línea que separa, en el menú del clic derecho, las opciones de siempre de las del objeto. */
 private const val MENU_SEPARATOR = "__separador__"
 
-/** Barra inferior: página y palabras (RF-035) y zoom (RF-036), en una sola línea que se desplaza si no cabe. */
+/**
+ * Barra inferior: página y palabras (RF-035), revisión y zoom (RF-036), en el orden elegido en Opciones y
+ * en una sola línea que se desplaza si no cabe.
+ */
 @Composable
 private fun StatusBar(state: AppState) {
-    val currentPage by remember { derivedStateOf { state.listState.firstVisibleItemIndex + 1 } }
-    @Suppress("UNUSED_VARIABLE") val v = state.version
-    val hasDoc = state.doc != null
-    val fs = state.ui.statusTextSize.sp
+    val (start, end) = statusParts(state)
     // La barra de abajo se desliza entera, y solo si no cabe en la ventana (Ocram, 2026-12-15).
     // El botón ☰ se queda fijo a la izquierda, tras una línea (RF-063).
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface), verticalAlignment = Alignment.CenterVertically) {
-    com.procesadortexto.shared.ui.MenuButton(state)
-    com.procesadortexto.shared.ui.BarDivider(24.dp)
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
-    val full = maxWidth
-    Row(
-        modifier = Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            if (state.viewing) "Modo visualización" else state.statusText(currentPage),
-            fontSize = fs,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(end = 12.dp),
-        )
-        // Idioma del corrector y fallos encontrados (RF-034); un clic lleva al siguiente.
-        if (hasDoc && !state.viewing && (state.ui.spellCheck || state.ui.grammarCheck)) {
-            val n = state.proofIssues().size
-            // Como en Word: el idioma abre el cuadro Idioma; el número lleva al siguiente fallo.
-            Text(
-                com.procesadortexto.shared.editing.ProofLanguages.name(state.ui.proofLanguage),
-                fontSize = fs,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.clickable { state.proofLanguageDialog = true }.padding(end = 6.dp),
-            )
-            Text(
-                if (n > 0) "· $n por revisar" else "✓",
-                fontSize = fs,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.clickable(enabled = n > 0) { state.nextProofIssue() }.padding(end = 12.dp),
-            )
-        }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-        ) {
-            StatusCommand(state, "paginaCompleta", hasDoc && !state.viewing)
-            StatusCommand(state, "anchoPagina", hasDoc && !state.viewing)
-            TextButton(onClick = { state.shownZoom = (state.shownZoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−", fontSize = fs) }
-            Slider(
-                value = state.shownZoom,
-                onValueChange = { state.shownZoom = it },
-                valueRange = MIN_ZOOM..MAX_ZOOM,
-                modifier = Modifier.width(160.dp),
-            )
-            TextButton(onClick = { state.shownZoom = (state.shownZoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+", fontSize = fs) }
-            TextButton(onClick = { state.run("zoom100") }) {
-                Text("${(state.shownZoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
+        com.procesadortexto.shared.ui.MenuButton(state)
+        com.procesadortexto.shared.ui.BarDivider(24.dp)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val full = maxWidth
+            Row(
+                modifier = Modifier.mouseScroll().widthIn(min = full).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                for (part in listOf(start, end)) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (item in part) StatusPart(state, item, vertical = false)
+                }
             }
         }
-    }
-    }
     }
 }
 
 /**
  * La barra inferior puesta a un lado (RF-061): lo mismo, de arriba abajo. El botón ☰ se queda fijo
- * arriba y el zoom al final, con su deslizador en vertical.
+ * arriba, y el deslizador del zoom va en vertical.
  */
 @Composable
 private fun VerticalStatusBar(state: AppState) {
-    val currentPage by remember { derivedStateOf { state.listState.firstVisibleItemIndex + 1 } }
-    @Suppress("UNUSED_VARIABLE") val v = state.version
-    val hasDoc = state.doc != null
-    val fs = state.ui.statusTextSize.sp
-    val center = androidx.compose.ui.text.style.TextAlign.Center
+    val (start, end) = statusParts(state)
     Column(
         Modifier.fillMaxHeight().width((state.ui.statusTextSize * 7f).dp).background(MaterialTheme.colorScheme.surface),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1026,42 +983,75 @@ private fun VerticalStatusBar(state: AppState) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (state.viewing) Text("Modo visualización", fontSize = fs, textAlign = center)
-                    // Página y palabras, cada una en su línea.
-                    else for (part in state.statusText(currentPage).split("   ")) Text(part, fontSize = fs, textAlign = center)
-                    if (hasDoc && !state.viewing && (state.ui.spellCheck || state.ui.grammarCheck)) {
-                        val n = state.proofIssues().size
-                        Text(
-                            com.procesadortexto.shared.editing.ProofLanguages.name(state.ui.proofLanguage), fontSize = fs, textAlign = center,
-                            modifier = Modifier.clickable { state.proofLanguageDialog = true },
-                        )
-                        Text(if (n > 0) "$n por revisar" else "✓", fontSize = fs, textAlign = center, modifier = Modifier.clickable(enabled = n > 0) { state.nextProofIssue() })
-                    }
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    StatusCommand(state, "paginaCompleta", hasDoc && !state.viewing)
-                    StatusCommand(state, "anchoPagina", hasDoc && !state.viewing)
-                    TextButton(onClick = { state.shownZoom = (state.shownZoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("+", fontSize = fs) }
-                    // El deslizador de Material es horizontal: se gira para que el máximo quede arriba.
-                    Slider(
-                        value = state.shownZoom,
-                        onValueChange = { state.shownZoom = it },
-                        valueRange = MIN_ZOOM..MAX_ZOOM,
-                        modifier = Modifier.layout { measurable, _ ->
-                            val p = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(140.dp.roundToPx(), 40.dp.roundToPx()))
-                            layout(p.height, p.width) {
-                                p.placeWithLayer((p.height - p.width) / 2, (p.width - p.height) / 2) { rotationZ = -90f }
-                            }
+                for (part in listOf(start, end)) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    for (item in part) StatusPart(
+                        state,
+                        // En vertical, el máximo del deslizador queda arriba: acercar y alejar cambian de sitio.
+                        when (item) {
+                            StatusItem.ZOOM_IN -> StatusItem.ZOOM_OUT
+                            StatusItem.ZOOM_OUT -> StatusItem.ZOOM_IN
+                            else -> item
                         },
+                        vertical = true,
                     )
-                    TextButton(onClick = { state.shownZoom = (state.shownZoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }) { Text("−", fontSize = fs) }
-                    TextButton(onClick = { state.run("zoom100") }) {
-                        Text("${(state.shownZoom * 100).roundToInt()} %", fontSize = fs, maxLines = 1, softWrap = false)
-                    }
                 }
             }
         }
+    }
+}
+
+/** Lo que va al principio y al final de la barra inferior; sin nada antes del hueco, todo va al final. */
+private fun statusParts(state: AppState): Pair<List<StatusItem>, List<StatusItem>> {
+    val order = state.ui.statusOrder
+    val gap = order.indexOf(StatusItem.SPACE)
+    return order.take(gap) to order.drop(gap + 1)
+}
+
+/** Un botón o un texto de la barra inferior. */
+@Composable
+private fun StatusPart(state: AppState, item: StatusItem, vertical: Boolean) {
+    val currentPage by remember { derivedStateOf { state.listState.firstVisibleItemIndex + 1 } }
+    @Suppress("UNUSED_VARIABLE") val v = state.version
+    val hasDoc = state.doc != null
+    val fs = state.ui.statusTextSize.sp
+
+    @Composable
+    fun label(text: String, onClick: (() -> Unit)? = null) = Text(
+        text, fontSize = fs, softWrap = vertical, maxLines = if (vertical) Int.MAX_VALUE else 1,
+        textAlign = if (vertical) androidx.compose.ui.text.style.TextAlign.Center else null,
+        modifier = Modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = if (vertical) 0.dp else 4.dp, vertical = if (vertical) 3.dp else 0.dp),
+    )
+
+    @Composable
+    fun button(text: String, onClick: () -> Unit) = TextButton(onClick = onClick) { Text(text, fontSize = fs, maxLines = 1, softWrap = false) }
+    val proofing = hasDoc && !state.viewing && (state.ui.spellCheck || state.ui.grammarCheck)
+    when (item) {
+        StatusItem.PAGE -> label(if (state.viewing) "Modo visualización" else state.pageText(currentPage))
+        StatusItem.WORDS -> if (!state.viewing) state.wordsText().let { if (it.isNotEmpty()) label(it) }
+        // Como en Word: el idioma abre el cuadro Idioma; el número lleva al siguiente fallo (RF-034).
+        StatusItem.LANGUAGE -> if (proofing) label(com.procesadortexto.shared.editing.ProofLanguages.name(state.ui.proofLanguage)) { state.proofLanguageDialog = true }
+        StatusItem.ISSUES -> if (proofing) {
+            val n = state.proofIssues().size
+            if (n > 0) label("$n por revisar") { state.nextProofIssue() } else label("✓")
+        }
+        StatusItem.SPACE -> {}
+        StatusItem.FULL_PAGE -> StatusCommand(state, "paginaCompleta", hasDoc && !state.viewing)
+        StatusItem.PAGE_WIDTH -> StatusCommand(state, "anchoPagina", hasDoc && !state.viewing)
+        StatusItem.ZOOM_OUT -> button("−") { state.shownZoom = (state.shownZoom / 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }
+        StatusItem.ZOOM_IN -> button("+") { state.shownZoom = (state.shownZoom * 1.1f).coerceIn(MIN_ZOOM, MAX_ZOOM) }
+        StatusItem.ZOOM_VALUE -> button("${(state.shownZoom * 100).roundToInt()} %") { state.run("zoom100") }
+        StatusItem.ZOOM_SLIDER -> Slider(
+            value = state.shownZoom,
+            onValueChange = { state.shownZoom = it },
+            valueRange = MIN_ZOOM..MAX_ZOOM,
+            // El deslizador de Material es horizontal: en vertical se gira para que el máximo quede arriba.
+            modifier = if (!vertical) Modifier.width(160.dp) else Modifier.layout { measurable, _ ->
+                val p = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(140.dp.roundToPx(), 40.dp.roundToPx()))
+                layout(p.height, p.width) {
+                    p.placeWithLayer((p.height - p.width) / 2, (p.width - p.height) / 2) { rotationZ = -90f }
+                }
+            },
+        )
     }
 }
 
