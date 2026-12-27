@@ -68,12 +68,13 @@ internal fun TouchOptions(ui: UiConfig, preview: (UiConfig) -> Unit) {
     OptionGroup("Gestos en el documento, con el modo táctil") {
         ActionRow("Mantener pulsado", t.hold) { change(t.copy(hold = it)) }
         ActionRow("Doble toque", t.double) { change(t.copy(double = it)) }
+        ActionRow("Triple toque", t.triple) { change(t.copy(triple = it)) }
         ActionRow("Tocar con dos dedos", t.twoFingers) { change(t.copy(twoFingers = it)) }
         OptionCheck("Separar o juntar dos dedos cambia el zoom", t.pinchZoom) { change(t.copy(pinchZoom = it)) }
     }
     OptionGroup("Tiempos") {
         TimeSlider("Tiempo para mantener pulsado", t.holdMs, Controls.HOLD_MS) { change(t.copy(holdMs = it)) }
-        TimeSlider("Tiempo máximo entre los dos toques", t.doubleMs, Controls.DOUBLE_MS) { change(t.copy(doubleMs = it)) }
+        TimeSlider("Tiempo máximo entre un toque y el siguiente", t.doubleMs, Controls.DOUBLE_MS) { change(t.copy(doubleMs = it)) }
     }
     OptionGroup("Zona de prueba") { GestureTest(ui.controls) }
 }
@@ -189,6 +190,7 @@ private fun GestureTest(controls: Controls) {
             .pointerInput(Unit) {
                 var lastUp = 0L
                 var lastAt = Offset.Zero
+                var taps = 0
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
@@ -238,10 +240,14 @@ private fun GestureTest(controls: Controls) {
                             if (k.pressed) continue
                             if (!done) {
                                 val gap = change.uptimeMillis - lastUp
-                                val second = gap < doubleMs && (change.position - lastAt).getDistance() < 24.dp.toPx()
+                                val near = gap < doubleMs && (change.position - lastAt).getDistance() < 24.dp.toPx()
+                                // Tres seguidos solo significan algo con el ratón, el lápiz como ratón o un triple toque elegido.
+                                val most = if (asMouse || !pen && c.touch.triple != GestureAction.NONE) 3 else 2
+                                taps = if (near) taps % most + 1 else 1
                                 val one = if (mouse) "clic" else "toque"
-                                said = if (!second) "Un $one" else "Doble $one, en $gap ms" + if (asMouse || pen) "" else ": ${c.touch.double.label.lowercase()}"
-                                lastUp = if (second) 0L else k.uptimeMillis
+                                val action = if (asMouse || pen || taps == 1) "" else ": " + (if (taps == 3) c.touch.triple else c.touch.double).label.lowercase()
+                                said = if (taps == 1) "Un $one" else (if (taps == 3) "Triple" else "Doble") + " $one, en $gap ms" + action
+                                lastUp = k.uptimeMillis
                                 lastAt = change.position
                             }
                             break

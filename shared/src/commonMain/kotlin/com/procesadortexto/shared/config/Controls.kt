@@ -5,6 +5,7 @@ enum class GestureAction(val id: String, val label: String) {
     NONE("nada", "Nada"),
     MENU("menu", "Menú contextual"),
     WORD("palabra", "Seleccionar la palabra"),
+    LINE("linea", "Seleccionar la línea"),
     PASTE("pegar", "Pegar"),
 }
 
@@ -12,6 +13,8 @@ enum class GestureAction(val id: String, val label: String) {
 data class TouchControls(
     val hold: GestureAction = GestureAction.WORD,
     val double: GestureAction = GestureAction.NONE,
+    /** Ocram, 2026-12-27. */
+    val triple: GestureAction = GestureAction.LINE,
     val twoFingers: GestureAction = GestureAction.MENU,
     /** Separar o juntar dos dedos cambia el zoom (RF-052). */
     val pinchZoom: Boolean = true,
@@ -51,7 +54,7 @@ data class Controls(
 ) {
     fun toMap(): Map<String, Any?> = linkedMapOf(
         "tactil" to linkedMapOf(
-            "mantenerPulsado" to touch.hold.id, "dobleToque" to touch.double.id, "dosDedos" to touch.twoFingers.id,
+            "mantenerPulsado" to touch.hold.id, "dobleToque" to touch.double.id, "tripleToque" to touch.triple.id, "dosDedos" to touch.twoFingers.id,
             "zoomConPellizco" to touch.pinchZoom, "tiempoMantener" to touch.holdMs, "tiempoDoble" to touch.doubleMs,
         ),
         "raton" to linkedMapOf(
@@ -79,7 +82,7 @@ data class Controls(
             return Controls(
                 section("tactil").run {
                     TouchControls(
-                        action("mantenerPulsado", t.hold), action("dobleToque", t.double), action("dosDedos", t.twoFingers),
+                        action("mantenerPulsado", t.hold), action("dobleToque", t.double), action("tripleToque", t.triple), action("dosDedos", t.twoFingers),
                         flag("zoomConPellizco", t.pinchZoom), number("tiempoMantener", t.holdMs, HOLD_MS), number("tiempoDoble", t.doubleMs, DOUBLE_MS),
                     )
                 },

@@ -317,9 +317,17 @@ fun App(
             com.procesadortexto.shared.ui.EdgeBarsBox(
                 bars = bars,
                 hidden = hidden,
-                touchEdge = { if (it in fixedSides) com.procesadortexto.shared.ui.TOUCH_EDGE_WITH_BAR else com.procesadortexto.shared.ui.TOUCH_EDGE },
+                touchEdge = { if (!state.viewing) com.procesadortexto.shared.ui.HANDLE_STRIP else if (it in fixedSides) com.procesadortexto.shared.ui.TOUCH_EDGE_WITH_BAR else com.procesadortexto.shared.ui.TOUCH_EDGE },
                 penHover = ui.controls.pen.hover,
                 modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+                strips = !state.viewing,
+                names = { side ->
+                    listOfNotNull(
+                        "barra superior".takeIf { auto.top && ui.topBarSide == side },
+                        "barra de herramientas".takeIf { auto.tools && ui.toolBarSide == side },
+                        "barra inferior".takeIf { auto.bottom && ui.bottomBarSide == side },
+                    ).joinToString().ifEmpty { "documentos abiertos" }
+                },
                 barsAt = { side -> barsAt(side, all = true, tabs = state.viewing && !shown.top) },
                 // Con la barra inferior sin fijar, en modo táctil o leyendo (Ocram, 2026-12-23), queda el botón ☰
                 // suelto en la esquina; con ella oculta del todo, siempre: es el camino para volver a ponerla.

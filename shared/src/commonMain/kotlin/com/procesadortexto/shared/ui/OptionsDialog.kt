@@ -320,11 +320,12 @@ private fun PercentSlider(label: String, value: Float, onChange: (Float) -> Unit
 private fun SizeSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) =
     OptionSlider("$label: ${value.roundToInt()}", value, range) { onChange(it.roundToInt().toFloat()) }
 
-/** Una opción entre varias, con sus nombres en una línea que se desliza si no cabe. */
+/** Una opción entre varias, con sus nombres seguidos, en varias líneas si no caben: se ven todos. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun <T> ChipRow(label: String, options: List<Pair<T, String>>, chosen: T, onChoose: (T) -> Unit) {
     Text(label)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for ((value, name) in options) FilterChip(
             selected = value == chosen, onClick = { onChoose(value) },
             modifier = Modifier.semantics { contentDescription = "$label: ${name.lowercase()}" },

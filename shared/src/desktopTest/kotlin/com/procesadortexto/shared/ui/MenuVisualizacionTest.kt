@@ -76,6 +76,31 @@ class MenuVisualizacionTest {
         onNodeWithText("Insertar").assertDoesNotExist()
     }
 
+    /** Cada lado con barras sin fijar tiene su barrita, y tocarla las saca (Ocram, 2026-12-27). */
+    @Test
+    fun laBarritaDiceDondePulsar() = runComposeUiTest {
+        val storage = MemoryConfigStorage().also {
+            it.files["interfaz.json"] = "{ \"modoTactil\": true, \"barraSuperiorFija\": false, \"barraHerramientasFija\": false, \"posicionBarraHerramientas\": \"izquierda\", \"barraInferior\": false, \"barraInferiorFija\": false }"
+        }
+        abrir("barrita.docx", storage)
+        val arriba = onNodeWithContentDescription("Mostrar: barra superior").fetchSemanticsNode().boundsInRoot
+        val lado = onNodeWithContentDescription("Mostrar: barra de herramientas").fetchSemanticsNode().boundsInRoot
+        assertTrue(arriba.width > arriba.height && lado.height > lado.width, "$arriba $lado")
+        // La inferior está oculta del todo: no hay barrita.
+        onNodeWithContentDescription("barra inferior", substring = true).assertDoesNotExist()
+        System.getenv("CAPTURAR_OPCIONES")?.let { javax.imageio.ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", java.io.File(it, "barrita.png")) }
+        val root = onAllNodes(isRoot()).onFirst()
+        root.performTouchInput { click(arriba.center) }
+        waitForIdle()
+        onNodeWithText("Insertar").assertExists()
+        root.performTouchInput { click(Offset(width * 0.6f, height * 0.6f)) }
+        waitForIdle()
+        onNodeWithText("Insertar").assertDoesNotExist()
+        root.performTouchInput { click(lado.center) }
+        waitForIdle()
+        onAllNodesWithContentDescription("Negrita", substring = true).assertCountEquals(1)
+    }
+
     /** Quitarla con «Ver barra superior» la quita del todo: ya no sale por el borde (Ocram, 2026-12-27). */
     @Test
     fun laBarraOcultaDelTodoNoSale() = runComposeUiTest {
@@ -188,6 +213,8 @@ class MenuVisualizacionTest {
         onNodeWithText("Modo visualización").performClick()
         waitForIdle()
         onNodeWithText("Insertar").assertDoesNotExist()
+        onNodeWithContentDescription("Mostrar: barra superior", substring = true).assertExists()
+        System.getenv("CAPTURAR_OPCIONES")?.let { javax.imageio.ImageIO.write(onAllNodes(isRoot()).onLast().captureToImage().toAwtImage(), "png", java.io.File(it, "leyendo.png")) }
         // El ☰ se queda siempre a la vista (Ocram, 2026-12-23).
         onNodeWithContentDescription("Menú").assertExists()
         val root = onAllNodes(isRoot()).onFirst()

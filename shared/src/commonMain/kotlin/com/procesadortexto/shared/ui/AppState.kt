@@ -4397,17 +4397,18 @@ class AppState(
     /** Seleccionar la palabra pulsada (RF-065), arrastre tras ello y, en modo táctil, los tiradores. true = atendido. */
     private fun touchPointer(p: PagePointer): Boolean {
         val e = editor ?: return false
-        if (!ui.touchMode && p.kind != PagePointer.Kind.LONG_PRESS) return false
+        if (!ui.touchMode && p.kind != PagePointer.Kind.LONG_PRESS && p.kind != PagePointer.Kind.LINE) return false
         when (p.kind) {
-            PagePointer.Kind.LONG_PRESS -> {
+            PagePointer.Kind.LONG_PRESS, PagePointer.Kind.LINE -> {
                 val pos = hit(p) ?: return true
                 composer.reset()
                 desiredX = null
                 contextMenuAt = null
                 touchHandleDrag = null
-                val sel = e.wordSelection(pos)
-                // Arrastrar sin levantar el dedo amplía por palabras (DRAG normal con dragMode 2).
-                dragMode = 2
+                val line = p.kind == PagePointer.Kind.LINE
+                val sel = if (line) caretMap?.lineSelection(pos) ?: Selection(pos) else e.wordSelection(pos)
+                // Arrastrar sin levantar el dedo amplía por palabras o por líneas (DRAG normal con dragMode 2 o 4).
+                dragMode = if (line) 4 else 2
                 dragAnchor = sel
                 e.select(sel)
                 keepView = true
@@ -4594,7 +4595,7 @@ class AppState(
                 e.select(if (unit.start < a.start) Selection(a.end, unit.start) else Selection(a.start, maxOf(unit.end, a.end)))
             }
             PagePointer.Kind.RELEASE -> applyBrush()
-            PagePointer.Kind.LONG_PRESS, PagePointer.Kind.HOVER, PagePointer.Kind.PASTE -> {}
+            PagePointer.Kind.LONG_PRESS, PagePointer.Kind.LINE, PagePointer.Kind.HOVER, PagePointer.Kind.PASTE -> {}
             PagePointer.Kind.SECONDARY -> {
                 // Clic derecho fuera de la selección coloca el cursor (como Word) y abre el menú.
                 val s = e.selection

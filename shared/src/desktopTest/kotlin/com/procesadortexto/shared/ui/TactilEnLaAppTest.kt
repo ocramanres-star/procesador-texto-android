@@ -54,6 +54,33 @@ class TactilEnLaAppTest {
         }
     }
 
+    /** Tres toques eligen la línea entera, también si dos eligen la palabra o abren el menú (Ocram, 2026-12-27). */
+    @Test
+    fun tresToquesSeleccionanLaLinea() {
+        for ((name, double, triple) in listOf(Triple("t1", "nada", "linea"), Triple("t2", "palabra", "linea"), Triple("t3", "menu", "linea"), Triple("t4", "nada", "nada"))) runComposeUiTest {
+            val e0 = DocxEditor(DocxDocument.open(BlankDocument.create()), PruebaFuentes.catalogo)
+            e0.type((1..30).joinToString("\n") { "Este párrafo $it es lo bastante largo como para ocupar varias líneas de la página, así que elegir la línea no es lo mismo que elegir el párrafo entero ni una palabra suelta" })
+            val bytes = e0.document.save()
+            val json = "{ \"modoTactil\": true, \"controles\": { \"tactil\": { \"dobleToque\": \"$double\", \"tripleToque\": \"$triple\" } } }"
+            setContent { App(files, PickedFile("$name.docx") { bytes }, MemoryConfigStorage().also { it.files["interfaz.json"] = json }) }
+            waitUntil(timeoutMillis = 10_000) { InstanceRegistry.allDocuments().any { it.name == "$name.docx" } }
+            mainClock.advanceTimeBy(2000)
+            waitForIdle()
+            val e = InstanceRegistry.allDocuments().first { it.name == "$name.docx" }.editor
+            val root = onRoot()
+            val size = root.fetchSemanticsNode().size
+            val at = Offset(size.width * 0.5f, size.height * 0.6f)
+            root.performTouchInput { repeat(3) { down(at); advanceEventTime(40); up(); advanceEventTime(100) } }
+            waitForIdle()
+            if (triple == "nada") assertTrue(e.selection.isCollapsed, "$name: ${e.selection}")
+            else {
+                val text = e.selectedText()
+                assertTrue(text.length in 40..150 && e.selection.start.paragraph == e.selection.end.paragraph, "$name: «$text»")
+                onNodeWithText("Pegar", substring = true).assertDoesNotExist()
+            }
+        }
+    }
+
     @Test
     fun pulsacionLargaYArrastre() = runComposeUiTest {
         val bytes = documento()

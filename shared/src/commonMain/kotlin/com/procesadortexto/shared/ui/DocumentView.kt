@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,9 +122,10 @@ class PagePointer(
 ) {
     /**
      * LONG_PRESS: pulsación larga con el dedo (modo táctil, RF-048) u otro gesto que selecciona la palabra
-     * (RF-065); los DRAG y RELEASE que siguen son suyos. PASTE: un gesto que pega donde se ha pulsado.
+     * (RF-065); los DRAG y RELEASE que siguen son suyos. LINE: lo mismo con la línea. PASTE: un gesto que
+     * pega donde se ha pulsado.
      */
-    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER, LONG_PRESS, PASTE }
+    enum class Kind { PRESS, DRAG, RELEASE, SECONDARY, TAP, HOVER, LONG_PRESS, LINE, PASTE }
 }
 
 /** Lo que se dibuja encima de las páginas: selección y cursor (no se imprimen, RF-014). */
@@ -825,12 +827,16 @@ private suspend fun PointerInputScope.pagePointerInput(
     var lastPressTime = 0L
     var lastPressPos = Offset.Zero
     var clicks = 0
-    // El toque anterior del dedo, para el doble toque.
+    // Los toques seguidos del dedo, para el doble y el triple.
     var lastTapTime = 0L
     var lastTapPos = Offset.Zero
+    var taps = 0
+    // Suceso ya recibido al esperar si llegaba un tercer toque.
+    var pending: PointerEvent? = null
     awaitPointerEventScope {
         while (true) {
-            val event = awaitPointerEvent()
+            val event = pending ?: awaitPointerEvent()
+            pending = null
             val change = event.changes.firstOrNull() ?: continue
             val c0 = controls()
             val pen = change.type == PointerType.Stylus
@@ -848,8 +854,8 @@ private suspend fun PointerInputScope.pagePointerInput(
                     GestureAction.NONE -> {}
                     GestureAction.MENU -> onPointer(make(PagePointer.Kind.SECONDARY, pos, 1))
                     GestureAction.PASTE -> onPointer(make(PagePointer.Kind.PASTE, pos, 1))
-                    GestureAction.WORD -> {
-                        onPointer(make(PagePointer.Kind.LONG_PRESS, pos, 1))
+                    GestureAction.WORD, GestureAction.LINE -> {
+                        onPointer(make(if (action == GestureAction.LINE) PagePointer.Kind.LINE else PagePointer.Kind.LONG_PRESS, pos, 1))
                         onPointer(make(PagePointer.Kind.RELEASE, pos, 1))
                     }
                 }
@@ -902,7 +908,9 @@ private suspend fun PointerInputScope.pagePointerInput(
                 }
             } else {
                 // Dedo sobre un tirador: arrastrar cambia el tamaño en vez de desplazar (RF-027).
-                if (capturesTouch(make(PagePointer.Kind.PRESS, change.position, 1))) {
+                // Un toque seguido de otro no coge los tiradores que el anterior haya puesto ahí mismo.
+                val again = (pen || touchMode()) && change.uptimeMillis - lastTapTime < c0.touch.doubleMs && (change.position - lastTapPos).getDistance() < 24.dp.toPx()
+                if (!again && capturesTouch(make(PagePointer.Kind.PRESS, change.position, 1))) {
                     change.consume()
                     onPointer(make(PagePointer.Kind.PRESS, change.position, 1))
                     while (true) {
@@ -946,9 +954,9 @@ private suspend fun PointerInputScope.pagePointerInput(
                         continue
                     }
                     if (e == null) {
-                        if (hold == GestureAction.WORD) {
+                        if (hold == GestureAction.WORD || hold == GestureAction.LINE) {
                             longPress = true
-                            onPointer(make(PagePointer.Kind.LONG_PRESS, down, 1))
+                            onPointer(make(if (hold == GestureAction.LINE) PagePointer.Kind.LINE else PagePointer.Kind.LONG_PRESS, down, 1))
                         } else {
                             // Ni toque ni arrastre: lo que quede del gesto no hace nada más.
                             act(hold, down)
@@ -971,11 +979,22 @@ private suspend fun PointerInputScope.pagePointerInput(
                     if ((c.position - down).getDistance() > viewConfiguration.touchSlop || c.isConsumed) moved = true
                     if (!c.pressed) {
                         if (moved) break
-                        val second = gestures && !pen && c0.touch.double != GestureAction.NONE &&
-                            downTime - lastTapTime < c0.touch.doubleMs && (down - lastTapPos).getDistance() < 24.dp.toPx()
-                        if (second) act(c0.touch.double, down) else onPointer(make(PagePointer.Kind.TAP, c.position, 1))
-                        lastTapTime = if (second) 0L else c.uptimeMillis
+                        val double = if (pen) GestureAction.NONE else c0.touch.double
+                        val triple = if (pen) GestureAction.NONE else c0.touch.triple
+                        taps = if (again) taps % (if (triple == GestureAction.NONE) 2 else 3) + 1 else 1
+                        lastTapTime = c.uptimeMillis
                         lastTapPos = down
+                        when {
+                            taps == 3 -> act(triple, down)
+                            taps == 2 && double != GestureAction.NONE -> {
+                                // El menú y pegar no se pueden deshacer con el tercer toque: se espera por si llega.
+                                val waits = triple != GestureAction.NONE && (double == GestureAction.MENU || double == GestureAction.PASTE)
+                                if (waits) pending = withTimeoutOrNull(c0.touch.doubleMs.toLong()) { awaitPointerEvent() }
+                                val next = pending?.takeIf { it.type == PointerEventType.Press }?.changes?.firstOrNull()
+                                if (next == null || (next.position - down).getDistance() >= 24.dp.toPx()) act(double, down)
+                            }
+                            else -> onPointer(make(PagePointer.Kind.TAP, c.position, 1))
+                        }
                         break
                     }
                 }

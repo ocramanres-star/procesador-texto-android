@@ -1,11 +1,19 @@
 package com.procesadortexto.shared.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,15 +26,20 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.procesadortexto.shared.config.BarSide
+import com.procesadortexto.shared.config.ThemePart
 
 /** Un sí o no de cada barra (RF-063): la superior, la de herramientas y la inferior. */
 data class ShownBars(val top: Boolean, val tools: Boolean, val bottom: Boolean) {
@@ -76,6 +89,12 @@ class EdgeBars {
         toolsCalled = side
     }
 
+    /** Saca las barras de [side] (con la barrita, sin puntero: lector de pantalla o teclado). */
+    internal fun open(side: BarSide) {
+        shown = shown + side
+        called = side
+    }
+
     internal fun hide(sides: Set<BarSide> = BarSide.entries.toSet()) {
         if (shown.any { it in sides }) shown = shown - sides
         if (toolsCalled in sides) toolsCalled = null
@@ -120,6 +139,8 @@ internal fun KeepBarsOpen() {
  * ([hidden]) y el puntero llega a ese borde; [touchEdge] es el grosor de cada borde para el dedo.
  * [penHover]: el lápiz también las saca al acercarse sin tocar.
  * [corner], si no es null, se ve abajo a la izquierda.
+ * En cada lado con barras sin fijar hay una barrita que dice dónde pulsar, como en PiExplorer: con [strips],
+ * en una franja propia del borde; si no, por encima del contenido. [names]: las barras que saca.
  */
 @Composable
 internal fun EdgeBarsBox(
@@ -128,6 +149,8 @@ internal fun EdgeBarsBox(
     touchEdge: (BarSide) -> Dp,
     penHover: Boolean,
     modifier: Modifier,
+    strips: Boolean,
+    names: (BarSide) -> String,
     barsAt: @Composable (BarSide) -> Unit,
     corner: (@Composable () -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
@@ -135,6 +158,7 @@ internal fun EdgeBarsBox(
     val fingerEdge by rememberUpdatedState(touchEdge)
     val hiddenNow by rememberUpdatedState(hidden)
     val hoverPen by rememberUpdatedState(penHover)
+    val withStrips by rememberUpdatedState(strips)
     val hasCorner by rememberUpdatedState(corner != null)
     LaunchedEffect(hidden) { bars.hide(BarSide.entries.toSet() - hidden - setOfNotNull(bars.toolsCalled)) }
     Box(
@@ -150,7 +174,7 @@ internal fun EdgeBarsBox(
                     val onCorner = hasCorner && change.position.x < bars.cornerSize.width && change.position.y >= size.height - bars.cornerSize.height
                     if (onCorner) continue
                     bars.pointerAt(
-                        change.position, size, { (if (change.type == PointerType.Mouse) EDGE else fingerEdge(it)).toPx() },
+                        change.position, size, { (if (change.type == PointerType.Mouse) (if (withStrips) HANDLE_STRIP else EDGE) else fingerEdge(it)).toPx() },
                         dragging = change.pressed && event.type != PointerEventType.Press,
                         hidden = hiddenNow, press = event.type == PointerEventType.Press,
                     )
@@ -158,14 +182,38 @@ internal fun EdgeBarsBox(
             }
         },
     ) {
-        Column(Modifier.fillMaxSize(), content = content)
+        @Composable
+        fun strip(side: BarSide) {
+            if (strips && side in hidden) Themed(ThemePart.TOOLS) {
+                Box(
+                    (if (side.vertical) Modifier.fillMaxHeight().width(HANDLE_STRIP) else Modifier.fillMaxWidth().height(HANDLE_STRIP))
+                        .background(MaterialTheme.colorScheme.surface),
+                    contentAlignment = Alignment.Center,
+                ) { BarHandle(bars, side, names(side), MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+        Column(Modifier.fillMaxSize()) {
+            strip(BarSide.TOP)
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                strip(BarSide.LEFT)
+                Column(Modifier.weight(1f).fillMaxHeight(), content = content)
+                strip(BarSide.RIGHT)
+            }
+            strip(BarSide.BOTTOM)
+        }
         for (side in BarSide.entries) {
-            if (side !in bars.shown || (side !in hidden && side != bars.toolsCalled)) continue
+            val out = side in bars.shown && (side in hidden || side == bars.toolsCalled)
+            if (!out && (strips || side !in hidden)) continue
             val place = when (side) {
                 BarSide.TOP -> Alignment.TopCenter
                 BarSide.BOTTOM -> Alignment.BottomCenter
                 BarSide.LEFT -> Alignment.CenterStart
                 BarSide.RIGHT -> Alignment.CenterEnd
+            }
+            // Leyendo, la barrita va encima de la página, sin quitarle sitio (blanca, como el documento: el gris no depende del tema).
+            if (!out) {
+                Box(Modifier.align(place).padding(6.dp)) { BarHandle(bars, side, names(side), Color(0x99616161)) }
+                continue
             }
             Surface(
                 Modifier.align(place).then(if (side.vertical) Modifier.fillMaxHeight() else Modifier.fillMaxWidth())
@@ -176,6 +224,22 @@ internal fun EdgeBarsBox(
         if (corner != null) Box(Modifier.align(Alignment.BottomStart).onSizeChanged { bars.cornerSize = it }) { corner() }
     }
 }
+
+/** La barrita de un lado con barras sin fijar: horizontal arriba y abajo, vertical a los lados. */
+@Composable
+private fun BarHandle(bars: EdgeBars, side: BarSide, names: String, color: Color) {
+    Box(
+        (if (side.vertical) Modifier.size(4.dp, 40.dp) else Modifier.size(40.dp, 4.dp))
+            .background(color, RoundedCornerShape(2.dp))
+            .semantics {
+                contentDescription = "Mostrar: $names"
+                onClick { bars.open(side); true }
+            },
+    )
+}
+
+/** Lo que ocupa la franja de la barrita, como en PiExplorer. */
+internal val HANDLE_STRIP = 18.dp
 
 /** Grosor del borde de la pantalla que hace salir las barras. */
 internal val EDGE = 4.dp
