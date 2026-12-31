@@ -11,7 +11,12 @@ kotlin {
     // Android: plataforma prioritaria (RNF-004)
     android {
         namespace = "com.procesadortexto.shared"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
+        // La misma que androidApp (37.2): Compose 1.13 la exige al compilar la versión que se instala.
+        compileSdk {
+            version = release(libs.versions.android.compileSdk.get().toInt()) {
+                minorApiLevel = 2
+            }
+        }
         minSdk = libs.versions.android.minSdk.get().toInt()
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)

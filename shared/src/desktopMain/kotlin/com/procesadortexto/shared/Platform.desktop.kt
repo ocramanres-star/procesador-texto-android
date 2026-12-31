@@ -37,3 +37,6 @@ actual fun formatDateTime(millis: Long): String =
 
 actual fun decodeImageScaled(bytes: ByteArray, maxPixels: Int): androidx.compose.ui.graphics.ImageBitmap? =
     runCatching { bytes.decodeToImageBitmap() }.getOrNull()
+
+actual fun fontFamilyFrom(key: String, data: ByteArray): androidx.compose.ui.text.font.FontFamily =
+    androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.platform.Font(identity = "$key-${data.contentHashCode()}", data = data))

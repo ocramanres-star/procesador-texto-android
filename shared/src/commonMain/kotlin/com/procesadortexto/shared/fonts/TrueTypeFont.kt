@@ -74,9 +74,29 @@ class TrueTypeFont private constructor(
     /** Alto de línea sencillo (interlineado 1,0) en puntos, como Word. */
     fun lineHeightPt(sizePt: Float): Float = ascentPt(sizePt) + descentPt(sizePt)
 
+    /** Lo que hace falta para ofrecer una fuente sin leerla entera (RF-047). */
+    class Info(val familyName: String, val isBold: Boolean, val isItalic: Boolean)
+
     companion object {
-        fun parse(bytes: ByteArray): TrueTypeFont {
+        /** Familia y variante de [bytes]. Lanza [FontFormatException] si no es una fuente que se pueda usar. */
+        fun readInfo(bytes: ByteArray): Info = try {
             val r = Reader(bytes)
+            val tables = readTables(r, bytes)
+            for (t in listOf("hhea", "maxp", "hmtx", "cmap")) if (t !in tables) throw FontFormatException("Falta la tabla $t")
+            val macStyle = r.u16((tables["head"] ?: throw FontFormatException("Falta la tabla head")) + 44)
+            val fsSelection = tables["OS/2"]?.let { r.u16(it + 62) } ?: 0
+            val family = tables["name"]?.let { readFamilyName(r, it) }?.trim().orEmpty()
+            if (family.isEmpty()) throw FontFormatException("La fuente no dice su nombre")
+            Info(family, isBold(fsSelection, macStyle), isItalic(fsSelection, macStyle))
+        } catch (e: IndexOutOfBoundsException) {
+            throw FontFormatException("El archivo está incompleto")
+        }
+
+        private fun isBold(fsSelection: Int, macStyle: Int) = (fsSelection and 0x20) != 0 || (macStyle and 1) != 0
+        private fun isItalic(fsSelection: Int, macStyle: Int) = (fsSelection and 0x01) != 0 || (macStyle and 2) != 0
+
+        /** Dónde empieza cada tabla del archivo. */
+        private fun readTables(r: Reader, bytes: ByteArray): Map<String, Int> {
             val version = r.u32(0)
             if (version != 0x00010000L && version != 0x4F54544FL /* OTTO */ && version != 0x74727565L /* true */) {
                 throw FontFormatException("No es una fuente TrueType u OpenType")
@@ -88,6 +108,12 @@ class TrueTypeFont private constructor(
                 val tag = buildString { for (k in 0 until 4) append((bytes[rec + k].toInt() and 0xFF).toChar()) }
                 tables[tag] = r.u32(rec + 8).toInt()
             }
+            return tables
+        }
+
+        fun parse(bytes: ByteArray): TrueTypeFont {
+            val r = Reader(bytes)
+            val tables = readTables(r, bytes)
             fun table(tag: String) = tables[tag] ?: throw FontFormatException("Falta la tabla $tag")
 
             val head = table("head")
@@ -148,8 +174,8 @@ class TrueTypeFont private constructor(
                 underlineThickness = underlineThickness,
                 strikeoutPosition = strikeoutPosition,
                 strikeoutSize = strikeoutSize,
-                isBold = (fsSelection and 0x20) != 0 || (macStyle and 1) != 0,
-                isItalic = (fsSelection and 0x01) != 0 || (macStyle and 2) != 0,
+                isBold = isBold(fsSelection, macStyle),
+                isItalic = isItalic(fsSelection, macStyle),
                 advances = advances,
                 cmap = cmap,
                 math = math,
@@ -158,11 +184,12 @@ class TrueTypeFont private constructor(
             )
         }
 
-        /** Nombre de familia (ID 1), preferiblemente en Unicode de Windows. */
+        /** Nombre de familia (ID 1), preferiblemente en Unicode de Windows y en inglés, que es el que guarda Word. */
         private fun readFamilyName(r: Reader, name: Int): String? {
             val count = r.u16(name + 2)
             val storage = name + r.u16(name + 4)
             var fallback: String? = null
+            var unicode: String? = null
             for (i in 0 until count) {
                 val rec = name + 6 + i * 12
                 val platform = r.u16(rec)
@@ -171,14 +198,17 @@ class TrueTypeFont private constructor(
                 val length = r.u16(rec + 8)
                 val offset = storage + r.u16(rec + 10)
                 if (platform == 3 || platform == 0) {
-                    val chars = CharArray(length / 2) { k -> r.u16(offset + k * 2).toChar() }
-                    return chars.concatToString()
+                    val text = CharArray(length / 2) { k -> r.u16(offset + k * 2).toChar() }.concatToString()
+                    if (platform == 3 && r.u16(rec + 4) == ENGLISH_US) return text
+                    if (unicode == null) unicode = text
                 } else if (platform == 1 && fallback == null) {
                     fallback = buildString { for (k in 0 until length) append((r.u8(offset + k)).toChar()) }
                 }
             }
-            return fallback
+            return unicode ?: fallback
         }
+
+        private const val ENGLISH_US = 0x409
     }
 }
 

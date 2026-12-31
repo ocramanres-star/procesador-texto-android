@@ -55,3 +55,6 @@ expect fun formatDateTime(millis: Long): String
  * [maxPixels]: las fotos de la cámara a tamaño completo agotan la memoria (RNF-001).
  */
 expect fun decodeImageScaled(bytes: ByteArray, maxPixels: Int): androidx.compose.ui.graphics.ImageBitmap?
+
+/** Familia de Compose para dibujar con el archivo de fuente [data] (RF-047); [key] la distingue de las demás. */
+expect fun fontFamilyFrom(key: String, data: ByteArray): androidx.compose.ui.text.font.FontFamily

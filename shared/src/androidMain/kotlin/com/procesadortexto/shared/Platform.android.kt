@@ -118,3 +118,15 @@ actual fun decodeImageScaled(bytes: ByteArray, maxPixels: Int): androidx.compose
     val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
     return bmp.asImageBitmap()
 }
+
+// Android solo dibuja con fuentes que estén en un archivo suyo: se copia a la caché de la app.
+actual fun fontFamilyFrom(key: String, data: ByteArray): androidx.compose.ui.text.font.FontFamily {
+    val dir = java.io.File(System.getProperty("java.io.tmpdir"), "fuentes").apply { mkdirs() }
+    val file = java.io.File(dir, "${data.size}-${data.contentHashCode().toUInt()}.ttf")
+    if (file.length() != data.size.toLong()) {
+        val tmp = java.io.File.createTempFile("fuente", null, dir)
+        tmp.writeBytes(data)
+        if (!tmp.renameTo(file)) error("No se puede preparar la fuente")
+    }
+    return androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(file))
+}

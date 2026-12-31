@@ -17,4 +17,4 @@ Uso personal. Todos los derechos reservados.
 - `shared/src/commonMain/kotlin/com/procesadortexto/shared/docx/`: motor .docx propio (ZIP, XML sin pérdidas, paquete OPC; DT-002).
 - `pruebas/corpus-docx/`: documentos reales para la prueba de ida y vuelta (DOCX-001).
 - `herramientas/`: utilidades de desarrollo (generar los .docx de prueba).
-- `.github/workflows/compilar.yml`: compila el APK de depuración y ejecuta las pruebas en cada cambio.
+- `.github/workflows/compilar.yml`: compila el APK (optimizado, el que se instala) y ejecuta las pruebas en cada cambio.

@@ -4,22 +4,48 @@ package com.procesadortexto.shared.fonts
  * Una variante concreta de fuente (familia + negrita + cursiva) con sus medidas.
  * [key] identifica el archivo para dibujarlo (p. ej. "carlito_bold").
  */
-class FontFace(
+class FontFace private constructor(
     val key: String,
-    val font: TrueTypeFont,
+    /** Familia (tabla name del archivo), p. ej. "Carlito". */
+    val familyName: String,
+    val isBold: Boolean,
+    val isItalic: Boolean,
+    private val lazyFont: Lazy<TrueTypeFont>,
     /**
      * Medidas verticales de la fuente original de Microsoft (en fracción del tamaño) cuando
      * la libre no las imita: así el alto de línea, y con él los saltos de página, es el de Word.
      */
-    private val verticalOverride: VerticalMetrics? = null,
+    private val verticalOverride: VerticalMetrics?,
+    /** De la carpeta fuentes/ del usuario (RF-047). */
+    val user: Boolean = false,
+    /** La familia no trae esta variante: la negrita se engrosa y la cursiva se inclina al dibujar, como Word. */
+    val fakeBold: Boolean = false,
+    val fakeItalic: Boolean = false,
 ) {
+    constructor(key: String, font: TrueTypeFont) : this(key, font.familyName, font.isBold, font.isItalic, lazyOf(font), null)
+
+    /** Fuente cuyo archivo se lee con [load] la primera vez que hace falta: así la app no espera a leerlas todas. */
+    constructor(key: String, familyName: String, isBold: Boolean, isItalic: Boolean, user: Boolean = false, load: () -> TrueTypeFont) :
+        this(key, familyName, isBold, isItalic, lazy(load), null, user)
+
+    val font: TrueTypeFont by lazyFont
+
     fun ascentPt(sizePt: Float): Float = verticalOverride?.let { it.ascent * sizePt } ?: font.ascentPt(sizePt)
     fun descentPt(sizePt: Float): Float = verticalOverride?.let { it.descent * sizePt } ?: font.descentPt(sizePt)
     fun lineHeightPt(sizePt: Float): Float = ascentPt(sizePt) + descentPt(sizePt)
 
-    internal fun withVerticalMetrics(v: VerticalMetrics) = FontFace(key, font, v)
+    internal fun withVerticalMetrics(v: VerticalMetrics) = FontFace(key, familyName, isBold, isItalic, lazyFont, v)
+
+    internal fun simulating(bold: Boolean, italic: Boolean) =
+        FontFace(key, familyName, isBold, isItalic, lazyFont, verticalOverride, user, fakeBold = bold, fakeItalic = italic)
 
     override fun toString() = key
+
+    companion object {
+        /** Cuánto se inclina una cursiva simulada (12°) y grosor del contorno de una negrita simulada, en fracción del tamaño. */
+        const val FAKE_SLANT = 0.2126f
+        const val FAKE_BOLD = 1f / 30f
+    }
 }
 
 /** Parte por encima y por debajo de la línea base, en fracción del tamaño de letra. */
@@ -34,8 +60,8 @@ enum class FontGenericFamily { SANS, SERIF, MONO, UNKNOWN }
  * Las fuentes de Microsoft no se pueden distribuir, así que cada nombre de fuente de
  * Word se dibuja con su equivalente libre de medidas idénticas: Calibri → Carlito,
  * Cambria → Caladea, Arial → Liberation Sans, Times New Roman → Liberation Serif y
- * Courier New → Liberation Mono. Más adelante, las fuentes que el usuario copie en la
- * carpeta fuentes/ (RF-047) se añadirán aquí con su propio nombre y tendrán prioridad.
+ * Courier New → Liberation Mono. Las que el usuario copia en la carpeta fuentes/ (RF-047)
+ * están aquí con su propio nombre y tienen prioridad.
  */
 class FontCatalog(faces: Collection<FontFace>) {
     private val byKey = faces.associateBy { it.key }
@@ -45,17 +71,23 @@ class FontCatalog(faces: Collection<FontFace>) {
 
     init {
         for (face in faces) {
-            val slot = (if (face.font.isBold) 1 else 0) + (if (face.font.isItalic) 2 else 0)
-            families.getOrPut(face.font.familyName.lowercase()) { arrayOfNulls(4) }[slot] = face
+            val slot = (if (face.isBold) 1 else 0) + (if (face.isItalic) 2 else 0)
+            families.getOrPut(face.familyName.lowercase()) { arrayOfNulls(4) }.let { if (face.user || it[slot] == null) it[slot] = face }
         }
     }
+
+    /** Familias que ha añadido el usuario, por orden alfabético, para el menú Fuente (RF-047). */
+    val userFamilies: List<String> = faces.filter { it.user }.map { it.familyName }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
 
     val allFaces: Collection<FontFace> get() = byKey.values
 
     fun face(key: String): FontFace? = byKey[key]
 
     /** Fuente de las ecuaciones (con tabla MATH), o null si no está incluida. */
-    val mathFace: FontFace? get() = families[MATH_FAMILY]?.firstNotNullOfOrNull { it }
+    val mathFace: FontFace? by lazy {
+        // Cambria Math, si el usuario la ha añadido y trae las medidas de las ecuaciones (RF-047); si no, STIX Two Math.
+        families["cambria math"]?.firstNotNullOfOrNull { it }?.takeIf { it.font.math != null } ?: families[MATH_FAMILY]?.firstNotNullOfOrNull { it }
+    }
 
     /** Familia libre que se usará para un nombre de fuente de Word. */
     fun resolveFamilyName(wordName: String, generic: FontGenericFamily = FontGenericFamily.UNKNOWN): String {
@@ -82,11 +114,26 @@ class FontCatalog(faces: Collection<FontFace>) {
         val familyName = resolveFamilyName(wordName, generic)
         val slots = families[familyName] ?: families.values.first()
         val wanted = (if (bold) 1 else 0) + (if (italic) 2 else 0)
-        val face = slots[wanted] ?: slots[wanted and 1] ?: slots[wanted and 2] ?: slots.firstNotNullOf { it }
+        val face = slots[wanted] ?: missingVariant(familyName, slots, wanted)
         val requested = wordName.trim().lowercase()
         val metrics = VERTICAL_METRICS[requested] ?: return face
-        if (requested in families) return face // la fuente original está instalada (RF-047)
+        if (face.user) return face // la fuente original está instalada (RF-047)
         return overridden.getOrPut(requested to face.key) { face.withVerticalMetrics(metrics) }
+    }
+
+    private val simulated = HashMap<Pair<String, Int>, FontFace>()
+
+    /**
+     * La familia [name] no trae la variante [wanted] (el usuario solo ha copiado la normal, p. ej.):
+     * la de su equivalente libre si mide lo mismo y, si no, la que haya, simulando lo que falte.
+     */
+    private fun missingVariant(name: String, slots: Array<FontFace?>, wanted: Int): FontFace {
+        val nearest = slots[wanted and 1] ?: slots[wanted and 2] ?: slots.firstNotNullOf { it }
+        if (!nearest.user) return nearest
+        if (name in SAME_METRICS) families[SUBSTITUTES[name]]?.get(wanted)?.let { return it }
+        return simulated.getOrPut(nearest.key to wanted) {
+            nearest.simulating(bold = wanted and 1 != 0 && !nearest.isBold, italic = wanted and 2 != 0 && !nearest.isItalic)
+        }
     }
 
     /**
@@ -140,6 +187,9 @@ class FontCatalog(faces: Collection<FontFace>) {
             "book antiqua" to "liberation serif",
             "palatino linotype" to "liberation serif",
         )
+
+        /** Las que tienen una equivalente libre con las mismas medidas exactas (DT-004). */
+        private val SAME_METRICS = setOf("calibri", "calibri light", "cambria", "arial", "times new roman", "courier new")
 
         /**
          * [SUP-F7] Medidas verticales de fuentes de Microsoft cuya equivalente libre no las

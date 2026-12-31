@@ -144,8 +144,11 @@ class PdfWriter(private val decodeImage: (ByteArray) -> RgbaImage?) {
         }
         val y = h - t.baseline
         val sy = if (t.scaleY != 1f) num(t.scaleY) else "1"
+        // Variantes que la fuente del usuario no trae (RF-047), igual que en pantalla.
+        val slant = if (t.face.fakeItalic) num(com.procesadortexto.shared.fonts.FontFace.FAKE_SLANT * t.scaleY) else "0"
+        val bold = if (t.face.fakeBold) "${rgb(t.color)} RG ${num(t.sizePt * com.procesadortexto.shared.fonts.FontFace.FAKE_BOLD)} w 2 Tr " else ""
         val tc = if (t.letterSpacing != 0f) "${num(t.letterSpacing)} Tc " else ""
-        out.text("q BT /${res.name} ${num(t.sizePt)} Tf ${rgb(t.color)} rg ${tc}1 0 0 $sy ${num(t.x)} ${num(y)} Tm <$hex> Tj ET Q\n")
+        out.text("q BT /${res.name} ${num(t.sizePt)} Tf ${rgb(t.color)} rg $bold${tc}1 0 $slant $sy ${num(t.x)} ${num(y)} Tm <$hex> Tj ET Q\n")
     }
 
     private fun line(l: LineItem, h: Float, out: Bytes) {

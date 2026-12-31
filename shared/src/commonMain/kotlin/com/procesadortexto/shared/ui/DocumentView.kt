@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -464,7 +465,7 @@ private fun PageCanvas(
             map[item] = measurer.measure(
                 text = item.text,
                 style = TextStyle(
-                    fontFamily = families[item.face.key],
+                    fontFamily = fontFamilyOf(item.face, families),
                     fontSize = (item.sizePt * REF).sp,
                     letterSpacing = (item.letterSpacing * REF).sp,
                     // Sin interletraje ni ligaduras, como Word por omisión.
@@ -1030,8 +1031,16 @@ private fun DrawScope.drawTextItem(item: TextItem, layout: TextLayoutResult, s: 
         scale(k, k, pivot = Offset.Zero)
         if (stretch != 1f) scale(stretch, 1f, pivot = Offset(item.x * REF, 0f))
         if (item.scaleY != 1f) scale(1f, item.scaleY, pivot = Offset(0f, item.baseline * REF))
+        // Cursiva que la fuente del usuario no trae: inclinada desde la línea base (RF-047).
+        if (item.face.fakeItalic) transform(Matrix().apply {
+            this[1, 0] = -com.procesadortexto.shared.fonts.FontFace.FAKE_SLANT
+            this[3, 0] = com.procesadortexto.shared.fonts.FontFace.FAKE_SLANT * item.baseline * REF
+        })
     }) {
-        drawText(layout, color = Color(item.color), topLeft = Offset(item.x * REF, item.baseline * REF - layout.firstBaseline))
+        val at = Offset(item.x * REF, item.baseline * REF - layout.firstBaseline)
+        drawText(layout, color = Color(item.color), topLeft = at)
+        // Negrita que no trae: el contorno, por encima.
+        if (item.face.fakeBold) drawText(layout, color = Color(item.color), topLeft = at, drawStyle = Stroke(item.sizePt * REF * com.procesadortexto.shared.fonts.FontFace.FAKE_BOLD))
     }
 }
 

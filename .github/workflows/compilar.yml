@@ -1,4 +1,4 @@
-# Compila el APK de depuración, ejecuta las pruebas (incluida la ida y vuelta de .docx, DOCX-001) y publica el APK
+# Compila el APK que se instala (optimizado), ejecuta las pruebas (incluida la ida y vuelta de .docx, DOCX-001) y publica el APK
 # como artefacto descargable (RNF-004).
 name: Compilar y probar
 
@@ -36,8 +36,8 @@ jobs:
       - name: Ejecutar pruebas de la parte de Android
         run: ./gradlew :androidApp:testDebugUnitTest --stacktrace
 
-      - name: Compilar APK de depuración (Android)
-        run: ./gradlew :androidApp:assembleDebug --stacktrace
+      - name: Compilar el APK (Android)
+        run: ./gradlew :androidApp:assembleRelease --stacktrace
 
       - name: Compilar versión de escritorio (Windows/JVM)
         run: ./gradlew :desktopApp:compileKotlin --stacktrace
@@ -45,8 +45,8 @@ jobs:
       - name: Publicar el APK como artefacto
         uses: actions/upload-artifact@v5
         with:
-          name: procesador-texto-apk-depuracion
-          path: androidApp/build/outputs/apk/debug/*.apk
+          name: piword-apk
+          path: androidApp/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
 

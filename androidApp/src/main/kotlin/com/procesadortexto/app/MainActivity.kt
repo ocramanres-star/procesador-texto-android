@@ -106,6 +106,11 @@ class MainActivity : ComponentActivity(), FileAccess {
         }
         if (savedInstanceState == null) handleViewIntent(intent)
         val storage = configStorage()
+        // La configuración se lee mientras Android y Compose preparan la ventana.
+        val config = java.util.concurrent.FutureTask {
+            com.procesadortexto.shared.config.AppConfig.load(storage, com.procesadortexto.shared.commands.CommandCatalog.ids)
+        }
+        Thread(config, "configuracion").start()
         val data = com.procesadortexto.shared.storage.FileDataStore(File(filesDir, "datos"))
         // Vista > Nueva ventana (RF-051): otra tarea de la app, al lado si la pantalla está dividida.
         com.procesadortexto.shared.ui.InstanceRegistry.openWindow = { file, ticket -> openNewWindow(file, ticket) }
@@ -115,7 +120,7 @@ class MainActivity : ComponentActivity(), FileAccess {
             App(
                 files = this, incomingFile = incomingFile, configStorage = storage, lastCrash = lastCrash.takeIf { configFile == null }, dataStore = data,
                 bringToFront = ::bringToFront, editConfigFile = configFile, closeWindow = ::finishAndRemoveTask,
-                ticket = ticket,
+                ticket = ticket, loadedConfig = config::get,
             )
         }
     }

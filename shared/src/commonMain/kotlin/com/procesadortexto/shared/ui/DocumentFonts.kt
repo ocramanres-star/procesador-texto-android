@@ -4,23 +4,56 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.text.font.FontFamily
 import com.procesadortexto.shared.fonts.BundledFonts
+import com.procesadortexto.shared.config.ConfigStorage
 import com.procesadortexto.shared.fonts.FontCatalog
+import com.procesadortexto.shared.fonts.FontFace
+import com.procesadortexto.shared.fonts.TrueTypeFont
+import com.procesadortexto.shared.fonts.UserFonts
 import com.procesadortexto.shared.resources.Res
 import com.procesadortexto.shared.resources.allFontResources
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.Font
 
-/** Carga una sola vez las medidas de las fuentes incluidas (DT-004). */
+/**
+ * Medidas de las fuentes incluidas (DT-004), una sola vez para todas las ventanas. Cada archivo se lee
+ * cuando un documento lo necesita: leer los 21 al empezar retrasaba el primer documento (RNF-002).
+ */
 object DocumentFonts {
     private val mutex = Mutex()
-    private var catalog: FontCatalog? = null
+    private val bundled: FontCatalog by lazy { BundledFonts.catalog { key -> runBlocking { Res.readBytes(BundledFonts.path(key)) } } }
 
-    suspend fun catalog(): FontCatalog = mutex.withLock {
-        catalog ?: run {
-            val bytes = BundledFonts.keys.associateWith { Res.readBytes(BundledFonts.path(it)) }
-            BundledFonts.catalog { bytes.getValue(it) }.also { catalog = it }
+    /** Lo cargado: de qué carpeta y con qué archivos de fuentes/ (RF-047). */
+    private class Loaded(val location: String, val files: List<String>, val catalog: FontCatalog, val problems: List<String>)
+
+    private var loaded: Loaded? = null
+
+    /** Las fuentes incluidas y las de la carpeta fuentes/ de [storage]. */
+    suspend fun catalog(storage: ConfigStorage): FontCatalog = mutex.withLock {
+        loaded?.takeIf { it.location == storage.location } ?: withContext(Dispatchers.Default) { load(storage) }.also { loaded = it }
+    }.catalog
+
+    private fun load(storage: ConfigStorage): Loaded {
+        val files = UserFonts.files(storage)
+        if (files.isEmpty()) return Loaded(storage.location, files, bundled, emptyList())
+        val user = UserFonts.load(storage, files) { bundled.face(BundledFonts.common.first())!!.font }
+        return Loaded(storage.location, files, FontCatalog(bundled.allFaces + user.faces), user.problems)
+    }
+
+    /**
+     * Al abrir una ventana, en segundo plano: crea la carpeta fuentes/, vuelve a mirar qué fuentes hay en
+     * ella y lee las de un documento nuevo. Devuelve los archivos que no se pueden usar.
+     */
+    suspend fun refresh(storage: ConfigStorage): List<String> = withContext(Dispatchers.Default) {
+        UserFonts.createFolder(storage)
+        val now = mutex.withLock {
+            loaded?.takeIf { it.location == storage.location && it.files == UserFonts.files(storage) } ?: load(storage).also { loaded = it }
         }
+        for (bold in listOf(false, true)) now.catalog.resolve("Calibri", bold, italic = false).font
+        now.problems
     }
 }
 
@@ -29,6 +62,16 @@ object DocumentFonts {
 internal fun rememberDocumentFontFamilies(): Map<String, FontFamily> {
     val fonts = Res.allFontResources.entries.sortedBy { it.key }.map { (key, resource) -> key to Font(resource) }
     return remember(fonts) { fonts.associate { (key, font) -> key to FontFamily(font) } }
+}
+
+/** Familias de las fuentes del usuario (RF-047), por su archivo: se crean al dibujar la primera vez. */
+private val userFamilies = HashMap<String, Pair<TrueTypeFont, FontFamily>>()
+
+/** Con qué se dibuja [face]: una de las incluidas ([bundled]) o la del usuario. */
+internal fun fontFamilyOf(face: FontFace, bundled: Map<String, FontFamily>): FontFamily? {
+    if (!face.user) return bundled[face.key]
+    userFamilies[face.key]?.let { (font, family) -> if (font === face.font) return family }
+    return runCatching { com.procesadortexto.shared.fontFamilyFrom(face.key, face.font.data) }.getOrNull()?.also { userFamilies[face.key] = face.font to it }
 }
 
 /** Diccionario de ortografía en español (RF-034, RLA-ES de LibreOffice), cargado una sola vez para todas las ventanas. */

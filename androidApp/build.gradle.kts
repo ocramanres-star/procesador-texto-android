@@ -19,8 +19,8 @@ android {
         applicationId = "com.procesadortexto.app"
         minSdk = libs.versions.android.minSdk.get().toInt() // RNF-004: Android 8.0
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 67
-        versionName = "0.46.1" // igual que AppInfo.VERSION
+        versionCode = 68
+        versionName = "0.47.0" // igual que AppInfo.VERSION
     }
 
     // Clave de depuración fija guardada en el repositorio: así cada APK nuevo de
@@ -48,8 +48,13 @@ android {
         debug {
             signingConfig = signingConfigs.getByName("debug")
         }
+        // La que se instala: sin depuración, Android la ejecuta optimizada, y R8 quita lo que no se usa.
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // La misma clave que la de depuración: se instala encima de las versiones anteriores.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 }

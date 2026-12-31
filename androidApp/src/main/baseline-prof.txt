@@ -1,0 +1,2 @@
+HSPLcom/procesadortexto/**;->**(**)**
+Lcom/procesadortexto/**;

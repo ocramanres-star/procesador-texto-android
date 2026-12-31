@@ -123,11 +123,13 @@ class AppState(
     private var storage: ConfigStorage,
     private val scope: CoroutineScope,
     private val dataStore: com.procesadortexto.shared.storage.AppDataStore = com.procesadortexto.shared.storage.MemoryDataStore(),
+    /** Configuración ya leída de [storage] (Android la lee mientras se crea la ventana); null = de fábrica hasta [loadConfig]. */
+    initialConfig: AppConfig? = null,
 ) : ButtonCustomizer {
     /** Autoguardado, recientes e historial de versiones (RF-004, RF-040, RF-032). */
     val documents = com.procesadortexto.shared.storage.DocumentStore(dataStore)
 
-    var config by mutableStateOf(AppConfig.DEFAULT)
+    var config by mutableStateOf(initialConfig ?: AppConfig.DEFAULT)
         private set
     val ui: UiConfig get() = uiPreview ?: config.ui
 
@@ -415,6 +417,22 @@ class AppState(
                 true,
             )
         }
+    }
+
+    // ------------------------------------------------------------ Fuentes del usuario (RF-047)
+
+    /** Familias de la carpeta fuentes/ que no están ya en el menú Fuente. */
+    private var ownFonts by mutableStateOf<List<String>>(emptyList())
+
+    /** Las fuentes que se ofrecen: las de Word con equivalente libre y, detrás, las del usuario. */
+    private val fontNames: List<String> get() = Menus.FONT_MENU + ownFonts
+
+    /** Al abrir la ventana, en segundo plano: qué fuentes hay en la carpeta fuentes/. */
+    suspend fun loadFonts() {
+        val from = storage
+        val problems = DocumentFonts.refresh(from)
+        ownFonts = DocumentFonts.catalog(from).userFamilies.filter { own -> Menus.FONT_MENU.none { it.equals(own, ignoreCase = true) } }
+        if (problems.isNotEmpty()) show("No se pueden usar estas fuentes: ${problems.joinToString("; ")}", true)
     }
 
     // ------------------------------------------------------------ Revisor ortográfico y gramatical (RF-034)
@@ -895,6 +913,7 @@ class AppState(
                 loadConfig()
                 InstanceRegistry.storageChanged(this, picked)
                 show("Configuración en ${picked.location}.")
+                scope.launch { loadFonts() }
             }
         }
     }
@@ -921,7 +940,7 @@ class AppState(
         show("Abriendo ${picked.name}…")
         scope.launch {
             try {
-                val fonts = DocumentFonts.catalog()
+                val fonts = DocumentFonts.catalog(storage)
                 val result = withContext(Dispatchers.Default) {
                     val bytes = picked.read()
                     val document = DocxDocument.open(bytes)
@@ -1271,7 +1290,7 @@ class AppState(
     /** Documento nuevo en blanco (RF-001). */
     fun newDocument(@Suppress("UNUSED_PARAMETER") ask: Boolean = true) {
         scope.launch {
-            val fonts = DocumentFonts.catalog()
+            val fonts = DocumentFonts.catalog(storage)
             val editor = DocxEditor(DocxDocument.open(BlankDocument.create(config.styles)), fonts).also { it.stylesConfig = config.styles }
             setDocument(OpenDocument(untitledName(), null, editor, null, emptyList()))
             show(null)
@@ -1425,10 +1444,20 @@ class AppState(
 
     /** Al arrancar: si quedó una copia de recuperación, se ofrece recuperarla. */
     fun checkRecovery() {
-        // Las copias de documentos abiertos en otra ventana de la app no son para recuperar (RF-051).
-        val open = (InstanceRegistry.allDocuments() + docs).map { it.slot }.toSet()
-        recovery = runCatching { documents.readAutosaves().firstOrNull { it.slot !in open } }.getOrNull()
+        recovery = findRecovery(openSlots())
     }
+
+    /** [checkRecovery] leyendo las copias en segundo plano: no retrasa la primera pantalla. */
+    suspend fun checkRecoveryInBackground() {
+        val open = openSlots()
+        recovery = withContext(Dispatchers.Default) { findRecovery(open) }
+    }
+
+    // Las copias de documentos abiertos en otra ventana de la app no son para recuperar (RF-051).
+    private fun openSlots(): Set<String> = (InstanceRegistry.allDocuments() + docs).map { it.slot }.toSet()
+
+    private fun findRecovery(open: Set<String>) =
+        runCatching { documents.readAutosaves().firstOrNull { it.slot !in open } }.getOrNull()
 
     /** Recuperar: abre la copia con sus cambios sin guardar; Guardar la escribe en su archivo si se puede. */
     fun recover() {
@@ -1436,7 +1465,7 @@ class AppState(
         recovery = null
         scope.launch {
             try {
-                val fonts = DocumentFonts.catalog()
+                val fonts = DocumentFonts.catalog(storage)
                 val origin = r.location?.let { runCatching { files.reopen(it) }.getOrNull() }
                 val d = withContext(Dispatchers.Default) {
                     val document = DocxDocument.open(r.bytes)
@@ -1624,7 +1653,7 @@ class AppState(
     fun previewVersion(v: com.procesadortexto.shared.storage.SavedVersion) {
         val loc = doc?.location ?: return
         scope.launch {
-            val fonts = DocumentFonts.catalog()
+            val fonts = DocumentFonts.catalog(storage)
             val editor = withContext(Dispatchers.Default) {
                 documents.versionBytes(loc, v)?.let { b -> runCatching { editorFor(b, fonts) }.getOrNull() }
             }
@@ -1647,7 +1676,7 @@ class AppState(
         busy = true
         scope.launch {
             try {
-                val fonts = DocumentFonts.catalog()
+                val fonts = DocumentFonts.catalog(storage)
                 val editor = withContext(Dispatchers.Default) {
                     val editor = editorFor(bytes, fonts).also { it.stylesConfig = config.styles }
                     d.writer?.invoke(bytes)
@@ -2579,7 +2608,7 @@ class AppState(
     }
 
     /** Fuentes y colores que ofrece Modificar estilo (los mismos que la cinta). */
-    val styleFonts: List<String> get() = Menus.FONT_MENU
+    val styleFonts: List<String> get() = fontNames
     val styleColors: List<Pair<String, String>> get() = Menus.FONT_COLORS
 
     /** "Documentos nuevos basados en esta plantilla": el estilo pasa también a estilos.json (RF-062). */
@@ -2806,7 +2835,7 @@ class AppState(
 
     /** El documento como página HTML (se crea fuera del hilo de la interfaz). */
     suspend fun htmlPage(d: OpenDocument): com.procesadortexto.shared.export.HtmlPage {
-        val fonts = DocumentFonts.catalog()
+        val fonts = DocumentFonts.catalog(storage)
         val e = d.editor
         val levels = e.headings().associate { it.paragraph to it.level }
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -3161,8 +3190,8 @@ class AppState(
             text = { props()?.fontName },
             menu = {
                 val current = props()?.fontName
-                (Menus.FONT_MENU + listOfNotNull(current?.takeIf { it !in Menus.FONT_MENU })).map { name ->
-                    MenuOption(name, checked = name == current) { editing { setFont(name) } }
+                (fontNames + listOfNotNull(current?.takeIf { it !in fontNames })).map { name ->
+                    MenuOption(name, checked = name == current, separatorBefore = name == ownFonts.firstOrNull()) { editing { setFont(name) } }
                 }
             },
         )

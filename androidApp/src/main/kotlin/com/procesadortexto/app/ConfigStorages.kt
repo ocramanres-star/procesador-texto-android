@@ -41,8 +41,9 @@ class FileConfigStorage(private val dir: File) : ConfigStorage {
  * Configuración en una carpeta elegida por el usuario con el selector de Android (p. ej.
  * Documentos/ProcesadorTexto), para poder editar los .json con cualquier gestor de archivos.
  */
-class TreeConfigStorage(private val context: Context, private val tree: Uri) : ConfigStorage {
-    private val resolver get() = context.contentResolver
+class TreeConfigStorage(context: Context, private val tree: Uri) : ConfigStorage {
+    // El de la app, no el de la ventana: las fuentes se leen también después de cerrarla (RF-047).
+    private val resolver = context.applicationContext.contentResolver
     private val treeDoc = DocumentsContract.getTreeDocumentId(tree)
 
     /** La carpeta como documento, para abrirla en el gestor de archivos (RF-025). */
@@ -56,17 +57,32 @@ class TreeConfigStorage(private val context: Context, private val tree: Uri) : C
             val id = childId(folder, name.substringAfter('/'), folder = false) ?: return null
             return DocumentsContract.buildDocumentUriUsingTree(tree, id)
         }
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeDoc)
+        return rootIds()[name]?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it) }
+    }
+
+    // Lo que hay en la carpeta (nombre → id). Preguntarlo a Android es lento, y al arrancar se leen casi
+    // diez archivos seguidos: la respuesta vale un momento, y se olvida al crear o borrar algo.
+    private var listing: Map<String, String> = emptyMap()
+    private var listedAt = 0L
+
+    @Synchronized
+    private fun rootIds(): Map<String, String> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (listedAt != 0L && now - listedAt < LISTING_MS) return listing
+        val ids = HashMap<String, String>()
         resolver.query(
-            children,
+            DocumentsContract.buildChildDocumentsUriUsingTree(tree, treeDoc),
             arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
             null, null, null,
-        )?.use { c ->
-            while (c.moveToNext()) {
-                if (c.getString(1) == name) return DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
-            }
-        }
-        return null
+        )?.use { c -> while (c.moveToNext()) c.getString(1)?.let { ids.putIfAbsent(it, c.getString(0)) } }
+        listing = ids
+        listedAt = now
+        return ids
+    }
+
+    @Synchronized
+    private fun forgetListing() {
+        listedAt = 0L
     }
 
     /** Id del hijo [name] de la carpeta [parent] (carpeta o archivo), o null. */
@@ -95,12 +111,13 @@ class TreeConfigStorage(private val context: Context, private val tree: Uri) : C
         )?.let { DocumentsContract.getDocumentId(it) } ?: error("No se puede crear la carpeta $folderName")
         val uri = find(name) ?: DocumentsContract.createDocument(
             resolver, DocumentsContract.buildDocumentUriUsingTree(tree, parent), "application/octet-stream", fileName,
-        ) ?: error("No se puede crear $name")
+        )?.also { forgetListing() } ?: error("No se puede crear $name")
         resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("No se puede escribir $name")
     }
 
     override fun delete(name: String) {
         find(name)?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+        forgetListing()
     }
 
     override fun list(dir: String): List<String> {
@@ -124,7 +141,11 @@ class TreeConfigStorage(private val context: Context, private val tree: Uri) : C
             DocumentsContract.buildDocumentUriUsingTree(tree, treeDoc),
             "application/json",
             name,
-        ) ?: error("No se puede crear $name")
+        )?.also { forgetListing() } ?: error("No se puede crear $name")
         resolver.openOutputStream(uri, "wt")?.use { it.write(text.encodeToByteArray()) } ?: error("No se puede escribir $name")
+    }
+
+    private companion object {
+        const val LISTING_MS = 2_000L
     }
 }

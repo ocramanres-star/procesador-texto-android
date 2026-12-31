@@ -167,10 +167,15 @@ fun App(
     closeWindow: (() -> Unit)? = null,
     /** Ventana abierta para un documento que le pasa otra (RF-051): su resguardo en InstanceRegistry. */
     ticket: Int? = null,
+    /** Configuración de [configStorage] que ya se está leyendo aparte; null = se lee aquí. */
+    loadedConfig: (() -> com.procesadortexto.shared.config.AppConfig)? = null,
 ) {
     var crashReport by remember { mutableStateOf(lastCrash) }
     val scope = rememberCoroutineScope()
-    val state = remember { AppState(files, configStorage, scope, dataStore).also { it.loadConfig(); ticket?.let(it::adopt); it.checkRecovery() } }
+    val state = remember {
+        val config = loadedConfig?.invoke()
+        AppState(files, configStorage, scope, dataStore, config).also { if (config == null) it.loadConfig(); ticket?.let(it::adopt) }
+    }
     // Ventanas de la app (RF-051): cada una se apunta mientras existe.
     androidx.compose.runtime.DisposableEffect(state) {
         InstanceRegistry.register(state, closeWindow, takesDocuments = editConfigFile == null, bringToFront = bringToFront)
@@ -179,10 +184,19 @@ fun App(
     // Modo táctil o de ratón y teclado, según lo que haya conectado (RF-048).
     val inputDevices = rememberMouseOrKeyboard()
     LaunchedEffect(state, inputDevices) { state.inputDevices(inputDevices) }
-    // Revisor ortográfico (RF-034): el diccionario se carga en segundo plano.
-    LaunchedEffect(state) { state.loadSpellingDictionary() }
-    // Historial (RF-032): tope de 500 MB y fuera lo de documentos sin abrir en 90 días, al empezar.
-    LaunchedEffect(state) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.cleanHistory() } }
+    // Copia de recuperación (RF-004) y fuentes (RF-047): después de la primera pantalla, sin retrasarla.
+    LaunchedEffect(state) {
+        androidx.compose.runtime.withFrameNanos { }
+        state.checkRecoveryInBackground()
+        state.loadFonts()
+    }
+    // Revisor ortográfico (RF-034): el diccionario se carga en segundo plano, con el primer documento.
+    LaunchedEffect(state, state.doc != null) { if (state.doc != null) state.loadSpellingDictionary() }
+    // Historial (RF-032): tope de 500 MB y fuera lo de documentos sin abrir en 90 días, pasado el arranque.
+    LaunchedEffect(state) {
+        delay(HISTORY_CLEANUP_MS)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.cleanHistory() }
+    }
     // Autoguardado (RF-004): cada 30 s, una copia de recuperación si hay cambios sin guardar.
     LaunchedEffect(state) {
         while (true) {
@@ -712,7 +726,7 @@ private fun DocumentArea(state: AppState, modifier: Modifier) {
                     OutlinedButton(enabled = !state.busy, onClick = { state.run("abrir") }) { Text("Abrir .docx…", maxLines = 1, softWrap = false) }
                 }
                 // Documentos recientes (RF-040), con su ubicación y la fecha.
-                val recents = state.recentDocuments()
+                val recents = remember(state, state.recentsVersion) { state.recentDocuments() }
                 if (recents.isNotEmpty()) {
                     Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(top = 24.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Recientes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -1121,6 +1135,9 @@ internal fun suggestedCopyName(name: String): String {
 
 /** Cada cuánto se hace la copia de recuperación (RF-004: se pierden como mucho 30 s). */
 private const val AUTOSAVE_MS = 30_000L
+
+/** Cuánto espera la limpieza del historial (RF-032) para no competir con el arranque. */
+private const val HISTORY_CLEANUP_MS = 10_000L
 
 
 /** Tooltip al pasar el ratón (o mantener pulsado), como los de la cinta. */
