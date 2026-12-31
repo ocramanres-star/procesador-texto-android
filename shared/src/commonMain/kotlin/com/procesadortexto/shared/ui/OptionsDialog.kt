@@ -174,6 +174,7 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
         onConfirm = accept,
         // Más ancho para las dos listas de Personalización.
         maxWidth = if (tab == OptionsTab.TOP || tab == OptionsTab.TOOLS) 760 else 560,
+        letters = DialogLetters(ui.optionsFont, ui.optionsTextSize / UiConfig.OPTIONS_TEXT_SIZE),
         buttons = {
             // Ocram (2026-12-11): se pregunta antes de restaurar.
             TextButton(onClick = { confirmRestore = true }) { Text("Restaurar predeterminados", maxLines = 1) }
@@ -198,6 +199,10 @@ fun OptionsDialog(state: AppState, onClose: () -> Unit) {
                 OptionGroup("General", first = true) {
                     FontMenu("Fuente de la interfaz", ui.font) { preview(ui.copy(font = it)) }
                     OptionCheck("Pantalla completa: oculta las barras del sistema (salen al deslizar desde el borde)", ui.fullScreen) { preview(ui.copy(fullScreen = it)) }
+                }
+                OptionGroup("Letra de este cuadro (Opciones)") {
+                    FontMenu("Fuente", ui.optionsFont, withDefault = true) { preview(ui.copy(optionsFont = it)) }
+                    SizeSlider("Tamaño del texto", ui.optionsTextSize, 8f..28f) { preview(ui.copy(optionsTextSize = it)) }
                 }
             }
             OptionsTab.THEMES -> ThemeOptions(state, ui, themes, editedTheme, { editedTheme = it }, ::preview, ::previewThemes)
@@ -522,7 +527,7 @@ internal fun FontMenu(label: String, font: String, withDefault: Boolean = false,
             OutlinedButton(onClick = { open = true }) { Text("${font.ifEmpty { defaultLabel }}  ▾", maxLines = 1, softWrap = false) }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for (f in if (withDefault) listOf("") + UI_FONTS else UI_FONTS) DropdownMenuItem(
-                    text = { Text(f.ifEmpty { defaultLabel }, fontFamily = if (f.isEmpty()) null else com.procesadortexto.shared.rememberUiFont(f), maxLines = 1, softWrap = false) },
+                    text = { DialogMenuLetters { Text(f.ifEmpty { defaultLabel }, fontFamily = if (f.isEmpty()) null else com.procesadortexto.shared.rememberUiFont(f), maxLines = 1, softWrap = false) } },
                     leadingIcon = { Text(if (f == font) "✓" else "") },
                     onClick = { open = false; onChoose(f) },
                 )

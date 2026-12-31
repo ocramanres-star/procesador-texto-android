@@ -58,6 +58,55 @@ class OpcionesTest {
         assertEquals(com.procesadortexto.shared.config.UiConfig(font = "Caladea", tabMode = "icono", groupNames = true), ui)
     }
 
+    /** La letra del propio cuadro: su tamaño y su fuente se ven al momento y Cancelar los deshace (RF-059, Ocram 2026-12-31). */
+    @Test
+    fun laLetraDelCuadroOpciones() = runDesktopComposeUiTest(1200, 1000) {
+        val storage = MemoryConfigStorage()
+        fun guardado() = com.procesadortexto.shared.config.UiConfig.parse(com.procesadortexto.shared.config.Json.parse(storage.files["interfaz.json"]!!))
+        setContent { App(files, null, storage) }
+        waitForIdle()
+        fun abrir() {
+            onNodeWithText("Archivo").performClick()
+            waitForIdle()
+            onNodeWithContentDescription("Opciones").performClick()
+            waitForIdle()
+            opciones(OptionsTab.APPEARANCE)
+        }
+        // El título, una pestaña, una opción y un botón.
+        fun altos() = listOf(hasText("Opciones"), hasText("Apariencia"), hasText("Fuente de la interfaz"), hasText("Cancelar"))
+            .map { onAllNodes(it, useUnmergedTree = true).onLast().fetchSemanticsNode().size.height }
+        fun tamano(valor: Float) {
+            onNodeWithText("Tamaño del texto: ", substring = true).performScrollTo()
+            onAllNodes(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.SetProgress)).onLast()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(valor) }
+            waitForIdle()
+        }
+        abrir()
+        val cinta = onNodeWithText("Archivo").fetchSemanticsNode().size
+        val antes = altos()
+        tamano(24f)
+        onNodeWithText("Tamaño del texto: 24").assertExists()
+        for ((a, b) in antes.zip(altos())) assertEquals(1.5f, b.toFloat() / a, 0.12f, "$antes ${altos()}")
+        assertEquals(cinta, onNodeWithText("Archivo").fetchSemanticsNode().size, "la cinta no cambia")
+        onNodeWithText("La de la interfaz  ▾").performScrollTo().performClick()
+        waitForIdle()
+        captura("letra-menu")
+        onNodeWithText("Caladea").performClick()
+        waitForIdle()
+        captura("letra-24")
+        onNodeWithText("Cancelar").performClick()
+        waitForIdle()
+        abrir()
+        assertEquals(antes, altos(), "Cancelar lo deshace")
+        tamano(28f)
+        captura("letra-28")
+        for (t in listOf(OptionsTab.TOOLS, OptionsTab.TOUCH, OptionsTab.THEMES)) { opciones(t); captura("letra-28-$t") }
+        onNodeWithText("Aceptar").performClick()
+        waitForIdle()
+        assertEquals(com.procesadortexto.shared.config.UiConfig(optionsTextSize = 28f), guardado())
+        assertEquals(com.procesadortexto.shared.config.UiConfig(), guardado().withDefaultOptions())
+    }
+
     /** Los elementos de la barra inferior se ordenan con las flechas y arrastrando (RF-059, Ocram 2026-12-27). */
     @Test
     fun ordenarLaBarraInferior() = runDesktopComposeUiTest(1280, 1100) {

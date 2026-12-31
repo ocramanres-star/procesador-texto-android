@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 
 /** Tema de la interfaz (RF-064) y fuente de Opciones con los que se dibuja la ventana. */
 internal val LocalAppTheme = staticCompositionLocalOf { Themes.LIGHT }
-private val LocalInterfaceFont = staticCompositionLocalOf { "Sistema" }
+internal val LocalInterfaceFont = staticCompositionLocalOf { "Sistema" }
 
 /** Colores de la parte en la que se está que no tienen sitio en Material. */
 internal class PartExtras(val icon: Color, val field: Color)

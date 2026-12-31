@@ -273,6 +273,9 @@ data class UiConfig(
     val navigationSize: Float = 280f,
     val navigationTextSize: Float = 14f,
     val navigationFont: String = "",
+    /** Letra del cuadro Opciones (RF-059): tamaño (sp) del texto normal, con el que crecen los demás, y fuente (vacía = la de la interfaz). */
+    val optionsTextSize: Float = OPTIONS_TEXT_SIZE,
+    val optionsFont: String = "",
     /** Panel de símbolos de ecuación a la derecha (RF-021, Vista > Mostrar). */
     val equationPane: Boolean = false,
     /** Símbolos usados recientemente en Insertar símbolo (RF-042), el más reciente primero. */
@@ -359,6 +362,8 @@ data class UiConfig(
             "grosorPanelNavegacion" to navigationSize,
             "tamanoTextoPanelNavegacion" to navigationTextSize,
             "fuentePanelNavegacion" to navigationFont,
+            "tamanoTextoOpciones" to optionsTextSize,
+            "fuenteOpciones" to optionsFont,
             "panelSimbolos" to equationPane,
             "simbolosRecientes" to recentSymbols,
             "segundosAviso" to noticeSeconds,
@@ -432,10 +437,14 @@ data class UiConfig(
             topBarPinned = d.topBarPinned, toolBarPinned = d.toolBarPinned, bottomBarPinned = d.bottomBarPinned,
             navigationPane = d.navigationPane, navigationPinned = d.navigationPinned, navigationSide = d.navigationSide,
             navigationSize = d.navigationSize, navigationTextSize = d.navigationTextSize, navigationFont = d.navigationFont,
+            optionsTextSize = d.optionsTextSize, optionsFont = d.optionsFont,
             spellCheck = d.spellCheck, grammarCheck = d.grammarCheck, controls = d.controls)
     }
 
     companion object {
+        /** Texto normal de los cuadros, sin ampliar ni reducir. */
+        const val OPTIONS_TEXT_SIZE = 16f
+
         /** Word recuerda los 20 últimos símbolos. */
         const val MAX_RECENT_SYMBOLS = 20
 
@@ -506,6 +515,8 @@ data class UiConfig(
                 navigationSize = num("grosorPanelNavegacion", d.navigationSize, NAVIGATION_SIZES),
                 navigationTextSize = num("tamanoTextoPanelNavegacion", d.navigationTextSize, 8f..28f),
                 navigationFont = (o["fuentePanelNavegacion"] ?: d.navigationFont).asText("\"fuentePanelNavegacion\""),
+                optionsTextSize = num("tamanoTextoOpciones", d.optionsTextSize, 8f..28f),
+                optionsFont = (o["fuenteOpciones"] ?: d.optionsFont).asText("\"fuenteOpciones\""),
                 equationPane = (o["panelSimbolos"] ?: false) as? Boolean
                     ?: throw ConfigException("\"panelSimbolos\" debe ser true o false"),
                 recentSymbols = (o["simbolosRecientes"] ?: emptyList<Any?>()).asList("\"simbolosRecientes\"")

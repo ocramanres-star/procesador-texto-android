@@ -163,6 +163,8 @@ fun MovableDialog(
     /** Lo que hace Intro: el botón Aceptar (o el principal) del cuadro, como en Word. */
     onConfirm: (() -> Unit)? = null,
     pinnable: Boolean = true,
+    /** Fuente y ampliación de la letra de todo el cuadro; null, la de siempre. */
+    letters: DialogLetters? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val offset = remember { mutableStateOf(Offset.Zero) }
@@ -174,6 +176,7 @@ fun MovableDialog(
     val currentTitle by androidx.compose.runtime.rememberUpdatedState(title)
     val currentButtons by androidx.compose.runtime.rememberUpdatedState(buttons)
     val currentContent by androidx.compose.runtime.rememberUpdatedState(content)
+    val currentLetters by androidx.compose.runtime.rememberUpdatedState(letters)
     val currentConfirm by androidx.compose.runtime.rememberUpdatedState(onConfirm)
     val pin: (@Composable () -> Unit)? = if (pinnable && host != null) {
         { PinButton(pinned) { pinned = !pinned } }
@@ -184,7 +187,7 @@ fun MovableDialog(
         androidx.compose.runtime.DisposableEffect(key) {
             val entry: Pair<Any, @Composable () -> Unit> = key to {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DialogPanel(currentTitle, offset, panel, size, maxWidth, dismiss, currentConfirm, pin, currentButtons, currentContent)
+                    WithLetters(currentLetters) { DialogPanel(currentTitle, offset, panel, size, maxWidth, dismiss, currentConfirm, pin, currentButtons, currentContent) }
                 }
             }
             host.panels.add(entry)
@@ -206,10 +209,40 @@ fun MovableDialog(
             },
             contentAlignment = Alignment.Center,
         ) {
-            DialogPanel(title, offset, panel, size, maxWidth, onDismiss, onConfirm, pin, buttons, content)
+            WithLetters(letters) { DialogPanel(title, offset, panel, size, maxWidth, onDismiss, onConfirm, pin, buttons, content) }
         }
     }
 }
+
+/** Letra propia de un cuadro: su fuente (la de la interfaz si está vacía) y cuánto se amplía. */
+data class DialogLetters(val font: String, val scale: Float)
+
+private val LocalDialogLetters = androidx.compose.runtime.staticCompositionLocalOf<DialogLetters?> { null }
+
+/**
+ * Pone [letters] a lo de dentro. Va dentro de cada ventana emergente, porque en Android
+ * cada una empieza con el tamaño de letra del sistema.
+ */
+@Composable
+private fun WithLetters(letters: DialogLetters?, content: @Composable () -> Unit) {
+    if (letters == null) return content()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // La densidad puede venir ya ampliada (en el escritorio pasa a las ventanas emergentes): no se amplía dos veces.
+    val from = LocalUnscaledFont.current ?: density.fontScale
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalDialogLetters provides letters,
+        LocalUnscaledFont provides from,
+        LocalInterfaceFont provides letters.font.ifEmpty { LocalInterfaceFont.current },
+        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, from * letters.scale),
+        content = content,
+    )
+}
+
+private val LocalUnscaledFont = androidx.compose.runtime.staticCompositionLocalOf<Float?> { null }
+
+/** La letra del cuadro en un menú desplegable suyo. */
+@Composable
+internal fun DialogMenuLetters(content: @Composable () -> Unit) = WithLetters(LocalDialogLetters.current, content)
 
 /** Pin de la barra de título: fijado (relleno) o suelto (contorno). */
 @Composable
